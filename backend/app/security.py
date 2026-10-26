@@ -1,79 +1,126 @@
-"""Passwords, sessions, CSRF and rate limits."""
+"""Sign-in (Firebase Auth ID tokens), the consent/age gate, suspensions, admin checks and rate limits.
+
+Every API call carries `Authorization: Bearer <Firebase ID token>`. There are no session cookies, so there is no
+CSRF surface. Tests use SEKT_AUTH=test with tokens of the form "test:<uid>:<email>[:unverified]".
+"""
 from __future__ import annotations
 
-import secrets
 import threading
 import time
 from collections import defaultdict, deque
+from dataclasses import dataclass
 
-from argon2 import PasswordHasher
-from argon2.exceptions import InvalidHashError, VerificationError
 from fastapi import Depends, HTTPException, Request
-from sqlalchemy.orm import Session
 
-from .db import User, get_session
+from . import store
+from .config import PRIVACY_VERSION, TERMS_VERSION, settings
+from .store import USERS, db, now_iso
 
-_ph = PasswordHasher()
-SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
-
-
-def hash_password(pw: str) -> str:
-    return _ph.hash(pw)
+_firebase_ready = False
+_fb_lock = threading.Lock()
 
 
-def verify_password(hashed: str, pw: str) -> bool:
+@dataclass
+class Identity:
+    uid: str
+    email: str
+    email_verified: bool
+    name: str
+    provider: str
+
+
+def _verify_firebase(token: str) -> Identity:
+    global _firebase_ready
+    import firebase_admin
+    from firebase_admin import auth as fb_auth
+
+    with _fb_lock:
+        if not _firebase_ready:
+            if not firebase_admin._apps:
+                firebase_admin.initialize_app(options={"projectId": settings.gcp_project})
+            _firebase_ready = True
     try:
-        return _ph.verify(hashed, pw)
-    except (VerificationError, InvalidHashError):
-        return False
+        claims = fb_auth.verify_id_token(token, check_revoked=False, clock_skew_seconds=10)
+    except Exception as e:  # noqa: BLE001 - any verification failure is a 401
+        raise HTTPException(401, "Your sign-in expired. Please sign in again.") from e
+    return Identity(uid=claims["uid"], email=(claims.get("email") or "").lower(),
+                    email_verified=bool(claims.get("email_verified")), name=claims.get("name") or "",
+                    provider=(claims.get("firebase") or {}).get("sign_in_provider", ""))
 
 
-# A fixed dummy hash so login timing doesn't reveal whether an email exists.
-_DUMMY = _ph.hash("not-a-real-password-" + secrets.token_hex(8))
+def _verify_test(token: str) -> Identity:
+    parts = token.split(":")
+    if len(parts) < 3 or parts[0] != "test":
+        raise HTTPException(401, "bad test token")
+    return Identity(uid=parts[1], email=parts[2].lower(), email_verified=not (len(parts) > 3 and parts[3] ==
+                                                                             "unverified"),
+                    name=parts[1], provider="password")
 
 
-def dummy_verify() -> None:
-    verify_password(_DUMMY, "x")
+def identity(request: Request) -> Identity:
+    header = request.headers.get("authorization", "")
+    if not header.lower().startswith("bearer "):
+        raise HTTPException(401, "Please sign in")
+    token = header[7:].strip()
+    return _verify_test(token) if settings.auth_mode == "test" else _verify_firebase(token)
 
 
-def login_session(request: Request, user: User) -> None:
-    request.session.clear()
-    request.session["uid"] = user.id
-    request.session["csrf"] = secrets.token_urlsafe(24)
-    request.session["t"] = int(time.time())
+def ensure_user(ident: Identity) -> dict:
+    """Create the user record on first sign-in; keep email/verification in sync."""
+    u = db().get(USERS, ident.uid)
+    if u is None:
+        u = db().put(USERS, ident.uid, {
+            "email": ident.email, "name": ident.name, "provider": ident.provider, "created_at": now_iso(),
+            "email_verified": ident.email_verified, "consent": None, "settings": {
+                "model": settings.default_model, "effort": "medium",
+                "daily_cap_usd": settings.default_daily_cap_usd},
+            "api_key": None, "strikes": 0, "suspended": False,
+        })
+        audit(ident.uid, "account.created", {"provider": ident.provider})
+    elif u.get("email_verified") != ident.email_verified or u.get("email") != ident.email:
+        db().update(USERS, ident.uid, {"email_verified": ident.email_verified, "email": ident.email})
+        u.update(email_verified=ident.email_verified, email=ident.email)
+    u["is_admin"] = ident.email in settings.admin_emails and ident.email_verified
+    return u
 
 
-def csrf_token(request: Request) -> str:
-    tok = request.session.get("csrf")
-    if not tok:
-        tok = secrets.token_urlsafe(24)
-        request.session["csrf"] = tok
-    return tok
+def signed_in(request: Request) -> dict:
+    """Any signed-in user, even before accepting terms (used by /me and the consent page)."""
+    u = ensure_user(identity(request))
+    request.state.uid = u["id"]
+    return u
 
 
-def check_csrf(request: Request) -> None:
-    if request.method in SAFE_METHODS:
-        return
-    sent = request.headers.get("x-csrf-token", "")
-    expected = request.session.get("csrf", "")
-    if not expected or not secrets.compare_digest(sent, expected):
-        raise HTTPException(403, "CSRF check failed. Reload the page and try again.")
+def consent_ok(u: dict) -> bool:
+    c = u.get("consent") or {}
+    return bool(c.get("age_confirmed")) and c.get("terms_version") == TERMS_VERSION and \
+        c.get("privacy_version") == PRIVACY_VERSION
 
 
-def current_user(request: Request, s: Session = Depends(get_session)) -> User:
-    uid = request.session.get("uid")
-    if not uid:
-        raise HTTPException(401, "Please log in")
-    user = s.get(User, uid)
-    if not user:
-        request.session.clear()
-        raise HTTPException(401, "Please log in")
-    check_csrf(request)
-    return user
+def current_user(u: dict = Depends(signed_in)) -> dict:
+    """A signed-in user who may use the app: verified email, current terms accepted, not suspended."""
+    if u.get("suspended"):
+        raise HTTPException(403, "This account is suspended. Contact support@sektvideo.com.")
+    if settings.require_verified_email and not u.get("email_verified"):
+        raise HTTPException(403, "Please verify your email address first (check your inbox).")
+    if not consent_ok(u):
+        raise HTTPException(428, "Please accept the current Terms of Use and Privacy Policy.")
+    return u
+
+
+def admin_user(u: dict = Depends(current_user)) -> dict:
+    if not u.get("is_admin"):
+        raise HTTPException(404, "Not found")
+    return u
+
+
+def audit(uid: str, action: str, data: dict | None = None, ip: str = "") -> None:
+    db().put(store.AUDIT, store.new_id(), {"uid": uid, "action": action, "data": data or {}, "ip": ip,
+                                          "created_at": now_iso()})
 
 
 class RateLimiter:
-    """In-memory sliding window per key. (Swap for Redis/Memorystore when there's more than one server.)"""
+    """In-memory sliding window per key (per instance; fine for a 2-instance beta)."""
 
     def __init__(self) -> None:
         self._hits: dict[str, deque] = defaultdict(deque)
@@ -87,7 +134,7 @@ class RateLimiter:
                 q.popleft()
             if len(q) >= limit:
                 retry = int(window - (now - q[0])) + 1
-                raise HTTPException(429, f"Too many attempts. Try again in {retry}s.",
+                raise HTTPException(429, f"Too many requests. Try again in {retry}s.",
                                     headers={"Retry-After": str(retry)})
             q.append(now)
 
@@ -100,4 +147,7 @@ limiter = RateLimiter()
 
 
 def client_ip(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for", "")
+    if fwd and settings.backend == "gcp":  # Cloud Run sets this; first hop is the client
+        return fwd.split(",")[0].strip()
     return request.client.host if request.client else "?"

@@ -1,6 +1,6 @@
-// Thin API client: JSON + CSRF header, upload with progress, server-sent events.
-
-let csrf = "";
+// API client: Firebase ID token on every call, uploads straight to storage, media link helper.
+import { API_BASE } from "./config";
+import { idToken } from "./firebase";
 
 export class ApiError extends Error {
   status: number;
@@ -10,17 +10,16 @@ export class ApiError extends Error {
   }
 }
 
-export function setCsrf(token: string) {
-  csrf = token;
-}
+export const abs = (path: string | null | undefined) => (path ? (path.startsWith("http") ? path : API_BASE + path) : "");
 
-export async function api<T = any>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
-  const res = await fetch(path, {
+export async function api<T = any>(path: string, opts: { method?: string; body?: unknown; raw?: boolean } = {}): Promise<T> {
+  const token = await idToken();
+  const res = await fetch(abs(path), {
     method: opts.method ?? (opts.body !== undefined ? "POST" : "GET"),
-    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-    credentials: "same-origin",
   });
+  if (opts.raw && res.ok) return res as unknown as T;
   const text = await res.text();
   const data = text ? safeJson(text) : null;
   if (!res.ok) {
@@ -28,7 +27,6 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
     const msg = typeof detail === "string" ? detail : Array.isArray(detail) ? detail.map((d: any) => d.msg).join("; ") : res.statusText;
     throw new ApiError(res.status, msg || "Request failed");
   }
-  if (data && typeof data === "object" && "csrf" in data && data.csrf) csrf = data.csrf;
   return data as T;
 }
 
@@ -40,24 +38,46 @@ function safeJson(t: string) {
   }
 }
 
-export function upload(path: string, file: File, onProgress: (f: number) => void): { promise: Promise<any>; abort: () => void } {
+function put(url: string, file: File, headers: Record<string, string>, onProgress: (f: number) => void) {
   const xhr = new XMLHttpRequest();
-  const promise = new Promise<any>((resolve, reject) => {
-    xhr.open("POST", path);
-    xhr.setRequestHeader("X-CSRF-Token", csrf);
+  const promise = new Promise<void>((resolve, reject) => {
+    xhr.open("PUT", abs(url));
+    Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
-    xhr.onload = () => {
-      const data = safeJson(xhr.responseText || "{}");
-      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
-      else reject(new ApiError(xhr.status, data?.detail || "Upload failed"));
-    };
+    xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new ApiError(xhr.status, "Upload failed")));
     xhr.onerror = () => reject(new ApiError(0, "Network error during upload"));
     xhr.onabort = () => reject(new ApiError(0, "Upload canceled"));
-    const fd = new FormData();
-    fd.append("file", file, file.name);
-    xhr.send(fd);
+    xhr.send(file);
   });
   return { promise, abort: () => xhr.abort() };
+}
+
+/** init (rights confirmed) -> PUT bytes directly to storage -> complete (server checks the file by content) */
+export async function uploadFile(projectId: string, file: File, onProgress: (f: number) => void) {
+  const contentType = file.type || guessType(file.name);
+  const init = await api<any>(`/api/projects/${projectId}/assets/init`, {
+    body: { filename: file.name, size: file.size, content_type: contentType, rights_confirmed: true },
+  });
+  await put(init.upload.url, file, init.upload.headers, onProgress).promise;
+  return api<any>(`/api/assets/${init.asset.id}/complete`, { method: "POST" });
+}
+
+function guessType(name: string) {
+  const ext = name.split(".").pop()?.toLowerCase() || "";
+  if (["mp4", "m4v", "mov", "mkv", "webm", "avi", "3gp", "mts", "ogv"].includes(ext)) return `video/${ext === "mov" ? "quicktime" : ext}`;
+  if (["mp3", "wav", "m4a", "aac", "ogg", "flac"].includes(ext)) return `audio/${ext}`;
+  if (["jpg", "jpeg", "png", "webp", "heic"].includes(ext)) return `image/${ext === "jpg" ? "jpeg" : ext}`;
+  return "video/mp4";
+}
+
+export async function downloadJson(path: string, filename: string) {
+  const res = await api<Response>(path, { raw: true });
+  const blob = await res.blob();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
 export function fmtTime(sec: number): string {

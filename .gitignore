@@ -16,3 +16,4 @@ assets/music/*.wav
 *.part
 .env
 samples/runs/**/*.mp4
+firebase.json

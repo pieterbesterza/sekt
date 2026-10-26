@@ -1,0 +1,162 @@
+"""Document store: Firestore on Google Cloud, SQLite locally and in tests. Same API for both.
+
+Documents are plain dicts. Queries are equality filters only (Firestore serves those from automatic single-field
+indexes, so no paid/composite index setup); sorting and limits happen in Python on the small result sets we use.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Protocol
+
+from .config import settings
+
+Doc = dict[str, Any]
+
+USERS, PROJECTS, ASSETS, VERSIONS, MESSAGES, JOBS, EXPORTS = (
+    "users", "projects", "assets", "versions", "messages", "jobs", "exports")
+USAGE, TAKEDOWNS, REPORTS, AUDIT = "usage", "takedowns", "reports", "audit"
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def new_id() -> str:
+    return uuid.uuid4().hex
+
+
+class DocStore(Protocol):
+    def get(self, coll: str, doc_id: str) -> Doc | None: ...
+    def put(self, coll: str, doc_id: str, data: Doc) -> Doc: ...
+    def update(self, coll: str, doc_id: str, fields: Doc) -> None: ...
+    def delete(self, coll: str, doc_id: str) -> None: ...
+    def query(self, coll: str, **eq: Any) -> list[Doc]: ...
+    def transact_update(self, coll: str, doc_id: str, fn: Callable[[Doc | None], Doc | None]) -> Doc | None: ...
+
+
+class SqliteStore:
+    """Local/test backend: one table of JSON documents."""
+
+    def __init__(self, path: Path | str) -> None:
+        self._lock = threading.RLock()
+        self._db = sqlite3.connect(str(path), check_same_thread=False, timeout=30, isolation_level=None)
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("CREATE TABLE IF NOT EXISTS docs (coll TEXT, id TEXT, data TEXT, PRIMARY KEY (coll, id))")
+
+    def get(self, coll: str, doc_id: str) -> Doc | None:
+        with self._lock:
+            row = self._db.execute("SELECT data FROM docs WHERE coll=? AND id=?", (coll, doc_id)).fetchone()
+        return ({"id": doc_id, **json.loads(row[0])}) if row else None
+
+    def put(self, coll: str, doc_id: str, data: Doc) -> Doc:
+        body = {k: v for k, v in data.items() if k != "id"}
+        with self._lock:
+            self._db.execute("INSERT OR REPLACE INTO docs VALUES (?,?,?)", (coll, doc_id, json.dumps(body)))
+        return {"id": doc_id, **body}
+
+    def update(self, coll: str, doc_id: str, fields: Doc) -> None:
+        with self._lock:
+            cur = self.get(coll, doc_id)
+            if cur is None:
+                raise KeyError(f"{coll}/{doc_id} not found")
+            cur.update(fields)
+            self.put(coll, doc_id, cur)
+
+    def delete(self, coll: str, doc_id: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM docs WHERE coll=? AND id=?", (coll, doc_id))
+
+    def query(self, coll: str, **eq: Any) -> list[Doc]:
+        sql, args = "SELECT id, data FROM docs WHERE coll=?", [coll]
+        for k, v in eq.items():
+            sql += f" AND json_extract(data, '$.{k}') IS ?"
+            args.append(int(v) if isinstance(v, bool) else v)
+        with self._lock:
+            rows = self._db.execute(sql, args).fetchall()
+        return [{"id": r[0], **json.loads(r[1])} for r in rows]
+
+    def transact_update(self, coll: str, doc_id: str, fn: Callable[[Doc | None], Doc | None]) -> Doc | None:
+        with self._lock:
+            new = fn(self.get(coll, doc_id))
+            if new is not None:
+                self.put(coll, doc_id, new)
+            return new
+
+
+class FirestoreStore:
+    def __init__(self, project: str) -> None:
+        from google.cloud import firestore
+
+        self._fs = firestore
+        self.db = firestore.Client(project=project)
+
+    def get(self, coll: str, doc_id: str) -> Doc | None:
+        snap = self.db.collection(coll).document(doc_id).get()
+        return {"id": snap.id, **snap.to_dict()} if snap.exists else None
+
+    def put(self, coll: str, doc_id: str, data: Doc) -> Doc:
+        body = {k: v for k, v in data.items() if k != "id"}
+        self.db.collection(coll).document(doc_id).set(body)
+        return {"id": doc_id, **body}
+
+    def update(self, coll: str, doc_id: str, fields: Doc) -> None:
+        self.db.collection(coll).document(doc_id).update(fields)
+
+    def delete(self, coll: str, doc_id: str) -> None:
+        self.db.collection(coll).document(doc_id).delete()
+
+    def query(self, coll: str, **eq: Any) -> list[Doc]:
+        from google.cloud.firestore_v1.base_query import FieldFilter
+
+        q = self.db.collection(coll)
+        for k, v in eq.items():
+            q = q.where(filter=FieldFilter(k, "==", v))
+        return [{"id": s.id, **s.to_dict()} for s in q.stream()]
+
+    def transact_update(self, coll: str, doc_id: str, fn: Callable[[Doc | None], Doc | None]) -> Doc | None:
+        ref = self.db.collection(coll).document(doc_id)
+        transaction = self.db.transaction()
+
+        @self._fs.transactional
+        def run(tx):  # noqa: ANN001
+            snap = ref.get(transaction=tx)
+            cur = {"id": snap.id, **snap.to_dict()} if snap.exists else None
+            new = fn(cur)
+            if new is not None:
+                tx.set(ref, {k: v for k, v in new.items() if k != "id"})
+            return new
+
+        return run(transaction)
+
+
+_store: DocStore | None = None
+
+
+def init_store(force: DocStore | None = None) -> DocStore:
+    global _store
+    if force is not None:
+        _store = force
+    elif settings.backend == "gcp":
+        _store = FirestoreStore(settings.gcp_project)
+    else:
+        _store = SqliteStore(settings.data_dir / "store.db")
+    return _store
+
+
+def db() -> DocStore:
+    assert _store is not None, "init_store() not called"
+    return _store
+
+
+def newest(docs: list[Doc], key: str = "created_at", limit: int | None = None) -> list[Doc]:
+    out = sorted(docs, key=lambda d: d.get(key) or "", reverse=True)
+    return out[:limit] if limit else out
+
+
+def oldest(docs: list[Doc], key: str = "created_at") -> list[Doc]:
+    return sorted(docs, key=lambda d: d.get(key) or "")

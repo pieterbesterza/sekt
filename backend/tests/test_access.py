@@ -1,102 +1,190 @@
-"""Access control: user A's projects, clips, versions and exports are invisible to user B."""
+"""Access control, consent gate, uploads, encrypted keys, legal forms and account deletion (API level)."""
 from __future__ import annotations
+
+import subprocess
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app.db import Asset, Export, PlanVersion, session_scope
+from app import crypto
+from app.config import PRIVACY_VERSION, TERMS_VERSION, settings
 from app.main import create_app
 from app.security import limiter
+from app.store import ASSETS, EXPORTS, USERS, VERSIONS, SqliteStore, db, now_iso
 
 
 @pytest.fixture
-def app():
-    a = create_app(workers=False)
-    with TestClient(a) as c:
-        yield a, c
+def client(tmp_path):
+    app = create_app(workers=False, store=SqliteStore(tmp_path / "t.db"))
+    with TestClient(app) as c:
+        yield c
     limiter.reset()
 
 
-def client_for(app, email):
-    c = TestClient(app)
-    csrf = c.get("/api/auth/me").json()["csrf"]
-    r = c.post("/api/auth/signup", json={"email": email, "password": "correct horse battery"},
-               headers={"x-csrf-token": csrf})
-    assert r.status_code == 200, r.text
-    c.headers["x-csrf-token"] = r.json()["csrf"]
-    return c
+def as_user(c: TestClient, uid: str, verified: bool = True, consent: bool = True) -> dict:
+    h = {"Authorization": f"Bearer test:{uid}:{uid}@example.com{'' if verified else ':unverified'}"}
+    assert c.get("/api/me", headers=h).status_code == 200
+    if consent:
+        r = c.post("/api/consent", headers=h, json={"age_confirmed": True, "accept_terms": True,
+                                                    "accept_privacy": True, "terms_version": TERMS_VERSION,
+                                                    "privacy_version": PRIVACY_VERSION})
+        assert r.status_code == 200, r.text
+    return h
 
 
-def test_isolation(app):
-    a_app, _ = app
-    alice = client_for(a_app, "alice@example.com")
-    bob = client_for(a_app, "bob@example.com")
-    pid = alice.post("/api/projects", json={"name": "Alice's trip"}).json()["id"]
-    with session_scope() as s:
-        from app.db import Project
-        p = s.get(Project, pid)
-        asset = Asset(project_id=pid, user_id=p.user_id, filename="x.mp4", status="ready")
-        s.add(asset)
-        s.flush()
-        s.add(PlanVersion(project_id=pid, number=1, plan={"segments": []}, prompt="hi"))
-        e = Export(user_id=p.user_id, project_id=pid, version=1, preset="youtube", status="done")
-        s.add(e)
-        s.flush()
-        aid, eid = asset.id, e.id
+def tiny_video(path: Path) -> Path:
+    subprocess.run([settings.ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=30",
+                    "-f", "lavfi", "-i", "sine=frequency=440", "-t", "2", "-c:v", "libx264", "-c:a", "aac",
+                    "-shortest", str(path)], check=True)
+    return path
 
-    assert alice.get(f"/api/projects/{pid}").status_code == 200
-    assert [p["id"] for p in bob.get("/api/projects").json()] == []
-    for method, url in [
-        ("get", f"/api/projects/{pid}"), ("patch", f"/api/projects/{pid}"), ("delete", f"/api/projects/{pid}"),
-        ("post", f"/api/projects/{pid}/chat"), ("get", f"/api/projects/{pid}/versions/1"),
-        ("get", f"/api/projects/{pid}/versions/1/preview"), ("post", f"/api/projects/{pid}/export"),
-        ("get", f"/api/assets/{aid}"), ("delete", f"/api/assets/{aid}"), ("get", f"/api/assets/{aid}/thumb"),
-        ("get", f"/api/assets/{aid}/proxy"), ("get", f"/api/exports/{eid}/file"), ("delete", f"/api/exports/{eid}"),
-        ("get", f"/api/projects/{pid}/events"),
+
+def test_isolation(client):
+    alice, bob = as_user(client, "alice"), as_user(client, "bob")
+    pid = client.post("/api/projects", headers=alice, json={"name": "Alice's trip"}).json()["id"]
+    a = db().put(ASSETS, "asset1", {"uid": "alice", "project_id": pid, "filename": "x.mp4", "status": "ready",
+                                    "original_key": "originals/alice/asset1.mp4", "created_at": now_iso()})
+    db().put(VERSIONS, f"{pid}_1", {"uid": "alice", "project_id": pid, "number": 1, "plan": {"segments": []},
+                                    "prompt": "hi", "created_at": now_iso()})
+    e = db().put(EXPORTS, "exp1", {"uid": "alice", "project_id": pid, "version": 1, "preset": "youtube",
+                                   "status": "done", "created_at": now_iso()})
+    assert client.get(f"/api/projects/{pid}", headers=alice).status_code == 200
+    assert client.get("/api/projects", headers=bob).json() == []
+    for method, url, body in [
+        ("get", f"/api/projects/{pid}", None), ("patch", f"/api/projects/{pid}", {"name": "x"}),
+        ("delete", f"/api/projects/{pid}", None), ("post", f"/api/projects/{pid}/chat", {"message": "hi"}),
+        ("get", f"/api/projects/{pid}/versions/1", None), ("get", f"/api/projects/{pid}/status", None),
+        ("post", f"/api/projects/{pid}/export", {"preset": "youtube"}),
+        ("post", f"/api/projects/{pid}/assets/init",
+         {"filename": "a.mp4", "size": 10, "content_type": "video/mp4", "rights_confirmed": True}),
+        ("get", f"/api/assets/{a['id']}", None), ("delete", f"/api/assets/{a['id']}", None),
+        ("post", f"/api/assets/{a['id']}/complete", None), ("delete", f"/api/exports/{e['id']}", None),
     ]:
-        kwargs = {}
-        if method in ("post", "patch"):
-            kwargs["json"] = {"name": "x", "message": "hi", "preset": "youtube"}
-        r = getattr(bob, method)(url, **kwargs)
-        assert r.status_code == 404, (method, url, r.status_code)
-    r = bob.post(f"/api/projects/{pid}/assets", files={"file": ("a.mp4", b"0000", "video/mp4")})
-    assert r.status_code == 404
-    # still intact for alice
-    assert alice.get(f"/api/projects/{pid}").status_code == 200
+        r = getattr(client, method)(url, headers=bob, **({"json": body} if body is not None else {}))
+        assert r.status_code == 404, (method, url, r.status_code, r.text)
+    # a media link minted for alice's export can't be re-pointed at bob or tampered with
+    from app.api.common import media_url
+    link = media_url("xfile", "exp1", "alice")
+    assert client.get(link.replace("u=alice", "u=bob")).status_code == 403
+    assert client.get(link.replace("exp1", "exp2")).status_code == 403
+    assert client.get(f"/api/projects/{pid}", headers=alice).status_code == 200
 
 
-def test_requires_login_and_csrf(app):
-    a_app, c = app
-    assert c.get("/api/projects").status_code == 401
-    alice = client_for(a_app, "carol@example.com")
-    no_csrf = TestClient(a_app, cookies=alice.cookies)
-    assert no_csrf.post("/api/projects", json={"name": "x"}).status_code == 403
-    assert alice.post("/api/projects", json={"name": "x"}).status_code == 200
+def test_requires_sign_in_consent_and_verified_email(client):
+    assert client.get("/api/projects").status_code == 401
+    assert client.get("/api/projects", headers={"Authorization": "Bearer nonsense"}).status_code == 401
+    h = as_user(client, "carol", consent=False)
+    assert client.get("/api/projects", headers=h).status_code == 428  # must accept terms first
+    r = client.post("/api/consent", headers=h, json={"age_confirmed": False, "accept_terms": True,
+                                                     "accept_privacy": True, "terms_version": TERMS_VERSION,
+                                                     "privacy_version": PRIVACY_VERSION})
+    assert r.status_code == 400  # 18+ is mandatory
+    h = as_user(client, "carol")
+    assert client.get("/api/projects", headers=h).status_code == 200
+    unverified = as_user(client, "dave", verified=False)
+    assert client.get("/api/projects", headers=unverified).status_code == 403
+    db().update(USERS, "carol", {"suspended": True})
+    assert client.get("/api/projects", headers=h).status_code == 403
 
 
-def test_login_flow_and_rate_limit(app):
-    a_app, _ = app
-    client_for(a_app, "dave@example.com")
-    c = TestClient(a_app)
-    csrf = c.get("/api/auth/me").json()["csrf"]
-    h = {"x-csrf-token": csrf}
-    assert c.post("/api/auth/login", json={"email": "dave@example.com", "password": "wrong-password"},
-                  headers=h).status_code == 401
-    r = c.post("/api/auth/login", json={"email": "DAVE@example.com", "password": "correct horse battery"}, headers=h)
-    assert r.status_code == 200
-    codes = [c.post("/api/auth/login", json={"email": "dave@example.com", "password": "nope-nope"},
-                    headers={"x-csrf-token": r.json()["csrf"]}).status_code for _ in range(10)]
+def test_upload_flow_checks_content_rights_and_quota(client, tmp_path):
+    h = as_user(client, "erin")
+    pid = client.post("/api/projects", headers=h, json={"name": "p"}).json()["id"]
+    init = {"filename": "clip.mp4", "size": 1000, "content_type": "video/mp4", "rights_confirmed": False}
+    assert client.post(f"/api/projects/{pid}/assets/init", headers=h, json=init).status_code == 400
+    init["rights_confirmed"] = True
+    assert client.post(f"/api/projects/{pid}/assets/init", headers=h,
+                       json=init | {"content_type": "application/x-sh"}).status_code == 415
+    r = client.post(f"/api/projects/{pid}/assets/init", headers=h, json=init).json()
+    aid, url = r["asset"]["id"], r["upload"]["url"]
+    assert client.put(url, content=tiny_video(tmp_path / "v.mp4").read_bytes()).status_code == 200
+    assert client.put(url.replace("sig=", "sig=0"), content=b"x").status_code == 403
+    done = client.post(f"/api/assets/{aid}/complete", headers=h).json()
+    assert done["asset"]["status"] == "uploaded" and done["job"]["kind"] == "analyze"
+    stored = db().get(ASSETS, aid)
+    assert stored["rights"]["confirmed"] and stored["rights"]["terms_version"] == TERMS_VERSION
+    # a file that isn't media is rejected by content, not extension
+    r = client.post(f"/api/projects/{pid}/assets/init", headers=h, json=init | {"filename": "fake.mp4"}).json()
+    client.put(r["upload"]["url"], content=b"#!/bin/sh\necho not a video\n" * 10)
+    assert client.post(f"/api/assets/{r['asset']['id']}/complete", headers=h).status_code == 415
+    assert db().get(ASSETS, r["asset"]["id"]) is None
+
+
+def test_api_keys_are_encrypted_and_bound_to_the_user():
+    token = crypto.encrypt("sk-ant-test-1234567890", "user-a")
+    assert "sk-ant" not in token
+    assert crypto.decrypt(token, "user-a") == "sk-ant-test-1234567890"
+    with pytest.raises(Exception):
+        crypto.decrypt(token, "user-b")
+
+
+def test_api_key_endpoint_rejects_non_keys_and_hides_the_key(client, monkeypatch):
+    h = as_user(client, "frank")
+    assert client.put("/api/settings/api-key", headers=h, json={"api_key": "not-a-key-but-long-enough"}).status_code \
+        == 400
+    monkeypatch.setattr("app.api.account.validate_key", lambda k: None)
+    r = client.put("/api/settings/api-key", headers=h, json={"api_key": "sk-ant-api03-abcdefghijklmnop-WXYZ"})
+    assert r.status_code == 200 and r.json()["user"]["api_key"] == {"set": True, "last4": "WXYZ",
+                                                                    "added_at": r.json()["user"]["api_key"]["added_at"]}
+    raw = db().get(USERS, "frank")["api_key"]
+    assert "sk-ant" not in str(raw)
+    assert "sk-ant" not in client.get("/api/me", headers=h).text
+    assert client.delete("/api/settings/api-key", headers=h).json()["user"]["api_key"] == {"set": False}
+
+
+def test_chat_without_key_explains_how_to_enable_ai(client):
+    h = as_user(client, "gina")
+    pid = client.post("/api/projects", headers=h, json={"name": "p"}).json()["id"]
+    db().put(ASSETS, "a1", {"uid": "gina", "project_id": pid, "filename": "x.mp4", "status": "ready",
+                            "kind": "video", "original_key": "x", "created_at": now_iso()})
+    r = client.post(f"/api/projects/{pid}/chat", headers=h, json={"message": "make something beautiful"}).json()
+    assert r["messages"][-1]["data"]["kind"] == "needs_key"
+    assert "Anthropic API key" in r["messages"][-1]["text"]
+
+
+def test_media_links_expire(client):
+    from app.api.common import media_url
+    link = media_url("xfile", "e1", "u1", ttl=-5)
+    assert client.get(link).status_code == 403
+
+
+def test_takedown_and_report_forms(client):
+    notice = {"complainant_name": "Jane Rights", "complainant_email": "jane@example.com",
+              "complainant_address": "1 Main Road, Cape Town", "work_description": "My song 'Example' (2024)",
+              "infringing_material": "Export id abc123", "remedial_action": "Remove the video",
+              "good_faith": True, "accurate_under_penalty": True, "signature": "Jane Rights"}
+    r = client.post("/api/legal/takedown", json=notice).json()
+    assert r["ok"] and len(r["reference"]) == 10
+    assert client.post("/api/legal/takedown", json=notice | {"complainant_email": "nope"}).status_code == 422
+    assert client.post("/api/legal/report", json={"reason": "csam", "details": "found something"}).json()["ok"]
+
+
+def test_account_deletion_removes_everything(client):
+    h = as_user(client, "hank")
+    pid = client.post("/api/projects", headers=h, json={"name": "p"}).json()["id"]
+    assert client.post("/api/account/delete", headers=h, json={"confirm": "nope"}).status_code == 400
+    assert client.post("/api/account/delete", headers=h, json={"confirm": "DELETE"}).json()["ok"]
+    assert db().get(USERS, "hank") is None
+    from app.store import PROJECTS
+    assert db().get(PROJECTS, pid) is None
+
+
+def test_admin_is_hidden_from_regular_users(client):
+    h = as_user(client, "ivan")
+    assert client.get("/api/admin/overview", headers=h).status_code == 404
+    admin_email = settings.admin_emails[0]
+    ah = {"Authorization": f"Bearer test:boss:{admin_email}"}
+    client.get("/api/me", headers=ah)
+    client.post("/api/consent", headers=ah, json={"age_confirmed": True, "accept_terms": True,
+                                                  "accept_privacy": True, "terms_version": TERMS_VERSION,
+                                                  "privacy_version": PRIVACY_VERSION})
+    assert client.get("/api/admin/overview", headers=ah).status_code == 200
+
+
+def test_rate_limit_on_key_saves(client, monkeypatch):
+    h = as_user(client, "jess")
+    monkeypatch.setattr("app.api.account.validate_key", lambda k: None)
+    codes = [client.put("/api/settings/api-key", headers=h, json={"api_key": "sk-ant-api03-" + "x" * 20}).status_code
+             for _ in range(12)]
     assert 429 in codes
-
-
-def test_duplicate_signup_and_weak_password(app):
-    a_app, _ = app
-    client_for(a_app, "erin@example.com")
-    c = TestClient(a_app)
-    csrf = c.get("/api/auth/me").json()["csrf"]
-    r = c.post("/api/auth/signup", json={"email": "erin@example.com", "password": "another good one"},
-               headers={"x-csrf-token": csrf})
-    assert r.status_code == 409
-    r = c.post("/api/auth/signup", json={"email": "frank@example.com", "password": "password"},
-               headers={"x-csrf-token": csrf})
-    assert r.status_code == 400

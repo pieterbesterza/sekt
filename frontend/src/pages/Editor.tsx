@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { api, upload } from "../api";
+import { api, uploadFile } from "../api";
 import { useApp } from "../App";
 import { Icon } from "../components/Icon";
 import Bin from "../editor/Bin";
 import Chat from "../editor/Chat";
 import ExportModal from "../editor/ExportModal";
+import RightsModal from "../editor/RightsModal";
 import Stage from "../editor/Stage";
 import Timeline from "../editor/Timeline";
 import type { Job, Msg, ProjectState } from "../editor/types";
@@ -45,19 +46,30 @@ export default function Editor() {
     load();
   }, [load]);
 
-  // live job progress (server-sent events); reload project state whenever something finishes
+  // live job progress: poll quickly while something is running, slowly when idle; reload when a job finishes
   useEffect(() => {
-    const es = new EventSource(`/api/projects/${id}/events`);
+    let stop = false;
     let lastKey = "";
-    es.onmessage = (ev) => {
-      const snap = JSON.parse(ev.data);
-      if (snap.gone) return;
-      setJobs(snap.jobs || []);
-      const key = JSON.stringify([snap.last_finished, snap.assets, snap.current_version]);
-      if (lastKey && key !== lastKey) load();
-      lastKey = key;
+    let timer: number;
+    const tick = async () => {
+      let busy = false;
+      try {
+        const snap = await api<any>(`/api/projects/${id}/status`);
+        setJobs(snap.jobs || []);
+        busy = (snap.jobs || []).length > 0;
+        const key = JSON.stringify([snap.last_job_at, snap.current_version]);
+        if (lastKey && key !== lastKey) load();
+        lastKey = key;
+      } catch {
+        /* transient; try again */
+      }
+      if (!stop) timer = window.setTimeout(tick, document.hidden ? 15000 : busy ? 1500 : 6000);
     };
-    return () => es.close();
+    tick();
+    return () => {
+      stop = true;
+      window.clearTimeout(timer);
+    };
   }, [id, load]);
 
   const send = async (message: string) => {
@@ -76,9 +88,13 @@ export default function Editor() {
     }
   };
 
+  const [pendingFiles, setPendingFiles] = useState<File[] | null>(null);
   const addFiles = (files: FileList | File[]) => {
     const list = Array.from(files);
-    if (!list.length) return;
+    if (list.length) setPendingFiles(list); // ask for the rights confirmation first
+  };
+  const startUploads = (list: File[]) => {
+    setPendingFiles(null);
     const queue = list.map((f, i) => ({ f, key: `${Date.now()}-${i}-${f.name}` }));
     setUploads((u) => [...u, ...queue.map((q) => ({ key: q.key, name: q.f.name, progress: 0 }))]);
     // two uploads at a time keeps the browser responsive and the disk happy
@@ -87,8 +103,8 @@ export default function Editor() {
       while (next < queue.length) {
         const q = queue[next++];
         try {
-          await upload(`/api/projects/${id}/assets`, q.f, (p) =>
-            setUploads((u) => u.map((x) => (x.key === q.key ? { ...x, progress: p } : x)))).promise;
+          await uploadFile(id, q.f, (p) =>
+            setUploads((u) => u.map((x) => (x.key === q.key ? { ...x, progress: p } : x))));
           setUploads((u) => u.filter((x) => x.key !== q.key));
           load();
         } catch (e: any) {
@@ -152,6 +168,7 @@ export default function Editor() {
             load();
           }} />
       </div>
+      {pendingFiles && <RightsModal files={pendingFiles} limits={st.limits} onCancel={() => setPendingFiles(null)} onConfirm={() => startUploads(pendingFiles)} />}
       {showExport && <ExportModal st={st} jobs={exportJobs} onClose={() => setShowExport(false)} onChange={load} />}
     </div>
   );

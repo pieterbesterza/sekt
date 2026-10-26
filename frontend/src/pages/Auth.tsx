@@ -1,79 +1,125 @@
 import { useState, type FormEvent } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
-import { api } from "../api";
-import { useApp, type User } from "../App";
+import { Link } from "react-router-dom";
+import { Footer, useApp } from "../App";
 import { Icon } from "../components/Icon";
+import Logo from "../components/Logo";
+import { authError, emailSignIn, emailSignUp, googleSignIn, resetPassword } from "../firebase";
 
-export default function AuthPage({ mode }: { mode: "login" | "signup" }) {
-  const { setUser } = useApp();
-  const nav = useNavigate();
-  const loc = useLocation() as { state?: { from?: string } };
+export default function AuthPage({ mode }: { mode: "login" | "signup" | "reset" }) {
+  const { toast } = useApp();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState(false);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setErr("");
     setBusy(true);
     try {
-      const r = await api<{ user: User }>(`/api/auth/${mode}`, {
-        body: mode === "signup" ? { email, password, name } : { email, password },
-      });
-      setUser(r.user);
-      nav(loc.state?.from || "/");
+      if (mode === "signup") {
+        await emailSignUp(name.trim(), email.trim(), password);
+        toast("Account created. Check your inbox to verify your email.", "ok");
+      } else if (mode === "login") {
+        await emailSignIn(email.trim(), password);
+      } else {
+        await resetPassword(email.trim());
+        setSent(true);
+      }
     } catch (e: any) {
-      setErr(e.message);
+      setErr(authError(e));
     } finally {
       setBusy(false);
     }
   };
 
+  const google = async () => {
+    setErr("");
+    try {
+      await googleSignIn();
+    } catch (e: any) {
+      setErr(authError(e));
+    }
+  };
+
   return (
-    <div className="auth-wrap">
-      <div className="auth-hero">
-        <div className="brand" style={{ padding: 0, marginBottom: 26 }}>
-          <img src="/favicon.svg" alt="" /> Cutline <span className="chip violet tiny">BETA</span>
-        </div>
-        <h1>Raw footage in.<br /><span className="gradient-text">Finished video out.</span></h1>
-        <p style={{ marginTop: 16 }}>Upload your clips, say what you want in plain words, and refine it by chatting. No timeline skills needed.</p>
-        <div style={{ marginTop: 26, maxWidth: 470 }}>
-          {[
-            ["wand", "Edit by prompt", "“Make a 60-second Short, best moments only, upbeat music, captions.”"],
-            ["scissors", "Understands your footage", "Finds the sharp, steady shots, removes ums and pauses, follows faces when it reframes."],
-            ["undo", "Every edit is a version", "Undo, compare before/after, and jump back to any version."],
-          ].map(([ic, t, d]) => (
-            <div key={t} className="auth-feature">
-              <div className="ic"><Icon name={ic} /></div>
-              <div><div style={{ fontWeight: 650 }}>{t}</div><div className="muted small">{d}</div></div>
-            </div>
-          ))}
-        </div>
-      </div>
-      <form className="glass strong auth-card col" style={{ gap: 14 }} onSubmit={submit}>
-        <div>
-          <h2 style={{ fontSize: 22 }}>{mode === "login" ? "Welcome back" : "Create your account"}</h2>
-          <div className="muted small" style={{ marginTop: 4 }}>
-            {mode === "login" ? "Log in to your projects." : "Free during the beta. Accounts live on this machine."}
+    <div className="public">
+      <div className="auth-wrap">
+        <div className="auth-hero">
+          <Link to="/" className="brand" style={{ padding: 0, marginBottom: 26 }}><Logo size={34} /> <span className="chip violet tiny">BETA</span></Link>
+          <h1>Raw footage in.<br /><span className="gradient-text">Finished video out.</span></h1>
+          <p style={{ marginTop: 16 }}>Upload your clips, say what you want in plain words, and refine it by chatting. No timeline skills needed.</p>
+          <div style={{ marginTop: 26, maxWidth: 470 }}>
+            {[
+              ["wand", "Edit by prompt", "“Make a 60-second Short, best moments only, upbeat music, captions.”"],
+              ["scissors", "Understands your footage", "Picks sharp, steady shots, removes ums and pauses, follows faces when it reframes."],
+              ["undo", "Every edit is a version", "Undo, compare before and after, jump back to any version."],
+            ].map(([ic, t, d]) => (
+              <div key={t} className="auth-feature">
+                <div className="ic"><Icon name={ic} /></div>
+                <div><div style={{ fontWeight: 650 }}>{t}</div><div className="muted small">{d}</div></div>
+              </div>
+            ))}
           </div>
         </div>
-        {mode === "signup" && (
-          <input className="input" placeholder="Your name" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />
-        )}
-        <input className="input" type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" required />
-        <input className="input" type="password" placeholder={mode === "signup" ? "Password (8+ characters)" : "Password"} value={password}
-          onChange={(e) => setPassword(e.target.value)} autoComplete={mode === "signup" ? "new-password" : "current-password"} required minLength={mode === "signup" ? 8 : 1} />
-        {err && <div className="err">{err}</div>}
-        <button className="btn primary" style={{ height: 44 }} disabled={busy}>
-          {busy ? <span className="spinner" /> : mode === "login" ? "Log in" : "Create account"}
-        </button>
-        <div className="muted small" style={{ textAlign: "center" }}>
-          {mode === "login" ? <>New here? <Link to="/signup" className="gradient-text" style={{ fontWeight: 650 }}>Create an account</Link></>
-            : <>Already have an account? <Link to="/login" className="gradient-text" style={{ fontWeight: 650 }}>Log in</Link></>}
-        </div>
-      </form>
+        <form className="glass strong auth-card col" style={{ gap: 14 }} onSubmit={submit} aria-label={mode}>
+          <div>
+            <h2 style={{ fontSize: 22 }}>{mode === "login" ? "Welcome back" : mode === "signup" ? "Create your account" : "Reset your password"}</h2>
+            <div className="muted small" style={{ marginTop: 4 }}>
+              {mode === "login" ? "Sign in to your projects." : mode === "signup" ? "Free during the beta. You must be 18 or older." : "We'll email you a reset link."}
+            </div>
+          </div>
+          {mode !== "reset" && (
+            <>
+              <button type="button" className="btn google" onClick={google}>
+                <GoogleG /> Continue with Google
+              </button>
+              <div className="divider"><span>or with email</span></div>
+            </>
+          )}
+          {mode === "signup" && (
+            <label className="field"><span>Name</span>
+              <input className="input" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" maxLength={80} />
+            </label>
+          )}
+          <label className="field"><span>Email</span>
+            <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" required />
+          </label>
+          {mode !== "reset" && (
+            <label className="field"><span>Password</span>
+              <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)}
+                autoComplete={mode === "signup" ? "new-password" : "current-password"} required minLength={mode === "signup" ? 8 : 1} />
+            </label>
+          )}
+          {err && <div className="err" role="alert">{err}</div>}
+          {sent && <div className="ok-box">If an account exists for that email, a reset link is on its way.</div>}
+          <button className="btn primary" style={{ height: 44 }} disabled={busy}>
+            {busy ? <span className="spinner" /> : mode === "login" ? "Sign in" : mode === "signup" ? "Create account" : "Send reset link"}
+          </button>
+          {mode === "signup" && (
+            <div className="tiny faint">By creating an account you agree to the <Link to="/legal/terms">Terms of Use</Link> and confirm you've read the <Link to="/legal/privacy">Privacy Policy</Link>. You'll confirm both on the next screen.</div>
+          )}
+          <div className="muted small" style={{ textAlign: "center" }}>
+            {mode === "login" ? <>New here? <Link to="/signup" className="link">Create an account</Link> · <Link to="/reset" className="link">Forgot password?</Link></>
+              : <>Already have an account? <Link to="/login" className="link">Sign in</Link></>}
+          </div>
+          <div className="tiny faint" style={{ textAlign: "center" }}>Phone-number sign-in is coming after the beta.</div>
+        </form>
+      </div>
+      <Footer />
     </div>
+  );
+}
+
+function GoogleG() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+      <path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z" />
+      <path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z" />
+      <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z" />
+      <path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z" />
+    </svg>
   );
 }

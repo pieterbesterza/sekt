@@ -1,0 +1,11 @@
+.git
+.private
+.venv
+.tools
+data
+samples
+frontend
+scripts
+**/__pycache__
+**/.pytest_cache
+backend/tests

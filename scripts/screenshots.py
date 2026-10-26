@@ -1,7 +1,7 @@
 """Screenshots of the local app via headless Chrome (DevTools protocol), using a throwaway profile.
 
 Usage: .venv/bin/python scripts/screenshots.py [--out samples/screens] [--project <id>]
-Logs in as the demo user (created by scripts/e2e.py) and captures login, dashboard and editor pages.
+Uses the local test sign-in (run the server with SEKT_AUTH=test) and captures public, dashboard and editor pages.
 """
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ class CDP:
         print("saved", path)
 
 
-async def run(out: Path, project: str | None, email: str, password: str, w: int, h: int) -> None:
+async def run(out: Path, project: str | None, uid: str, w: int, h: int) -> None:
     profile = Path(tempfile.mkdtemp(prefix="m007-chrome-"))
     port = 9339
     proc = subprocess.Popen(["google-chrome", "--headless=new", f"--remote-debugging-port={port}",
@@ -71,18 +71,22 @@ async def run(out: Path, project: str | None, email: str, password: str, w: int,
             c = CDP(ws)
             await c.call("Page.enable")
             await c.call("Emulation.setDeviceMetricsOverride", width=w, height=h, deviceScaleFactor=1, mobile=False)
+            await c.goto(f"{BASE}/", 3)
+            await c.shot(out / "0_landing.png")
             await c.goto(f"{BASE}/login")
             await c.shot(out / "1_login.png")
-            await c.js(f"""(async () => {{
-                const me = await fetch('/api/auth/me').then(r => r.json());
-                const r = await fetch('/api/auth/login', {{method: 'POST', headers: {{'Content-Type': 'application/json',
-                  'X-CSRF-Token': me.csrf}}, body: JSON.stringify({{email: {json.dumps(email)}, password: {json.dumps(password)}}})}});
-                return r.status; }})()""")
+            await c.goto(f"{BASE}/legal/terms", 2)
+            await c.shot(out / "1b_terms.png")
+            # local test sign-in (server must run with SEKT_AUTH=test)
+            await c.js(f"localStorage.setItem('sekt_dev_token', {json.dumps('test:' + uid + ':' + uid + '@example.com')})")
             await c.goto(f"{BASE}/", 3.5)
             await c.shot(out / "2_dashboard.png")
             await c.goto(f"{BASE}/exports", 2.5)
             await c.shot(out / "3_exports.png")
-            projects = await c.js("fetch('/api/projects').then(r => r.json())") or []
+            await c.goto(f"{BASE}/settings", 2.5)
+            await c.shot(out / "3b_settings.png")
+            projects = await c.js(f"fetch('/api/projects', {{headers: {{Authorization: 'Bearer ' + "
+                                  f"localStorage.getItem('sekt_dev_token')}}}}).then(r => r.json())") or []
             ids = [project] if project else [p["id"] for p in projects][:2]
             for i, pid in enumerate(ids):
                 await c.goto(f"{BASE}/p/{pid}", 5)
@@ -100,14 +104,13 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(ROOT / "samples" / "screens"))
     ap.add_argument("--project")
-    ap.add_argument("--email", default="demo@cutline.local")
-    ap.add_argument("--password", default="demo-password-2026")
+    ap.add_argument("--uid", default="demo")
     ap.add_argument("--size", default="1600x1000")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     w, h = (int(x) for x in a.size.split("x"))
-    asyncio.run(run(out, a.project, a.email, a.password, w, h))
+    asyncio.run(run(out, a.project, a.uid, w, h))
 
 
 if __name__ == "__main__":

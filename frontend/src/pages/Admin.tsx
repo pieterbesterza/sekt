@@ -1,0 +1,64 @@
+import { useCallback, useEffect, useState } from "react";
+import { api, timeAgo } from "../api";
+import { useApp } from "../App";
+
+type Overview = { takedowns: any[]; reports: any[]; users: any[]; audit: any[] };
+
+export default function Admin() {
+  const { toast } = useApp();
+  const [d, setD] = useState<Overview | null>(null);
+  const [tab, setTab] = useState<"takedowns" | "reports" | "users" | "audit">("takedowns");
+  const load = useCallback(() => api<Overview>("/api/admin/overview").then(setD).catch((e) => toast(e.message, "error")), [toast]);
+  useEffect(() => { load(); }, [load]);
+
+  const act = async (kind: string, ref: string, status: string, extra: any = {}) => {
+    const note = window.prompt("Note for the record (optional)") ?? "";
+    await api(`/api/admin/${kind}/${ref}`, { body: { status, note, ...extra } });
+    toast("Updated", "ok");
+    load();
+  };
+  const suspend = async (uid: string, suspended: boolean) => {
+    await api(`/api/admin/users/${uid}/suspend`, { body: { suspended } });
+    load();
+  };
+
+  return (
+    <>
+      <div className="topbar"><div className="grow"><h1>Admin</h1><div className="muted">Takedowns, abuse reports, users and the audit log.</div></div></div>
+      <div className="seg-toggle" style={{ marginBottom: 14 }}>
+        {(["takedowns", "reports", "users", "audit"] as const).map((t) => (
+          <button key={t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>{t} {d ? `(${(d as any)[t].length})` : ""}</button>
+        ))}
+      </div>
+      <div className="glass pad">
+        {!d ? <span className="spinner" /> : tab === "users" ? (
+          <table className="table"><thead><tr><th>Email</th><th>Joined</th><th>Verified</th><th>Key</th><th>Strikes</th><th></th></tr></thead>
+            <tbody>{d.users.map((u) => (
+              <tr key={u.id}><td>{u.email}</td><td>{timeAgo(u.created_at)}</td><td>{u.email_verified ? "yes" : "no"}</td><td>{u.has_key ? "yes" : "no"}</td><td>{u.strikes || 0}</td>
+                <td><button className="btn sm" onClick={() => suspend(u.id, !u.suspended)}>{u.suspended ? "Unsuspend" : "Suspend"}</button></td></tr>
+            ))}</tbody></table>
+        ) : tab === "audit" ? (
+          <table className="table"><thead><tr><th>When</th><th>User</th><th>Action</th><th>IP</th></tr></thead>
+            <tbody>{d.audit.map((a) => <tr key={a.id}><td>{timeAgo(a.created_at)}</td><td className="mono tiny">{a.uid.slice(0, 10)}</td><td>{a.action}</td><td className="tiny">{a.ip}</td></tr>)}</tbody></table>
+        ) : (
+          <div className="col">
+            {(d as any)[tab].length === 0 && <div className="small faint">Nothing here.</div>}
+            {(d as any)[tab].map((c: any) => (
+              <div key={c.id} className="case">
+                <div className="row wrap"><b>#{c.id}</b><span className={`chip ${c.priority === "urgent" ? "red" : ""}`}>{c.reason || c.capacity}</span><span className="chip">{c.status}</span><span className="grow" /><span className="tiny faint">{timeAgo(c.created_at)}</span></div>
+                <pre className="case-body">{JSON.stringify(Object.fromEntries(Object.entries(c).filter(([k]) => !["id", "notes"].includes(k))), null, 2)}</pre>
+                <div className="row wrap">
+                  <button className="btn sm" onClick={() => act(tab, c.id, "reviewing")}>Reviewing</button>
+                  <button className="btn sm" onClick={() => { const pid = window.prompt("Project ID to remove"); if (pid) act(tab, c.id, "actioned", { remove_project_id: pid }); }}>Remove project</button>
+                  <button className="btn sm" onClick={() => { const uid = window.prompt("User ID to give a strike"); if (uid) act(tab, c.id, "actioned", { strike_uid: uid }); }}>Strike user</button>
+                  <button className="btn sm ghost" onClick={() => act(tab, c.id, "rejected")}>Reject</button>
+                  <button className="btn sm ghost" onClick={() => act(tab, c.id, "closed")}>Close</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </>
+  );
+}

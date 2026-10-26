@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { Icon } from "../components/Icon";
 import type { Job, Msg, ProjectState } from "./types";
 
@@ -121,9 +122,12 @@ function Bubble({ m, onPick, onActivate, current }: { m: Msg; onPick: (s: string
           {d.question.options.map((o: string) => <span key={o} className="chip click violet" onClick={() => onPick(o)}>{o}</span>)}
         </div>
       )}
+      {d.kind === "needs_key" && (
+        <div style={{ marginTop: 9 }}><Link className="btn sm primary" to="/settings">Add your API key</Link></div>
+      )}
       {m.role === "assistant" && (d.source || d.export_id) && (
         <div className="meta">
-          {d.source === "rules" ? <span title="Handled instantly without the AI">⚡ instant</span> : d.planner_seconds ? <span>AI · {d.planner_seconds}s</span> : null}
+          {d.source === "rules" ? <span title="Handled instantly without the AI">⚡ instant</span> : d.planner_seconds ? <span>AI · {d.planner_seconds}s{d.cost_usd ? ` · ~$${d.cost_usd.toFixed(3)}` : ""}</span> : null}
           {d.export_id && <span>· export queued</span>}
         </div>
       )}

@@ -28,6 +28,7 @@ class PlannerResult:
     question: dict[str, Any] | None = None  # {"text": str, "options": [str, ...]}
     source: str = "llm"
     seconds: float = 0.0
+    usage: dict[str, Any] = field(default_factory=dict)
 
 
 class Planner(Protocol):

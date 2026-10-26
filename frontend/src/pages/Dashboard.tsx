@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { api, fmtBytes, fmtDur, timeAgo } from "../api";
+import { Link, useNavigate } from "react-router-dom";
+import { abs, api, fmtBytes, fmtDur, timeAgo } from "../api";
 import { useApp } from "../App";
 import { Icon } from "../components/Icon";
 import Modal from "../components/Modal";
@@ -12,17 +12,17 @@ type Card = {
 export type ExportItem = {
   id: string; project_id: string; project_name: string; version: number; preset: string; preset_label: string;
   status: string; duration: number; width: number; height: number; size_bytes: number; render_seconds: number;
-  created_at: string; file: string | null; thumb: string | null; job_id: string;
+  created_at: string; file: string | null; watch: string | null; thumb: string | null; job_id: string;
 };
 type Dash = {
   stats: { projects: number; clips: number; raw_minutes: number; exports: number; exported_minutes: number;
     storage_bytes: number; storage_limit: number; avg_render_seconds: number };
   projects: Card[]; exports: ExportItem[]; jobs: any[];
-  system: { ffmpeg: boolean; planner: string; music_tracks: number };
+  system: { ffmpeg: boolean; planner: string; has_key: boolean; music_tracks: number; backend: string };
 };
 
 export default function Dashboard({ view }: { view: "home" | "exports" }) {
-  const { user, toast } = useApp();
+  const { me, toast } = useApp();
   const nav = useNavigate();
   const [d, setD] = useState<Dash | null>(null);
   const [creating, setCreating] = useState(false);
@@ -60,7 +60,7 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
     <>
       <div className="topbar">
         <div className="grow">
-          <h1>{view === "exports" ? "Your exports" : <>{greet}{user?.name ? `, ${user.name}` : ""}</>}</h1>
+          <h1>{view === "exports" ? "Your exports" : <>{greet}{me?.name ? `, ${me.name}` : ""}</>}</h1>
           <div className="muted" style={{ marginTop: 2 }}>
             {view === "exports" ? "Every finished video, ready to upload to YouTube, TikTok or Instagram." : "Turn raw footage into finished videos by describing what you want."}
           </div>
@@ -71,6 +71,17 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
       {d && !d.system.ffmpeg && (
         <div className="err" style={{ marginBottom: 16 }}>
           ffmpeg isn't installed, so uploads can't be analysed or rendered. Run <span className="mono">sudo apt install -y ffmpeg</span> and restart.
+        </div>
+      )}
+
+      {view === "home" && d && (!d.system.has_key || d.projects.length === 0 || d.stats.exports === 0) && (
+        <div className="glass pad onboarding">
+          <h2>Get your first video in three steps</h2>
+          <div className="steps3">
+            <Step done={d.system.has_key} n={1} title="Turn on AI editing" body="Add your Anthropic API key in Settings. Simple commands work without it." to="/settings" />
+            <Step done={d.projects.length > 0} n={2} title="Create a project & upload" body="Drop in your raw clips. SEKT watches them and finds the good bits." onClick={() => setCreating(true)} />
+            <Step done={d.stats.exports > 0} n={3} title="Describe it, then export" body="“Make a 30-second vertical video with captions.” Then “export for TikTok”." />
+          </div>
         </div>
       )}
 
@@ -99,7 +110,7 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
               {d?.projects.map((p) => (
                 <div key={p.id} className="glass pcard" onClick={() => nav(`/p/${p.id}`)}>
                   <div className="thumb">
-                    {p.thumb ? <img src={p.thumb} alt="" loading="lazy" /> : <Icon name="film" size={30} />}
+                    {p.thumb ? <img src={abs(p.thumb)} alt="" loading="lazy" /> : <Icon name="film" size={30} />}
                     <span className="badge">
                       {p.analyzing ? <span className="chip amber"><span className="spinner" style={{ width: 10, height: 10 }} /> Analysing {p.analyzing}</span>
                         : p.exports ? <span className="chip green"><Icon name="check" size={12} /> {p.exports} export{p.exports > 1 ? "s" : ""}</span>
@@ -151,7 +162,7 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
               <div className="section-head"><h3>System</h3><Icon name="cpu" /></div>
               <div className="col" style={{ gap: 8 }}>
                 <div className="row"><span className={`dot ${d.system.ffmpeg ? "green" : "red"}`} /> Video engine (ffmpeg) <span className="grow" /> <span className="faint">{d.system.ffmpeg ? "ready" : "missing"}</span></div>
-                <div className="row"><span className={`dot ${d.system.planner === "claude_cli" ? "green" : "amber"}`} /> AI planner <span className="grow" /><span className="faint">{d.system.planner === "claude_cli" ? "Claude (dev)" : "rules only"}</span></div>
+                <div className="row"><span className={`dot ${d.system.has_key || d.system.planner === "claude_cli" ? "green" : "amber"}`} /> AI editing <span className="grow" /><span className="faint">{d.system.has_key ? "your Anthropic key" : d.system.planner === "claude_cli" ? "Claude CLI (dev)" : <Link to="/settings">add a key</Link>}</span></div>
                 <div className="row"><span className={`dot ${d.system.music_tracks ? "green" : "amber"}`} /> Music library <span className="grow" /><span className="faint">{d.system.music_tracks} tracks</span></div>
                 {s && s.avg_render_seconds > 0 && <div className="row"><span className="dot green" /> Avg export time <span className="grow" /><span className="faint">{fmtDur(s.avg_render_seconds)}</span></div>}
               </div>
@@ -177,6 +188,18 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
   );
 }
 
+function Step({ done, n, title, body, to, onClick }: { done: boolean; n: number; title: string; body: string; to?: string; onClick?: () => void }) {
+  const inner = (
+    <>
+      <span className={`step-n ${done ? "done" : ""}`}>{done ? <Icon name="check" size={14} /> : n}</span>
+      <div><div style={{ fontWeight: 650 }}>{title}</div><div className="small muted">{body}</div></div>
+    </>
+  );
+  if (to && !done) return <Link className="step-item" to={to}>{inner}</Link>;
+  if (onClick && !done) return <button className="step-item" onClick={onClick}>{inner}</button>;
+  return <div className={`step-item ${done ? "is-done" : ""}`}>{inner}</div>;
+}
+
 function Stat({ icon, label, value, sub, glow }: { icon: string; label: string; value: string; sub: string; glow: string }) {
   return (
     <div className="glass stat" style={{ ["--glow" as any]: glow }}>
@@ -191,7 +214,7 @@ export function ExportRow({ e, onWatch }: { e: ExportItem; onWatch: (e: ExportIt
   const vertical = e.height > e.width;
   return (
     <div className="xrow">
-      {e.thumb ? <img className={`xthumb ${vertical ? "v" : ""}`} src={e.thumb} alt="" onClick={() => onWatch(e)} />
+      {e.thumb ? <img className={`xthumb ${vertical ? "v" : ""}`} src={abs(e.thumb)} alt={`${e.project_name} thumbnail`} onClick={() => onWatch(e)} />
         : <div className="xthumb" style={{ display: "grid", placeItems: "center" }}>{e.status === "failed" ? <Icon name="alert" /> : <span className="spinner" />}</div>}
       <div className="grow">
         <div className="ellipsis" style={{ fontWeight: 600 }}>{e.project_name || "Project"} <span className="faint">v{e.version}</span></div>
@@ -203,7 +226,7 @@ export function ExportRow({ e, onWatch }: { e: ExportItem; onWatch: (e: ExportIt
       {e.file && (
         <>
           <button className="btn sm icon" title="Watch" onClick={() => onWatch(e)}><Icon name="play" size={14} /></button>
-          <a className="btn sm icon primary" title="Download MP4" href={e.file}><Icon name="download" size={15} /></a>
+          <a className="btn sm icon primary" title="Download MP4" href={abs(e.file)}><Icon name="download" size={15} /></a>
         </>
       )}
     </div>
@@ -216,10 +239,10 @@ export function WatchModal({ e, onClose }: { e: ExportItem; onClose: () => void 
     <Modal onClose={onClose} wide={!vertical}>
       <div className="row" style={{ marginBottom: 12 }}>
         <div className="grow"><h2>{e.project_name} · v{e.version}</h2><div className="small muted">{e.preset_label} · {e.width}×{e.height} · {fmtDur(e.duration)} · rendered in {fmtDur(e.render_seconds)}</div></div>
-        {e.file && <a className="btn primary sm" href={e.file}><Icon name="download" size={15} /> Download</a>}
+        {e.file && <a className="btn primary sm" href={abs(e.file)}><Icon name="download" size={15} /> Download</a>}
         <button className="btn sm icon ghost" onClick={onClose}><Icon name="x" /></button>
       </div>
-      <video src={`/api/exports/${e.id}/watch`} controls autoPlay style={{ width: "100%", maxHeight: "72vh", borderRadius: 12, background: "#000" }} />
+      <video src={abs(e.watch)} controls autoPlay style={{ width: "100%", maxHeight: "72vh", borderRadius: 12, background: "#000" }} />
     </Modal>
   );
 }

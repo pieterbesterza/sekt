@@ -1,38 +1,49 @@
-"""Blob storage behind an interface. Local disk now; a GCS/S3 implementation slots in later.
+"""Blob storage behind one interface.
 
-Keys are relative, slash-separated paths such as "users/<uid>/assets/<aid>/proxy.mp4".
-Workers need real files for ffmpeg, so `local_path` returns a path (a cloud backend would download to cache).
+Keys are relative, slash-separated paths, e.g. "users/<uid>/assets/<aid>/proxy.mp4".
+- LocalStorage: files under data/blobs.
+- GCSStorage: the bucket is mounted into the container with Cloud Storage FUSE (so ffmpeg reads/writes plain
+  paths); browsers upload/download directly via short-lived V4 signed URLs, signed through the IAM API (no keys).
 """
 from __future__ import annotations
 
+import datetime as dt
 import shutil
+import threading
+import time
 from pathlib import Path
 from typing import BinaryIO, Protocol
 
 from .config import settings
 
 
+class TooLarge(Exception):
+    pass
+
+
 class Storage(Protocol):
+    direct_upload: bool
+
     def local_path(self, key: str) -> Path: ...
     def write_stream(self, key: str, stream: BinaryIO, max_bytes: int) -> int: ...
     def exists(self, key: str) -> bool: ...
     def size(self, key: str) -> int: ...
     def delete_prefix(self, prefix: str) -> None: ...
     def usage(self, prefix: str) -> int: ...
-
-
-class TooLarge(Exception):
-    pass
+    def signed_get(self, key: str, ttl: int, download_name: str | None = None, content_type: str | None = None) -> str: ...
+    def signed_put(self, key: str, content_type: str, ttl: int = 3600) -> str: ...
 
 
 class LocalStorage:
+    direct_upload = False
+
     def __init__(self, root: Path) -> None:
-        self.root = (root / "blobs").resolve()
+        self.root = root.resolve()
         self.root.mkdir(parents=True, exist_ok=True)
 
     def _resolve(self, key: str) -> Path:
         p = (self.root / key).resolve()
-        if not p.is_relative_to(self.root):
+        if p != self.root and not p.is_relative_to(self.root):
             raise ValueError("bad storage key")
         return p
 
@@ -79,13 +90,90 @@ class LocalStorage:
             return 0
         return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
 
+    def signed_get(self, key: str, ttl: int, download_name: str | None = None, content_type: str | None = None) -> str:
+        raise NotImplementedError  # local files are served by the media endpoint directly
 
-storage: Storage = LocalStorage(settings.data_dir)
+    def signed_put(self, key: str, content_type: str, ttl: int = 3600) -> str:
+        raise NotImplementedError
 
 
-def asset_prefix(user_id: str, asset_id: str) -> str:
-    return f"users/{user_id}/assets/{asset_id}"
+class GCSStorage(LocalStorage):
+    """Paths go through the FUSE mount; listing, deletes and signed URLs go through the GCS API."""
+    direct_upload = True
+
+    def __init__(self, bucket: str, mount: Path) -> None:
+        from google.cloud import storage as gcs
+
+        super().__init__(mount)
+        self.client = gcs.Client(project=settings.gcp_project)
+        self.bucket = self.client.bucket(bucket)
+        self._sign_lock = threading.Lock()
+        self._creds = None
+        self._url_cache: dict[tuple, tuple[float, str]] = {}
+
+    def local_path(self, key: str) -> Path:
+        # FUSE creates parent "directories" implicitly; mkdir is harmless
+        return super().local_path(key)
+
+    def delete_prefix(self, prefix: str) -> None:
+        if not prefix.strip("/"):
+            raise ValueError("refusing to delete bucket root")
+        blobs = list(self.client.list_blobs(self.bucket, prefix=prefix.rstrip("/") + "/"))
+        single = self.bucket.blob(prefix)
+        if single.exists():
+            blobs.append(single)
+        for i in range(0, len(blobs), 100):
+            with self.client.batch():
+                for b in blobs[i:i + 100]:
+                    b.delete()
+
+    def usage(self, prefix: str) -> int:
+        return sum(b.size or 0 for b in self.client.list_blobs(self.bucket, prefix=prefix.rstrip("/") + "/"))
+
+    def _signing_kwargs(self) -> dict:
+        import google.auth
+        from google.auth.transport.requests import Request
+
+        with self._sign_lock:
+            if self._creds is None:
+                self._creds, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+            if not self._creds.valid:
+                self._creds.refresh(Request())
+            email = settings.service_account or getattr(self._creds, "service_account_email", None)
+            return {"service_account_email": email, "access_token": self._creds.token}
+
+    def signed_get(self, key: str, ttl: int, download_name: str | None = None, content_type: str | None = None) -> str:
+        cache_key = (key, download_name)
+        hit = self._url_cache.get(cache_key)
+        if hit and hit[0] > time.time() + 300:
+            return hit[1]
+        kwargs = self._signing_kwargs()
+        disp = f'attachment; filename="{download_name}"' if download_name else None
+        url = self.bucket.blob(key).generate_signed_url(
+            version="v4", expiration=dt.timedelta(seconds=ttl), method="GET", response_disposition=disp,
+            response_type=content_type, **kwargs)
+        self._url_cache[cache_key] = (time.time() + ttl, url)
+        return url
+
+    def signed_put(self, key: str, content_type: str, ttl: int = 3600) -> str:
+        return self.bucket.blob(key).generate_signed_url(
+            version="v4", expiration=dt.timedelta(seconds=ttl), method="PUT", content_type=content_type,
+            **self._signing_kwargs())
 
 
-def project_prefix(user_id: str, project_id: str) -> str:
-    return f"users/{user_id}/projects/{project_id}"
+storage: Storage = (GCSStorage(settings.bucket, Path(settings.media_mount)) if settings.backend == "gcp"
+                    else LocalStorage(settings.data_dir / "blobs"))
+
+
+def asset_prefix(uid: str, asset_id: str) -> str:
+    return f"users/{uid}/assets/{asset_id}"
+
+
+def original_key(uid: str, asset_id: str, ext: str) -> str:
+    """Originals live under one prefix so a bucket lifecycle rule can expire them after N days."""
+    safe = "".join(c for c in ext.lower()[:8] if c.isalnum() or c == ".") or ".bin"
+    return f"originals/{uid}/{asset_id}{safe}"
+
+
+def project_prefix(uid: str, project_id: str) -> str:
+    return f"users/{uid}/projects/{project_id}"

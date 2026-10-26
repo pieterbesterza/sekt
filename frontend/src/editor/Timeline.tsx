@@ -1,4 +1,4 @@
-import { fmtTime } from "../api";
+import { abs, fmtTime } from "../api";
 import type { ProjectState } from "./types";
 
 const HUES = [262, 190, 330, 150, 35, 210, 290, 0];
@@ -31,7 +31,7 @@ export default function Timeline({ st, playhead, onSeek }: { st: ProjectState; p
         {segs.map((s, i) => (
           <div key={s.id} className="tl-seg" title={`${i + 1}. ${s.clip} ${fmtTime(s.start)}–${fmtTime(s.end)}${s.speed !== 1 ? ` · ${s.speed}×` : ""}${s.note ? `\n${s.note}` : ""}`}
             onClick={() => onSeek(s.out_start + 0.05)}
-            style={{ flex: `${Math.max(s.duration, 0.01)} 1 0`, backgroundImage: `linear-gradient(hsla(${assetHue[s.asset_id] ?? 260},70%,50%,.35), hsla(${assetHue[s.asset_id] ?? 260},70%,30%,.5)), url(${s.thumb})` }}>
+            style={{ flex: `${Math.max(s.duration, 0.01)} 1 0`, backgroundImage: `linear-gradient(hsla(${assetHue[s.asset_id] ?? 260},70%,50%,.35), hsla(${assetHue[s.asset_id] ?? 260},70%,30%,.5)), url(${abs(s.thumb)})` }}>
             <span className="idx">{i + 1}</span>
             <span className="lbl">{s.clip}{s.speed !== 1 ? ` · ${s.speed}×` : ""}{s.muted ? " · muted" : ""}</span>
           </div>

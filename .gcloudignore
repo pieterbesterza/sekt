@@ -1,0 +1,15 @@
+# Only what the image needs goes to Cloud Build. Never upload secrets or footage.
+.git
+.gitignore
+.private/
+.venv/
+.tools/
+data/
+samples/
+frontend/
+scripts/
+**/__pycache__/
+**/.pytest_cache/
+backend/tests/
+*.md
+!assets/music/*.wav

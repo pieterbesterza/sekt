@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { api, fmtDur, fmtTime } from "../api";
+import { abs, api, fmtDur, fmtTime } from "../api";
 import { Icon } from "../components/Icon";
 import type { Uploading } from "../pages/Editor";
 import type { Asset, Job, ProjectState } from "./types";
@@ -65,7 +65,7 @@ function Clip({ a, job, selected, used, onClick, onDelete }: { a: Asset; job?: J
   return (
     <div className={`clip ${selected ? "sel" : ""}`} onClick={a.status === "ready" ? onClick : undefined}>
       <div className="ct">
-        {a.thumb ? <img src={a.thumb} alt="" loading="lazy" /> : <div className="ph">{a.kind === "audio" ? <Icon name="music" /> : a.status === "failed" ? <Icon name="alert" /> : <span className="spinner" />}</div>}
+        {a.thumb ? <img src={abs(a.thumb)} alt="" loading="lazy" /> : <div className="ph">{a.kind === "audio" ? <Icon name="music" /> : a.status === "failed" ? <Icon name="alert" /> : <span className="spinner" />}</div>}
         <div className="grow">
           <div className="row" style={{ gap: 4 }}>
             <div className="small ellipsis grow" style={{ fontWeight: 600 }} title={a.filename}>{a.filename}</div>

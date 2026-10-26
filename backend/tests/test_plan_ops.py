@@ -168,3 +168,12 @@ def test_diff_summary(index):
                            {"op": "length", "seconds": 20}])
     text = " | ".join(summarize(old, new))
     assert "vertical" in text and "Captions on" in text and "Length" in text
+
+
+def test_length_on_empty_plan_builds_a_montage(index):
+    """Regression: 'shorter, 30 seconds' on an empty edit trimmed whole clips into a 2-clip video."""
+    talkless = index.model_copy(deep=True)
+    del talkless.assets["talk"]
+    p = run(EditPlan(), talkless, [{"op": "length", "seconds": 20}])
+    assert abs(p.total_duration() - 20) <= 0.35
+    assert len(p.segments) >= 4 and len({s.asset_id for s in p.segments}) == 3

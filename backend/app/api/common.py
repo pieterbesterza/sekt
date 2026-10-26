@@ -1,96 +1,129 @@
-"""Shared helpers: ownership checks (every project/asset/export access goes through these) and serializers."""
+"""Shared helpers: ownership checks (every project/asset/export access goes through these), signed media links
+and serializers."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+import time
+from datetime import datetime, timezone
+from urllib.parse import urlencode
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
 
 from .. import services
 from ..config import settings
-from ..db import Asset, Export, Job, PlanVersion, Project, User, now
+from ..crypto import sign
 from ..plan.schema import EditPlan
+from ..store import ASSETS, EXPORTS, JOBS, PROJECTS, USAGE, db, now_iso
 from ..storage import storage
 
-
-def own_project(s: Session, user: User, project_id: str) -> Project:
-    p = s.get(Project, project_id)
-    if not p or p.user_id != user.id:
-        raise HTTPException(404, "Project not found")  # 404, not 403: don't reveal it exists
-    return p
+MEDIA_TTL = 3600
 
 
-def own_asset(s: Session, user: User, asset_id: str) -> Asset:
-    a = s.get(Asset, asset_id)
-    if not a or a.user_id != user.id:
-        raise HTTPException(404, "Clip not found")
-    return a
+def own(coll: str, doc_id: str, user: dict, what: str) -> dict:
+    d = db().get(coll, doc_id) if doc_id else None
+    if not d or d.get("uid") != user["id"]:
+        raise HTTPException(404, f"{what} not found")  # 404, not 403: don't reveal that it exists
+    return d
 
 
-def own_export(s: Session, user: User, export_id: str) -> Export:
-    e = s.get(Export, export_id)
-    if not e or e.user_id != user.id:
-        raise HTTPException(404, "Export not found")
-    return e
+def own_project(user: dict, pid: str) -> dict:
+    return own(PROJECTS, pid, user, "Project")
 
 
-def own_job(s: Session, user: User, job_id: str) -> Job:
-    j = s.get(Job, job_id)
-    if not j or j.user_id != user.id:
-        raise HTTPException(404, "Job not found")
-    return j
+def own_asset(user: dict, aid: str) -> dict:
+    return own(ASSETS, aid, user, "Clip")
 
 
-def iso(d: datetime | None) -> str | None:
-    return d.isoformat() if d else None
+def own_export(user: dict, eid: str) -> dict:
+    return own(EXPORTS, eid, user, "Export")
 
 
-def asset_out(a: Asset) -> dict:
+def own_job(user: dict, jid: str) -> dict:
+    return own(JOBS, jid, user, "Job")
+
+
+def media_url(kind: str, doc_id: str, uid: str, ttl: int = MEDIA_TTL) -> str:
+    """A short-lived link for <img>/<video>/downloads (browsers can't send auth headers for those)."""
+    exp = str(int(time.time()) + ttl)
+    q = urlencode({"u": uid, "exp": exp, "sig": sign(kind, doc_id, uid, exp)})
+    return f"/api/m/{kind}/{doc_id}?{q}"
+
+
+def asset_out(a: dict) -> dict:
+    ready = a.get("status") == "ready"
     return {
-        "id": a.id, "filename": a.filename, "kind": a.kind, "status": a.status, "error": a.error,
-        "duration": a.duration, "width": a.width, "height": a.height, "fps": a.fps, "has_audio": a.has_audio,
-        "flags": a.flags or [], "size_bytes": a.size_bytes, "position": a.position,
-        "thumb": f"/api/assets/{a.id}/thumb" if storage.exists(services.thumb_key(a)) else None,
-        "proxy": f"/api/assets/{a.id}/proxy" if a.status == "ready" and a.kind == "video" else None,
+        "id": a["id"], "filename": a["filename"], "kind": a.get("kind", "video"), "status": a.get("status"),
+        "error": a.get("error", ""), "duration": a.get("duration", 0), "width": a.get("width", 0),
+        "height": a.get("height", 0), "fps": a.get("fps", 0), "has_audio": a.get("has_audio", False),
+        "flags": a.get("flags") or [], "size_bytes": a.get("size_bytes", 0), "position": a.get("position", 0),
+        "original_expires": a.get("original_expires"),
+        "thumb": media_url("athumb", a["id"], a["uid"]) if a.get("has_thumb") or ready else None,
+        "proxy": media_url("aproxy", a["id"], a["uid"]) if ready and a.get("kind") == "video" else None,
     }
 
 
-def job_out(j: Job) -> dict:
-    return {"id": j.id, "kind": j.kind, "status": j.status, "progress": j.progress, "message": j.message,
-            "error": j.error if j.status == "failed" else "", "payload": j.payload, "result": j.result,
-            "created_at": iso(j.created_at), "started_at": iso(j.started_at), "finished_at": iso(j.finished_at)}
+def job_out(j: dict) -> dict:
+    return {k: j.get(k) for k in ("id", "kind", "status", "progress", "message", "payload", "result",
+                                  "created_at", "started_at", "finished_at")} | {
+        "error": j.get("error", "") if j.get("status") == "failed" else ""}
 
 
-def version_out(v: PlanVersion, project: Project) -> dict:
-    plan = EditPlan.model_validate(v.plan)
-    return {"number": v.number, "parent": v.parent, "prompt": v.prompt, "summary": v.summary,
-            "duration": plan.total_duration(), "segments": len(plan.segments), "aspect": plan.reframe.aspect,
-            "preview": f"/api/projects/{project.id}/versions/{v.number}/preview"
-            if v.preview_key and storage.exists(v.preview_key) else None,
-            "created_at": iso(v.created_at)}
+def version_out(v: dict) -> dict:
+    plan = EditPlan.model_validate(v["plan"])
+    return {"number": v["number"], "parent": v.get("parent", 0), "prompt": v.get("prompt", ""),
+            "summary": v.get("summary") or [], "duration": plan.total_duration(), "segments": len(plan.segments),
+            "aspect": plan.reframe.aspect, "created_at": v.get("created_at"),
+            "preview": media_url("vprev", v["id"], v["uid"]) if v.get("preview_key") else None}
 
 
-def export_out(e: Export, project_name: str = "") -> dict:
-    return {"id": e.id, "project_id": e.project_id, "project_name": project_name, "version": e.version,
-            "preset": e.preset, "preset_label": services.EXPORT_PRESETS.get(e.preset, {}).get("label", e.preset),
-            "status": e.status, "duration": e.duration, "width": e.width, "height": e.height,
-            "size_bytes": e.size_bytes, "render_seconds": e.render_seconds, "created_at": iso(e.created_at),
-            "file": f"/api/exports/{e.id}/file" if e.status == "done" else None,
-            "thumb": f"/api/exports/{e.id}/thumb" if e.status == "done" and e.thumb_key else None,
-            "job_id": e.job_id}
+def export_out(e: dict, project_name: str = "") -> dict:
+    done = e.get("status") == "done"
+    return {
+        "id": e["id"], "project_id": e["project_id"], "project_name": project_name, "version": e["version"],
+        "preset": e["preset"], "preset_label": services.EXPORT_PRESETS.get(e["preset"], {}).get("label", e["preset"]),
+        "status": e["status"], "duration": e.get("duration", 0), "width": e.get("width", 0),
+        "height": e.get("height", 0), "size_bytes": e.get("size_bytes", 0),
+        "render_seconds": e.get("render_seconds", 0), "created_at": e.get("created_at"), "job_id": e.get("job_id"),
+        "file": media_url("xfile", e["id"], e["uid"]) if done else None,
+        "watch": media_url("xwatch", e["id"], e["uid"]) if done else None,
+        "thumb": media_url("xthumb", e["id"], e["uid"]) if done and e.get("thumb_key") else None,
+    }
 
 
-def check_job_limits(s: Session, user: User, kind: str) -> None:
-    active = s.scalar(select(func.count()).select_from(Job).where(
-        Job.user_id == user.id, Job.status.in_(("queued", "running")), Job.kind == kind))
-    if kind != "analyze" and active >= settings.max_active_jobs_per_user:
+def today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def active_jobs(**eq) -> list[dict]:
+    return [j for j in db().query(JOBS, active=True, **eq) if j.get("status") in ("queued", "running")]
+
+
+def check_job_limits(user: dict, kind: str) -> None:
+    active = [j for j in active_jobs(uid=user["id"]) if j["kind"] == kind]
+    if kind != "analyze" and len(active) >= settings.max_active_jobs_per_user:
         raise HTTPException(429, "You already have several renders running. Wait for them to finish.")
     if kind in ("preview", "export"):
-        since = now() - timedelta(days=1)
-        done = s.scalars(select(Job).where(Job.user_id == user.id, Job.kind.in_(("preview", "export")),
-                                           Job.created_at >= since, Job.status == "done")).all()
-        minutes = sum(float((j.result or {}).get("duration", 0)) for j in done) / 60
+        day = today()
+        done = [j for j in db().query(JOBS, uid=user["id"], kind=kind)
+                if (j.get("finished_at") or "").startswith(day) and j.get("status") == "done"]
+        minutes = sum(float((j.get("result") or {}).get("duration", 0)) for j in done) / 60
         if minutes >= settings.max_render_minutes_per_day:
-            raise HTTPException(429, f"Daily render limit reached ({settings.max_render_minutes_per_day:.0f} min). "
-                                     "Try again tomorrow.")
+            raise HTTPException(429, f"Daily beta render limit reached ({settings.max_render_minutes_per_day:.0f} "
+                                     "minutes). It resets at midnight UTC.")
+
+
+def spend_today(uid: str) -> float:
+    return round(sum(u.get("cost_usd", 0) for u in db().query(USAGE, uid=uid, day=today())), 4)
+
+
+def record_usage(uid: str, project_id: str, usage: dict) -> None:
+    if not usage.get("input_tokens") and not usage.get("output_tokens"):
+        return
+    from ..store import new_id
+    db().put(USAGE, new_id(), {"uid": uid, "project_id": project_id, "day": today(), "created_at": now_iso(),
+                               **{k: usage.get(k, 0) for k in ("model", "input_tokens", "output_tokens",
+                                                              "cache_read_input_tokens",
+                                                              "cache_creation_input_tokens", "cost_usd")}})
+
+
+def user_storage_bytes(uid: str) -> int:
+    return storage.usage(f"users/{uid}") + storage.usage(f"originals/{uid}")

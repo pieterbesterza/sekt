@@ -1,280 +1,258 @@
-"""Projects, uploads, files, dashboard."""
+"""Dashboard, projects and uploads."""
 from __future__ import annotations
 
 import logging
 import re
-import shutil
+from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
 
 from .. import jobs, music, services
-from ..config import settings
-from ..db import Asset, Export, Job, PlanVersion, Project, User, get_session
+from ..config import TERMS_VERSION, settings
 from ..media import ffmpeg as ff
 from ..plan.schema import EditPlan
 from ..security import client_ip, current_user, limiter
-from ..storage import TooLarge, asset_prefix, project_prefix, storage
-from .common import (asset_out, export_out, iso, job_out, own_asset, own_export, own_project, version_out)
+from ..store import ASSETS, EXPORTS, MESSAGES, PROJECTS, db, new_id, newest, now_iso
+from ..storage import asset_prefix, original_key, storage
+from .account import delete_project_data
+from .common import (active_jobs, asset_out, export_out, job_out, own_asset, own_project, today, user_storage_bytes,
+                     version_out)
+from .media import local_upload_url
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["projects"])
+SAFE_NAME = re.compile(r"[^\w.\- ()]+")
+ALLOWED_TYPES = re.compile(r"^(video|audio|image)/[\w.+-]+$")
 
 
 class ProjectIn(BaseModel):
-    name: str = Field(min_length=1, max_length=200)
+    name: str = Field(min_length=1, max_length=120)
 
 
-def project_card(s: Session, p: Project) -> dict:
-    thumb = None
-    for a in p.assets:
-        if a.status == "ready" and a.kind in ("video", "image") and storage.exists(services.thumb_key(a)):
-            thumb = f"/api/assets/{a.id}/thumb"
-            break
+def project_card(p: dict, assets: list[dict] | None = None) -> dict:
+    assets = services.project_assets(p["id"]) if assets is None else assets
+    thumb = next((asset_out(a)["thumb"] for a in assets
+                  if a.get("status") == "ready" and a.get("kind") in ("video", "image")), None)
     duration = 0.0
-    if p.current_version:
-        v = next((v for v in p.versions if v.number == p.current_version), None)
+    if p.get("current_version"):
+        v = services.get_version(p["id"], p["current_version"])
         if v:
-            duration = EditPlan.model_validate(v.plan).total_duration()
-    exports = s.scalar(select(func.count()).select_from(Export).where(Export.project_id == p.id,
-                                                                      Export.status == "done"))
-    return {"id": p.id, "name": p.name, "created_at": iso(p.created_at), "updated_at": iso(p.updated_at),
-            "clips": len(p.assets), "ready": sum(1 for a in p.assets if a.status == "ready"),
-            "analyzing": sum(1 for a in p.assets if a.status in ("uploaded", "analyzing")),
-            "versions": len(p.versions), "current_version": p.current_version, "duration": duration,
-            "exports": exports, "thumb": thumb,
-            "raw_seconds": round(sum(a.duration for a in p.assets if a.kind == "video"), 1)}
+            duration = EditPlan.model_validate(v["plan"]).total_duration()
+    return {"id": p["id"], "name": p["name"], "created_at": p["created_at"], "updated_at": p.get("updated_at"),
+            "clips": len(assets), "ready": sum(1 for a in assets if a.get("status") == "ready"),
+            "analyzing": sum(1 for a in assets if a.get("status") in ("uploading", "uploaded", "analyzing")),
+            "versions": p.get("version_count", 0), "current_version": p.get("current_version", 0),
+            "duration": duration, "exports": p.get("export_count", 0), "thumb": thumb,
+            "raw_seconds": round(sum(a.get("duration", 0) for a in assets if a.get("kind") == "video"), 1)}
 
 
 @router.get("/dashboard")
-def dashboard(user: User = Depends(current_user), s: Session = Depends(get_session)) -> dict:
-    projects = s.scalars(select(Project).where(Project.user_id == user.id).order_by(Project.updated_at.desc())).all()
-    exports = s.scalars(select(Export).where(Export.user_id == user.id).order_by(Export.created_at.desc())
-                        .limit(24)).all()
-    names = {p.id: p.name for p in projects}
-    done = [e for e in exports if e.status == "done"]
-    active = s.scalars(select(Job).where(Job.user_id == user.id, Job.status.in_(("queued", "running")))).all()
-    raw = sum(a.duration for p in projects for a in p.assets if a.kind == "video")
+def dashboard(u: dict = Depends(current_user)) -> dict:
+    projects = newest(db().query(PROJECTS, uid=u["id"]), key="updated_at")
+    names = {p["id"]: p["name"] for p in projects}
+    exports = newest(db().query(EXPORTS, uid=u["id"]), limit=24)
+    done = [e for e in exports if e["status"] == "done"]
+    cards = [project_card(p) for p in projects]
     return {
         "stats": {
-            "projects": len(projects), "clips": sum(len(p.assets) for p in projects),
-            "raw_minutes": round(raw / 60, 1), "exports": len(done),
-            "exported_minutes": round(sum(e.duration for e in done) / 60, 1),
-            "storage_bytes": storage.usage(f"users/{user.id}"),
-            "storage_limit": settings.max_user_storage_bytes,
-            "avg_render_seconds": round(sum(e.render_seconds for e in done) / len(done), 1) if done else 0,
+            "projects": len(projects), "clips": sum(c["clips"] for c in cards),
+            "raw_minutes": round(sum(c["raw_seconds"] for c in cards) / 60, 1), "exports": len(done),
+            "exported_minutes": round(sum(e.get("duration", 0) for e in done) / 60, 1),
+            "storage_bytes": user_storage_bytes(u["id"]), "storage_limit": settings.max_user_storage_bytes,
+            "avg_render_seconds": round(sum(e.get("render_seconds", 0) for e in done) / len(done), 1) if done else 0,
         },
-        "projects": [project_card(s, p) for p in projects],
-        "exports": [export_out(e, names.get(e.project_id, "")) for e in exports],
-        "jobs": [job_out(j) for j in active],
-        "system": {"ffmpeg": ff.available(), "planner": settings.planner,
-                   "music_tracks": len(music.load())},
+        "projects": cards,
+        "exports": [export_out(e, names.get(e["project_id"], "")) for e in exports],
+        "jobs": [job_out(j) for j in active_jobs(uid=u["id"])],
+        "system": {"ffmpeg": ff.available(), "planner": "byok" if u.get("api_key") else settings.planner,
+                   "has_key": bool(u.get("api_key")), "music_tracks": len(music.load()),
+                   "backend": settings.backend},
     }
 
 
 @router.get("/projects")
-def list_projects(user: User = Depends(current_user), s: Session = Depends(get_session)) -> list[dict]:
-    ps = s.scalars(select(Project).where(Project.user_id == user.id).order_by(Project.updated_at.desc())).all()
-    return [project_card(s, p) for p in ps]
+def list_projects(u: dict = Depends(current_user)) -> list[dict]:
+    return [project_card(p) for p in newest(db().query(PROJECTS, uid=u["id"]), key="updated_at")]
 
 
 @router.post("/projects")
-def create_project(body: ProjectIn, user: User = Depends(current_user), s: Session = Depends(get_session)) -> dict:
-    count = s.scalar(select(func.count()).select_from(Project).where(Project.user_id == user.id))
-    if count >= 200:
-        raise HTTPException(400, "Project limit reached")
-    p = Project(user_id=user.id, name=body.name.strip())
-    s.add(p)
-    s.flush()
-    return project_card(s, p)
+def create_project(body: ProjectIn, u: dict = Depends(current_user)) -> dict:
+    limiter.hit(f"newproj:{u['id']}", 30, 3600)
+    if len(db().query(PROJECTS, uid=u["id"])) >= 50:
+        raise HTTPException(400, "Beta accounts can have up to 50 projects. Delete one to make room.")
+    p = db().put(PROJECTS, new_id(), {"uid": u["id"], "name": body.name.strip(), "created_at": now_iso(),
+                                      "updated_at": now_iso(), "current_version": 0, "version_count": 0,
+                                      "export_count": 0})
+    return project_card(p, [])
 
 
 @router.get("/projects/{pid}")
-def get_project(pid: str, user: User = Depends(current_user), s: Session = Depends(get_session)) -> dict:
-    p = own_project(s, user, pid)
-    current = next((v for v in p.versions if v.number == p.current_version), None)
-    plan = EditPlan.model_validate(current.plan) if current else EditPlan()
-    names = {a.id: a.filename for a in p.assets}
+def get_project(pid: str, u: dict = Depends(current_user)) -> dict:
+    p = own_project(u, pid)
+    assets = services.project_assets(pid)
+    versions = services.project_versions(pid)
+    current = next((v for v in versions if v["number"] == p.get("current_version")), None)
+    plan = EditPlan.model_validate(current["plan"]) if current else EditPlan()
+    thumbs = {a["id"]: asset_out(a)["thumb"] for a in assets}
+    names = {a["id"]: a["filename"] for a in assets}
     timeline = [{"id": seg.id, "asset_id": seg.asset_id, "clip": names.get(seg.asset_id, "deleted clip"),
                  "start": seg.start, "end": seg.end, "speed": seg.speed, "muted": seg.muted, "note": seg.note,
-                 "out_start": round(t0, 3), "duration": round(seg.duration, 3),
-                 "thumb": f"/api/assets/{seg.asset_id}/thumb"} for seg, t0 in plan.timeline()]
-    jobs_q = s.scalars(select(Job).where(Job.project_id == p.id).order_by(Job.created_at.desc()).limit(30)).all()
-    exports = s.scalars(select(Export).where(Export.project_id == p.id).order_by(Export.created_at.desc())).all()
+                 "out_start": round(t0, 3), "duration": round(seg.duration, 3), "thumb": thumbs.get(seg.asset_id)}
+                for seg, t0 in plan.timeline()]
+    exports = newest(db().query(EXPORTS, project_id=pid))
     return {
-        "project": project_card(s, p),
-        "assets": [asset_out(a) for a in p.assets],
-        "versions": [version_out(v, p) for v in p.versions],
-        "current_version": p.current_version,
-        "plan": plan.model_dump(),
-        "timeline": timeline,
-        "total_duration": plan.total_duration(),
-        "messages": [{"id": m.id, "role": m.role, "text": m.text, "data": m.data, "created_at": iso(m.created_at)}
-                     for m in p.messages[-200:]],
-        "jobs": [job_out(j) for j in jobs_q],
-        "exports": [export_out(e, p.name) for e in exports],
+        "project": project_card(p, assets), "assets": [asset_out(a) for a in assets],
+        "versions": [version_out(v) for v in versions], "current_version": p.get("current_version", 0),
+        "plan": plan.model_dump(), "timeline": timeline, "total_duration": plan.total_duration(),
+        "messages": [{k: m.get(k) for k in ("id", "role", "text", "data", "created_at")}
+                     for m in sorted(db().query(MESSAGES, project_id=pid), key=lambda m: m["created_at"])[-200:]],
+        "jobs": [job_out(j) for j in active_jobs(project_id=pid)],
+        "exports": [export_out(e, p["name"]) for e in exports],
         "presets": [{"id": k, **v} for k, v in services.EXPORT_PRESETS.items()],
-        "music": [{"id": t["id"], "title": t["title"], "moods": t.get("moods", []), "bpm": t.get("bpm")}
-                  for t in music.load()],
+        "music": [{"id": t["id"], "title": t["title"], "moods": t.get("moods", []), "bpm": t.get("bpm"),
+                   "url": f"/api/music/{t['id']}"} for t in music.load()],
+        "limits": {"max_upload_mb": settings.max_upload_bytes // 1024**2,
+                   "max_asset_minutes": settings.max_asset_seconds / 60,
+                   "raw_minutes_per_day": settings.max_raw_minutes_per_day,
+                   "original_retention_days": settings.original_retention_days},
     }
 
 
+@router.get("/projects/{pid}/status")
+def project_status(pid: str, u: dict = Depends(current_user)) -> dict:
+    """Cheap poll target: active jobs only (the UI reloads the full project when something finishes)."""
+    p = own_project(u, pid)
+    return {"jobs": [job_out(j) for j in active_jobs(project_id=pid)], "last_job_at": p.get("last_job_at"),
+            "current_version": p.get("current_version", 0)}
+
+
 @router.patch("/projects/{pid}")
-def rename_project(pid: str, body: ProjectIn, user: User = Depends(current_user),
-                   s: Session = Depends(get_session)) -> dict:
-    p = own_project(s, user, pid)
-    p.name = body.name.strip()
-    return project_card(s, p)
+def rename_project(pid: str, body: ProjectIn, u: dict = Depends(current_user)) -> dict:
+    p = own_project(u, pid)
+    db().update(PROJECTS, pid, {"name": body.name.strip(), "updated_at": now_iso()})
+    p["name"] = body.name.strip()
+    return project_card(p)
 
 
 @router.delete("/projects/{pid}")
-def delete_project(pid: str, user: User = Depends(current_user), s: Session = Depends(get_session)) -> dict:
-    p = own_project(s, user, pid)
-    for j in s.scalars(select(Job).where(Job.project_id == p.id, Job.status.in_(("queued", "running")))).all():
-        j.cancel_requested = True
-        if j.status == "queued":
-            j.status = "canceled"
-    asset_ids = [a.id for a in p.assets]
-    s.delete(p)
-    s.flush()
-    for aid in asset_ids:
-        storage.delete_prefix(asset_prefix(user.id, aid))
-    storage.delete_prefix(project_prefix(user.id, pid))
+def delete_project(pid: str, u: dict = Depends(current_user)) -> dict:
+    own_project(u, pid)
+    delete_project_data(u["id"], pid)
     return {"ok": True}
 
 
-# ------------------------------------------------------------------ uploads
+# ------------------------------------------------------------------ uploads: init -> PUT to storage -> complete
 
-SAFE_NAME = re.compile(r"[^\w.\- ()]+")
+class UploadInit(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    size: int = Field(gt=0)
+    content_type: str = Field(max_length=100)
+    rights_confirmed: bool
 
 
-@router.post("/projects/{pid}/assets")
-def upload_asset(pid: str, file: UploadFile, request: Request, user: User = Depends(current_user),
-                 s: Session = Depends(get_session)) -> dict:
-    declared = int(request.headers.get("content-length") or 0)
-    if declared > settings.max_upload_bytes + 1024 * 1024:
-        raise HTTPException(413, f"File too large (max {settings.max_upload_bytes // 1024**2} MB)")
-    limiter.hit(f"upload:{user.id}", 120, 3600)
-    limiter.hit(f"upload-ip:{client_ip(request)}", 240, 3600)
-    p = own_project(s, user, pid)
-    if len(p.assets) >= settings.max_assets_per_project:
+@router.post("/projects/{pid}/assets/init")
+def upload_init(pid: str, body: UploadInit, request: Request, u: dict = Depends(current_user)) -> dict:
+    limiter.hit(f"upload:{u['id']}", 120, 3600)
+    own_project(u, pid)
+    if not body.rights_confirmed:
+        raise HTTPException(400, "Please confirm you have the rights to this footage and consent from the people "
+                                 "in it.")
+    if body.size > settings.max_upload_bytes:
+        raise HTTPException(413, f"File too large (beta limit {settings.max_upload_bytes // 1024**2} MB per file)")
+    ctype = body.content_type or "application/octet-stream"
+    if not ALLOWED_TYPES.match(ctype):
+        raise HTTPException(415, "Only video, audio and image files can be uploaded.")
+    existing = services.project_assets(pid)
+    if len(existing) >= settings.max_assets_per_project:
         raise HTTPException(400, f"A project can hold up to {settings.max_assets_per_project} files")
-    if storage.usage(f"users/{user.id}") > settings.max_user_storage_bytes:
-        raise HTTPException(400, "Your storage is full. Delete a project to make room.")
-    name = SAFE_NAME.sub("_", (file.filename or "upload").split("/")[-1].split("\\")[-1])[:200] or "upload"
-    a = Asset(project_id=p.id, user_id=user.id, filename=name, position=len(p.assets), status="uploaded")
-    s.add(a)
-    s.flush()
-    key = services.original_key(a)
-    try:
-        size = storage.write_stream(key, file.file, settings.max_upload_bytes)
-    except TooLarge:
-        s.delete(a)
-        storage.delete_prefix(asset_prefix(user.id, a.id))
-        raise HTTPException(413, f"File too large (max {settings.max_upload_bytes // 1024**2} MB)")
-    # identify by content, never by extension
-    try:
+    if user_storage_bytes(u["id"]) + body.size > settings.max_user_storage_bytes:
+        raise HTTPException(400, f"Your beta storage ({settings.max_user_storage_bytes / 1024**3:.0f} GB) is full. "
+                                 "Delete a project to make room.")
+    name = SAFE_NAME.sub("_", body.filename.split("/")[-1].split("\\")[-1])[:200] or "upload"
+    aid = new_id()
+    a = db().put(ASSETS, aid, {
+        "uid": u["id"], "project_id": pid, "position": len(existing), "filename": name, "kind": "video",
+        "size_bytes": body.size, "content_type": ctype, "status": "uploading", "error": "", "duration": 0,
+        "width": 0, "height": 0, "fps": 0, "has_audio": False, "flags": [], "created_at": now_iso(),
+        "original_key": original_key(u["id"], aid, Path(name).suffix),
+        "rights": {"confirmed": True, "at": now_iso(), "ip": client_ip(request), "terms_version": TERMS_VERSION},
+    })
+    db().update(PROJECTS, pid, {"updated_at": now_iso()})
+    if storage.direct_upload:
+        url = storage.signed_put(a["original_key"], ctype)
+    else:
+        url = local_upload_url(aid, u["id"])
+    return {"asset": asset_out(a), "upload": {"method": "PUT", "url": url, "headers": {"Content-Type": ctype},
+                                              "direct": storage.direct_upload}}
+
+
+@router.post("/assets/{aid}/complete")
+def upload_complete(aid: str, u: dict = Depends(current_user)) -> dict:
+    a = own_asset(u, aid)
+    if a["status"] != "uploading":
+        return {"asset": asset_out(a)}
+    key = a["original_key"]
+
+    def reject(msg: str, code: int = 415):
+        storage.delete_prefix(key)
+        db().delete(ASSETS, aid)
+        raise HTTPException(code, msg)
+
+    if not storage.exists(key):
+        reject("The upload didn't arrive. Please try again.", 400)
+    size = storage.size(key)
+    if size > settings.max_upload_bytes:
+        reject(f"File too large (beta limit {settings.max_upload_bytes // 1024**2} MB)", 413)
+    try:  # identify by content, never by extension
         pr = ff.probe(storage.local_path(key))
         if pr.kind == "video" and (pr.width < 64 or pr.height < 64):
             raise ff.FFmpegError("video is too small")
         if pr.kind != "image" and pr.duration > settings.max_asset_seconds:
-            raise ff.FFmpegError(f"longer than {settings.max_asset_seconds / 60:.0f} minutes")
+            raise ff.FFmpegError(f"longer than the beta limit of {settings.max_asset_seconds / 60:.0f} minutes")
         if pr.kind != "image" and pr.duration < 0.3:
             raise ff.FFmpegError("shorter than 0.3 seconds")
     except ff.FFmpegError as e:
-        s.delete(a)
-        storage.delete_prefix(asset_prefix(user.id, a.id))
-        raise HTTPException(415, f"{name}: not a usable video, audio or image file ({e})")
-    a.size_bytes, a.kind, a.duration = size, pr.kind, pr.duration
-    a.width, a.height, a.has_audio, a.fps = pr.width, pr.height, pr.has_audio, pr.fps
-    job = jobs.enqueue(s, user_id=user.id, project_id=p.id, kind="analyze", payload={"asset_id": a.id},
+        reject(f"{a['filename']}: not a usable video, audio or image file ({e})")
+    # daily raw-footage allowance (keeps the beta inside the free compute tier)
+    day = today()
+    used = sum(x.get("duration", 0) for x in db().query(ASSETS, uid=u["id"])
+               if (x.get("created_at") or "").startswith(day) and x.get("status") != "uploading" and x["id"] != aid)
+    if pr.kind != "image" and (used + pr.duration) / 60 > settings.max_raw_minutes_per_day:
+        reject(f"That would go over today's beta allowance of {settings.max_raw_minutes_per_day:.0f} minutes of raw "
+               "footage. It resets at midnight UTC.", 429)
+    from datetime import datetime, timedelta, timezone
+    expires = (datetime.now(timezone.utc) + timedelta(days=settings.original_retention_days)).date().isoformat()
+    fields = {"status": "uploaded", "size_bytes": size, "kind": pr.kind, "duration": pr.duration,
+              "width": pr.width, "height": pr.height, "has_audio": pr.has_audio, "fps": pr.fps,
+              "original_expires": expires}
+    db().update(ASSETS, aid, fields)
+    a.update(fields)
+    job = jobs.enqueue(uid=u["id"], project_id=a["project_id"], kind="analyze", payload={"asset_id": aid},
                        message="Waiting to analyse")
-    p.updated_at = a.created_at
     return {"asset": asset_out(a), "job": job_out(job)}
 
 
 @router.delete("/assets/{aid}")
-def delete_asset(aid: str, user: User = Depends(current_user), s: Session = Depends(get_session)) -> dict:
-    a = own_asset(s, user, aid)
-    for j in s.scalars(select(Job).where(Job.kind == "analyze", Job.status.in_(("queued", "running")))).all():
-        if (j.payload or {}).get("asset_id") == a.id:
-            j.cancel_requested = True
-    s.delete(a)
-    storage.delete_prefix(asset_prefix(user.id, aid))
+def delete_asset(aid: str, u: dict = Depends(current_user)) -> dict:
+    a = own_asset(u, aid)
+    for j in active_jobs(project_id=a["project_id"]):
+        if (j.get("payload") or {}).get("asset_id") == aid:
+            jobs.request_cancel(j)
+    db().delete(ASSETS, aid)
+    storage.delete_prefix(asset_prefix(u["id"], aid))
+    if a.get("original_key"):
+        storage.delete_prefix(a["original_key"])
     return {"ok": True}
 
 
 @router.get("/assets/{aid}")
-def asset_detail(aid: str, user: User = Depends(current_user), s: Session = Depends(get_session)) -> dict:
-    a = own_asset(s, user, aid)
-    idx = services.load_asset_index(a)
+def asset_detail(aid: str, u: dict = Depends(current_user)) -> dict:
+    a = own_asset(u, aid)
     out = asset_out(a)
+    idx = services.load_asset_index(a)
     if idx:
-        out["sentences"] = [s_.model_dump() for s_ in idx.sentences]
-        out["shots"] = [{"start": sh.start, "end": sh.end, "score": sh.score, "flags": sh.flags} for sh in idx.shots]
-        out["language"] = idx.language
-        out["speech_ratio"] = idx.speech_ratio
-        out["bpm"] = idx.bpm
+        out.update(sentences=[s.model_dump() for s in idx.sentences], language=idx.language,
+                   speech_ratio=idx.speech_ratio, bpm=idx.bpm,
+                   shots=[{"start": sh.start, "end": sh.end, "score": sh.score, "flags": sh.flags} for sh in idx.shots])
     return out
-
-
-# ------------------------------------------------------------------ files (all access-checked)
-
-def _send(path_key: str, media: str, download_name: str | None = None) -> FileResponse:
-    if not path_key or not storage.exists(path_key):
-        raise HTTPException(404, "Not ready yet")
-    headers = {"Cache-Control": "private, max-age=3600"}
-    return FileResponse(storage.local_path(path_key), media_type=media, headers=headers,
-                        filename=download_name, content_disposition_type="attachment" if download_name else "inline")
-
-
-@router.get("/assets/{aid}/thumb")
-def asset_thumb(aid: str, user: User = Depends(current_user), s: Session = Depends(get_session)):
-    return _send(services.thumb_key(own_asset(s, user, aid)), "image/jpeg")
-
-
-@router.get("/assets/{aid}/proxy")
-def asset_proxy(aid: str, user: User = Depends(current_user), s: Session = Depends(get_session)):
-    return _send(services.proxy_key(own_asset(s, user, aid)), "video/mp4")
-
-
-@router.get("/projects/{pid}/versions/{n}/preview")
-def version_preview(pid: str, n: int, user: User = Depends(current_user), s: Session = Depends(get_session)):
-    p = own_project(s, user, pid)
-    v = s.scalars(select(PlanVersion).where(PlanVersion.project_id == p.id, PlanVersion.number == n)).first()
-    if not v:
-        raise HTTPException(404, "No such version")
-    return _send(v.preview_key, "video/mp4")
-
-
-@router.get("/exports/{eid}/file")
-def export_file(eid: str, user: User = Depends(current_user), s: Session = Depends(get_session)):
-    e = own_export(s, user, eid)
-    p = s.get(Project, e.project_id)
-    stem = re.sub(r"[^\w\-]+", "-", (p.name if p else "video")).strip("-")[:60] or "video"
-    return _send(e.key, "video/mp4", f"{stem}-v{e.version}-{e.preset}.mp4")
-
-
-@router.get("/exports/{eid}/watch")
-def export_watch(eid: str, user: User = Depends(current_user), s: Session = Depends(get_session)):
-    return _send(own_export(s, user, eid).key, "video/mp4")
-
-
-@router.get("/exports/{eid}/thumb")
-def export_thumb(eid: str, user: User = Depends(current_user), s: Session = Depends(get_session)):
-    return _send(own_export(s, user, eid).thumb_key, "image/jpeg")
-
-
-@router.get("/music/{track_id}")
-def music_file(track_id: str, user: User = Depends(current_user)):
-    path = music.path_for(track_id)
-    if not path:
-        raise HTTPException(404, "No such track")
-    return FileResponse(path, media_type="audio/wav")
-
-
-def disk_free() -> int:
-    return shutil.disk_usage(settings.data_dir).free

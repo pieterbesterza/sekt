@@ -1,16 +1,32 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
-import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { api, setCsrf } from "./api";
+import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { api } from "./api";
 import { Icon } from "./components/Icon";
+import Logo from "./components/Logo";
+import { BRAND } from "./config";
+import { logOut, onAuth } from "./firebase";
+import Admin from "./pages/Admin";
 import AuthPage from "./pages/Auth";
 import Dashboard from "./pages/Dashboard";
 import Editor from "./pages/Editor";
+import Landing from "./pages/Landing";
+import { LegalPage, ReportPage, TakedownPage } from "./pages/Legal";
+import NotFound from "./pages/NotFound";
+import Settings from "./pages/Settings";
+import Status from "./pages/Status";
+import { VerifyEmail, Welcome } from "./pages/Onboarding";
 
-export type User = { id: string; email: string; name: string };
+export type Me = {
+  id: string; email: string; name: string; email_verified: boolean; is_admin: boolean; suspended: boolean;
+  consent_ok: boolean; terms_version: string; privacy_version: string; require_verified: boolean;
+  api_key: { set: boolean; last4?: string; added_at?: string };
+  settings: { model: string; effort: string; daily_cap_usd: number };
+  planner_available: boolean;
+};
+export type Model = { id: string; label: string; price_in: number; price_out: number };
 
 type Ctx = {
-  user: User | null;
-  setUser: (u: User | null) => void;
+  me: Me | null; models: Model[]; signedIn: boolean; reloadMe: () => Promise<Me | null>; setMe: (m: Me | null) => void;
   toast: (text: string, kind?: "info" | "error" | "ok") => void;
 };
 const AppCtx = createContext<Ctx>(null as unknown as Ctx);
@@ -19,38 +35,66 @@ export const useApp = () => useContext(AppCtx);
 type Toast = { id: number; text: string; kind: string };
 
 export default function App() {
-  const [user, setUser] = useState<User | null>(null);
+  const [signedIn, setSignedIn] = useState(false);
+  const [me, setMe] = useState<Me | null>(null);
+  const [models, setModels] = useState<Model[]>([]);
   const [ready, setReady] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
 
-  useEffect(() => {
-    api<{ user: User | null; csrf: string }>("/api/auth/me")
-      .then((r) => {
-        setCsrf(r.csrf);
-        setUser(r.user);
-      })
-      .finally(() => setReady(true));
+  const reloadMe = useCallback(async () => {
+    try {
+      const r = await api<{ user: Me; models: Model[] }>("/api/me");
+      setMe(r.user);
+      setModels(r.models);
+      return r.user;
+    } catch {
+      setMe(null);
+      return null;
+    }
   }, []);
+
+  useEffect(() => onAuth(async (u) => {
+    setSignedIn(!!u);
+    if (u) await reloadMe();
+    else setMe(null);
+    setReady(true);
+  }), [reloadMe]);
 
   const toast = useCallback((text: string, kind: "info" | "error" | "ok" = "info") => {
     const id = Date.now() + Math.random();
     setToasts((t) => [...t, { id, text, kind }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === "error" ? 6000 : 3500);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === "error" ? 6500 : 3500);
   }, []);
 
-  if (!ready) return <Aurora />;
+  if (!ready) return <><Aurora /><div className="boot"><Logo size={40} /></div></>;
+  const gate = !signedIn || !me ? "out" : (me.require_verified && !me.email_verified) ? "verify" : !me.consent_ok ? "consent" : "in";
+
+  const app = (el: ReactNode) => gate === "in" ? el : <Navigate to={gate === "out" ? "/login" : gate === "verify" ? "/verify" : "/welcome"} replace />;
   return (
-    <AppCtx.Provider value={{ user, setUser, toast }}>
+    <AppCtx.Provider value={{ me, models, signedIn, reloadMe, setMe, toast }}>
       <Aurora />
       <Routes>
-        <Route path="/login" element={user ? <Navigate to="/" /> : <AuthPage mode="login" />} />
-        <Route path="/signup" element={user ? <Navigate to="/" /> : <AuthPage mode="signup" />} />
-        <Route path="/p/:id" element={<Protected><Editor /></Protected>} />
-        <Route path="/exports" element={<Protected><Shell><Dashboard view="exports" /></Shell></Protected>} />
-        <Route path="/" element={<Protected><Shell><Dashboard view="home" /></Shell></Protected>} />
-        <Route path="*" element={<Navigate to="/" />} />
+        <Route path="/" element={gate === "in" ? <Shell><Dashboard view="home" /></Shell> : gate === "out" ? <Landing /> : app(null)} />
+        <Route path="/login" element={gate === "out" ? <AuthPage mode="login" /> : <Navigate to="/" replace />} />
+        <Route path="/signup" element={gate === "out" ? <AuthPage mode="signup" /> : <Navigate to="/" replace />} />
+        <Route path="/reset" element={<AuthPage mode="reset" />} />
+        <Route path="/verify" element={gate === "verify" ? <VerifyEmail /> : <Navigate to="/" replace />} />
+        <Route path="/welcome" element={gate === "consent" ? <Welcome /> : <Navigate to="/" replace />} />
+        <Route path="/p/:id" element={app(<Editor />)} />
+        <Route path="/exports" element={app(<Shell><Dashboard view="exports" /></Shell>)} />
+        <Route path="/settings" element={app(<Shell><Settings /></Shell>)} />
+        <Route path="/admin" element={app(me?.is_admin ? <Shell><Admin /></Shell> : <NotFound />)} />
+        <Route path="/legal/terms" element={<Public><LegalPage doc="terms" /></Public>} />
+        <Route path="/legal/privacy" element={<Public><LegalPage doc="privacy" /></Public>} />
+        <Route path="/legal/acceptable-use" element={<Public><LegalPage doc="aup" /></Public>} />
+        <Route path="/legal/cookies" element={<Public><LegalPage doc="cookies" /></Public>} />
+        <Route path="/legal/takedown" element={<Public><TakedownPage /></Public>} />
+        <Route path="/report" element={<Public><ReportPage /></Public>} />
+        <Route path="/status" element={<Public><Status /></Public>} />
+        <Route path="*" element={<Public><NotFound /></Public>} />
       </Routes>
-      <div className="toast-wrap">
+      <StorageNotice />
+      <div className="toast-wrap" role="status" aria-live="polite">
         {toasts.map((t) => (
           <div key={t.id} className={`glass strong toast ${t.kind === "error" ? "msg error" : ""}`}>
             <div className="row">
@@ -65,51 +109,99 @@ export default function App() {
 }
 
 function Aurora() {
-  return <div className="aurora"><i /><i /><i /></div>;
+  return <div className="aurora" aria-hidden="true"><i /><i /><i /></div>;
 }
 
-function Protected({ children }: { children: ReactNode }) {
-  const { user } = useApp();
-  const loc = useLocation();
-  if (!user) return <Navigate to="/login" state={{ from: loc.pathname }} />;
-  return <>{children}</>;
+export function Footer() {
+  return (
+    <footer className="site-footer">
+      <div className="row wrap" style={{ gap: 18 }}>
+        <span className="faint">© {new Date().getFullYear()} {BRAND.name} · a brand of {BRAND.company}</span>
+        <div className="grow" />
+        <Link to="/legal/terms">Terms</Link>
+        <Link to="/legal/privacy">Privacy</Link>
+        <Link to="/legal/acceptable-use">Acceptable use</Link>
+        <Link to="/legal/cookies">Cookies</Link>
+        <Link to="/legal/takedown">Copyright takedown</Link>
+        <Link to="/report">Report abuse</Link>
+        <Link to="/status">Status</Link>
+      </div>
+    </footer>
+  );
+}
+
+function Public({ children }: { children: ReactNode }) {
+  const { signedIn } = useApp();
+  return (
+    <div className="public">
+      <header className="public-nav">
+        <Link to="/" className="brand"><Logo size={28} /></Link>
+        <div className="grow" />
+        {signedIn ? <Link className="btn sm" to="/">Open dashboard</Link> : <>
+          <Link className="btn sm ghost" to="/login">Sign in</Link>
+          <Link className="btn sm primary" to="/signup">Start free</Link>
+        </>}
+      </header>
+      <main className="public-main">{children}</main>
+      <Footer />
+    </div>
+  );
+}
+
+function StorageNotice() {
+  const [hidden, setHidden] = useState(() => {
+    try {
+      return localStorage.getItem("sekt-storage-notice") === "1";
+    } catch {
+      return false;
+    }
+  });
+  if (hidden) return null;
+  return (
+    <div className="glass strong storage-notice" role="region" aria-label="Storage notice">
+      <span className="small">We only use essential storage to keep you signed in. No advertising or tracking cookies. <Link to="/legal/cookies">Details</Link></span>
+      <button className="btn sm" onClick={() => { try { localStorage.setItem("sekt-storage-notice", "1"); } catch { /* private mode */ } setHidden(true); }}>OK</button>
+    </div>
+  );
 }
 
 function Shell({ children }: { children: ReactNode }) {
-  const { user, setUser, toast } = useApp();
+  const { me, toast } = useApp();
   const nav = useNavigate();
   const loc = useLocation();
-  const logout = async () => {
-    try {
-      await api("/api/auth/logout", { method: "POST" });
-    } catch {
-      /* ignore */
-    }
-    setUser(null);
-    toast("Logged out");
-    nav("/login");
+  const out = async () => {
+    await logOut();
+    toast("Signed out");
+    nav("/");
   };
   const item = (path: string, icon: string, label: string) => (
-    <div className={`nav-item ${loc.pathname === path ? "active" : ""}`} onClick={() => nav(path)}>
+    <Link className={`nav-item ${loc.pathname === path ? "active" : ""}`} to={path} aria-current={loc.pathname === path ? "page" : undefined}>
       <Icon name={icon} /> {label}
-    </div>
+    </Link>
   );
   return (
     <div className="shell">
-      <aside className="glass sidebar">
-        <div className="brand"><img src="/favicon.svg" alt="" /> Cutline <span className="chip violet tiny">BETA</span></div>
+      <aside className="glass sidebar" aria-label="Main navigation">
+        <div className="brand"><Logo size={30} /> <span className="chip violet tiny">BETA</span></div>
         {item("/", "home", "Dashboard")}
         {item("/exports", "film", "Exports")}
+        {item("/settings", "cpu", "Settings & AI key")}
+        {me?.is_admin && item("/admin", "layers", "Admin")}
         <div className="spacer" />
-        <div className="beta-card small">
-          <div style={{ fontWeight: 650, marginBottom: 4 }}>Local beta</div>
-          <div className="muted">Running on this machine. Your footage never leaves it.</div>
-        </div>
-        <div className="nav-item" onClick={logout} title={user?.email}>
-          <Icon name="logout" /> <span className="ellipsis">Log out {user?.name ? `· ${user.name}` : ""}</span>
+        {!me?.api_key.set && (
+          <Link to="/settings" className="beta-card small">
+            <div style={{ fontWeight: 650, marginBottom: 4 }}>Turn on AI editing</div>
+            <div className="muted">Add your Anthropic API key. It's encrypted and only used for your edits.</div>
+          </Link>
+        )}
+        <div className="nav-item" role="button" tabIndex={0} onClick={out} onKeyDown={(e) => e.key === "Enter" && out()} title={me?.email}>
+          <Icon name="logout" /> <span className="ellipsis">Sign out · {me?.name}</span>
         </div>
       </aside>
-      <main className="main scroll">{children}</main>
+      <main className="main scroll">
+        {children}
+        <Footer />
+      </main>
     </div>
   );
 }

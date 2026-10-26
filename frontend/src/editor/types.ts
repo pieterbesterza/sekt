@@ -1,7 +1,7 @@
 export type Asset = {
   id: string; filename: string; kind: string; status: string; error: string; duration: number; width: number;
   height: number; fps: number; has_audio: boolean; flags: string[]; size_bytes: number; position: number;
-  thumb: string | null; proxy: string | null;
+  thumb: string | null; proxy: string | null; original_expires?: string | null;
 };
 export type Version = {
   number: number; parent: number; prompt: string; summary: string[]; duration: number; segments: number;
@@ -20,4 +20,5 @@ export type ProjectState = {
   assets: Asset[]; versions: Version[]; current_version: number; plan: any; timeline: Seg[]; total_duration: number;
   messages: Msg[]; jobs: Job[]; exports: any[]; presets: { id: string; label: string; aspect: string; short: number }[];
   music: { id: string; title: string; moods: string[]; bpm: number }[];
+  limits: { max_upload_mb: number; max_asset_minutes: number; raw_minutes_per_day: number; original_retention_days: number };
 };

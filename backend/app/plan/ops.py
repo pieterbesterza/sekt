@@ -261,6 +261,11 @@ def parse_ops(data: list[dict]) -> list[Op]:
 def apply_ops(plan: EditPlan, ops: list[Op], ctx: Context) -> EditPlan:
     """Apply ops to a deep copy and return the new, validated plan."""
     p = plan.model_copy(deep=True)
+    if not p.segments and not any(o.op in ("assemble", "set_segments") for o in ops):  # type: ignore[attr-defined]
+        target = next((o.seconds for o in ops if o.op == "length"), None)  # type: ignore[attr-defined]
+        if target is not None and not all(a.is_speech for a in ctx.index.ordered()):
+            # "make it 30 seconds" on an empty edit means "make me a 30 s video", not "trim every whole clip"
+            ops = [Assemble(op="assemble", target_seconds=target), *ops]
     structural = False
     length_target = None
     for op in ops:

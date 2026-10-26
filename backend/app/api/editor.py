@@ -1,30 +1,32 @@
 """The editor: chat -> planner -> operations -> new plan version -> preview render. Versions, exports, jobs."""
 from __future__ import annotations
 
-import asyncio
-import json
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
-from starlette.concurrency import run_in_threadpool
 
-from .. import jobs, music, services
-from ..ai.planner import plan_request
+from .. import crypto, jobs, music, services
+from ..ai.anthropic_planner import AnthropicPlanner, PlannerKeyError
+from ..ai.planner import ClaudeCLIPlanner, NoPlannerError, plan_request
 from ..ai.types import PlannerRequest, PlannerResult
-from ..db import Export, Job, Message, PlanVersion, Project, User, get_session, session_scope
+from ..config import settings
 from ..plan.diff import fmt_t, summarize
 from ..plan.ops import Context, OpError, apply_ops, parse_ops
 from ..plan.schema import EditPlan
 from ..security import current_user, limiter
+from ..store import EXPORTS, MESSAGES, PROJECTS, VERSIONS, db, new_id, now_iso
 from ..storage import storage
-from .common import check_job_limits, export_out, job_out, own_job, own_project, version_out
+from .common import (active_jobs, check_job_limits, export_out, job_out, own_export, own_job, own_project,
+                     record_usage, spend_today, version_out)
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["editor"])
+
+NO_KEY_REPLY = ("To edit with AI, add your Anthropic API key in Settings (it's encrypted and only used for your "
+                "edits). Simple commands already work without it: “make it vertical”, “add captions”, "
+                "“remove the ums”, “make it 30 seconds”, “warmer”, “undo”, "
+                "“export for YouTube”.")
 
 
 class ChatIn(BaseModel):
@@ -37,284 +39,257 @@ class ExportIn(BaseModel):
     version: int | None = None
 
 
-def _current(p: Project) -> tuple[PlanVersion | None, EditPlan]:
-    v = next((v for v in p.versions if v.number == p.current_version), None)
-    return v, (EditPlan.model_validate(v.plan) if v else EditPlan())
+def planner_for(u: dict):
+    key = u.get("api_key")
+    s = u.get("settings") or {}
+    if key:
+        return AnthropicPlanner(crypto.decrypt(key["enc"], u["id"]), s.get("model", settings.default_model),
+                                s.get("effort", "medium"))
+    if settings.planner == "claude_cli" and settings.backend == "local":
+        return ClaudeCLIPlanner()  # developer's own CLI, local development only
+    return None
 
 
-def _queue_preview(s: Session, user: User, p: Project, number: int) -> Job | None:
-    v = next((v for v in p.versions if v.number == number), None)
-    if not v or not EditPlan.model_validate(v.plan).segments:
+def _queue_preview(u: dict, pid: str, number: int) -> dict | None:
+    v = services.get_version(pid, number)
+    if not v or not EditPlan.model_validate(v["plan"]).segments:
         return None
-    h = services.plan_hash(v.plan, "preview540")
-    if v.preview_hash == h and storage.exists(v.preview_key):
+    h = services.plan_hash(v["plan"], "preview540")
+    if v.get("preview_hash") == h and storage.exists(v.get("preview_key", "")):
         return None
-    existing = s.scalars(select(Job).where(Job.project_id == p.id, Job.kind == "preview",
-                                           Job.status.in_(("queued", "running")))).all()
-    for j in existing:
-        if j.payload.get("version") == number:
+    for j in active_jobs(project_id=pid):
+        if j["kind"] != "preview":
+            continue
+        if j["payload"].get("version") == number:
             return j
-        if j.status == "queued":  # a newer edit supersedes an older queued preview
-            j.status, j.message = "canceled", "Superseded"
-    check_job_limits(s, user, "preview")
-    return jobs.enqueue(s, user_id=user.id, project_id=p.id, kind="preview", payload={"version": number},
+        if j["status"] == "queued":  # a newer edit supersedes an older queued preview
+            jobs.request_cancel(j)
+    check_job_limits(u, "preview")
+    return jobs.enqueue(uid=u["id"], project_id=pid, kind="preview", payload={"version": number},
                         message="Waiting to render preview")
 
 
-def _queue_export(s: Session, user: User, p: Project, number: int, preset: str) -> Export:
+def _queue_export(u: dict, p: dict, number: int, preset: str) -> dict:
     if preset not in services.EXPORT_PRESETS:
         raise HTTPException(400, "Unknown export preset")
-    v = next((v for v in p.versions if v.number == number), None)
-    if not v or not EditPlan.model_validate(v.plan).segments:
+    v = services.get_version(p["id"], number)
+    if not v or not EditPlan.model_validate(v["plan"]).segments:
         raise HTTPException(400, "Nothing to export yet. Describe your edit first.")
-    check_job_limits(s, user, "export")
-    e = Export(user_id=user.id, project_id=p.id, version=number, preset=preset)
-    s.add(e)
-    s.flush()
-    job = jobs.enqueue(s, user_id=user.id, project_id=p.id, kind="export", payload={"export_id": e.id},
+    check_job_limits(u, "export")
+    e = db().put(EXPORTS, new_id(), {"uid": u["id"], "project_id": p["id"], "version": number, "preset": preset,
+                                     "status": "queued", "created_at": now_iso(), "job_id": ""})
+    job = jobs.enqueue(uid=u["id"], project_id=p["id"], kind="export", payload={"export_id": e["id"]},
                        message="Waiting to export")
-    e.job_id = job.id
+    db().update(EXPORTS, e["id"], {"job_id": job["id"]})
+    db().update(PROJECTS, p["id"], {"export_count": p.get("export_count", 0) + 1, "updated_at": now_iso()})
+    e["job_id"] = job["id"]
     return e
 
 
-def _new_version(s: Session, p: Project, plan: EditPlan, prompt: str, summary: list[str]) -> PlanVersion:
-    number = (max((v.number for v in p.versions), default=0)) + 1
-    v = PlanVersion(project_id=p.id, number=number, parent=p.current_version, plan=plan.model_dump(), prompt=prompt,
-                    summary=summary)
-    s.add(v)
-    p.versions.append(v)
-    p.current_version = number
-    s.flush()
+def _new_version(u: dict, p: dict, plan: EditPlan, prompt: str, summary: list[str]) -> dict:
+    number = max((v["number"] for v in services.project_versions(p["id"])), default=0) + 1
+    v = db().put(VERSIONS, services.version_id(p["id"], number), {
+        "uid": u["id"], "project_id": p["id"], "number": number, "parent": p.get("current_version", 0),
+        "plan": plan.model_dump(), "prompt": prompt, "summary": summary, "preview_key": "", "preview_hash": "",
+        "created_at": now_iso()})
+    p["current_version"] = number
+    db().update(PROJECTS, p["id"], {"current_version": number, "version_count": number, "updated_at": now_iso()})
     return v
 
 
-def _say(s: Session, p: Project, role: str, text: str, data: dict | None = None) -> Message:
-    m = Message(project_id=p.id, role=role, text=text, data=data or {})
-    s.add(m)
-    s.flush()
-    return m
+def _say(u: dict, pid: str, role: str, text: str, data: dict | None = None) -> dict:
+    return db().put(MESSAGES, new_id(), {"uid": u["id"], "project_id": pid, "role": role, "text": text,
+                                         "data": data or {}, "created_at": now_iso()})
 
 
-def _msg_out(m: Message) -> dict:
-    return {"id": m.id, "role": m.role, "text": m.text, "data": m.data,
-            "created_at": m.created_at.isoformat() if m.created_at else None}
+def _msg_out(m: dict) -> dict:
+    return {k: m.get(k) for k in ("id", "role", "text", "data", "created_at")}
 
 
 @router.post("/projects/{pid}/chat")
-def chat(pid: str, body: ChatIn, user: User = Depends(current_user), s: Session = Depends(get_session)) -> dict:
-    limiter.hit(f"chat:{user.id}", 40, 600)
-    p = own_project(s, user, pid)
-    pending = [a for a in p.assets if a.status in ("uploaded", "analyzing")]
-    ready_media = [a for a in p.assets if a.status == "ready" and a.kind in ("video", "image")]
-    user_msg = _say(s, p, "user", body.message.strip(), {"scope_asset_id": body.scope_asset_id})
-    s.commit()  # don't hold a write lock while the planner thinks (workers write progress meanwhile)
+def chat(pid: str, body: ChatIn, u: dict = Depends(current_user)) -> dict:
+    limiter.hit(f"chat:{u['id']}", 40, 600)
+    p = own_project(u, pid)
+    assets = services.project_assets(pid)
+    pending = [a for a in assets if a.get("status") in ("uploading", "uploaded", "analyzing")]
+    ready_media = [a for a in assets if a.get("status") == "ready" and a.get("kind") in ("video", "image")]
+    user_msg = _say(u, pid, "user", body.message.strip(), {"scope_asset_id": body.scope_asset_id})
     if not ready_media:
         text = (f"I'm still analysing your footage ({len(pending)} file(s) to go). I'll be ready in a moment."
                 if pending else "Upload some video clips first, then tell me what you'd like.")
-        reply = _say(s, p, "assistant", text, {"kind": "info"})
-        return {"messages": [_msg_out(user_msg), _msg_out(reply)]}
+        return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", text, {"kind": "info"}))]}
 
-    scope = body.scope_asset_id if body.scope_asset_id and any(a.id == body.scope_asset_id for a in p.assets) else None
-    index = services.project_index(s, p)
-    cur_v, plan = _current(p)
+    scope = body.scope_asset_id if body.scope_asset_id and any(a["id"] == body.scope_asset_id for a in assets) \
+        else None
+    index = services.project_index(assets)
+    versions = services.project_versions(pid)
+    cur_v = next((v for v in versions if v["number"] == p.get("current_version")), None)
+    plan = EditPlan.model_validate(cur_v["plan"]) if cur_v else EditPlan()
     tracks = music.load()
     track_titles = music.titles()
-    titles = {a.id: a.filename for a in p.assets}
-    for a in p.assets:
-        if a.kind == "audio":
-            track_titles[f"asset:{a.id}"] = f'your track "{a.filename}"'
-    history = [{"role": m.role, "text": m.text[:300]} for m in p.messages[-8:-1]]
-    ctx_holder: dict = {}
-
-    def beats(track: str) -> list[float]:
-        return services.beats_for(s, p, track)
+    for a in assets:
+        if a.get("kind") == "audio":
+            track_titles[f"asset:{a['id']}"] = f'your track "{a["filename"]}"'
+    history_msgs = sorted(db().query(MESSAGES, project_id=pid), key=lambda m: m["created_at"])[-9:-1]
+    history = [{"role": m["role"], "text": m["text"][:300]} for m in history_msgs]
+    holder: dict = {}
 
     def validate(res: PlannerResult) -> None:
         if res.question:
             return
         ops = parse_ops(res.ops)
-        ctx = Context(index, beats_for=beats, pick_track=music.pick, scope_asset=scope)
-        base = plan
-        new_plan = apply_ops(base, ops, ctx) if ops else base
+        ctx = Context(index, beats_for=lambda t: services.beats_for(pid, t), pick_track=music.pick, scope_asset=scope)
+        new_plan = apply_ops(plan, ops, ctx) if ops else plan
         act = res.action or {}
-        if act.get("type") == "revert" and not any(v.number == act.get("version") for v in p.versions):
+        if act.get("type") == "revert" and not any(v["number"] == act.get("version") for v in versions):
             raise OpError(f"there is no version {act.get('version')}")
         if act.get("type") == "export" and act.get("preset") not in services.EXPORT_PRESETS:
             raise OpError("unknown export preset")
         if ops and not new_plan.segments:
             raise OpError("that edit would leave nothing in the video")
-        ctx_holder.update(plan=new_plan, notes=ctx.notes, ops=ops)
+        holder.update(plan=new_plan, notes=ctx.notes)
 
-    versions_brief = [{"v": v.number, "prompt": v.prompt[:80],
-                       "duration": fmt_t(EditPlan.model_validate(v.plan).total_duration())} for v in p.versions]
-    req = PlannerRequest(message=body.message.strip(), plan=plan, index=index, version=p.current_version,
-                         versions=versions_brief, tracks=tracks, history=history, scope_asset=scope)
+    cap = (u.get("settings") or {}).get("daily_cap_usd", settings.default_daily_cap_usd)
+    planner = planner_for(u)
+    if planner is not None and isinstance(planner, AnthropicPlanner) and spend_today(u["id"]) >= cap:
+        planner = None
+        cap_hit = True
+    else:
+        cap_hit = False
+    req = PlannerRequest(
+        message=body.message.strip(), plan=plan, index=index, version=p.get("current_version", 0),
+        versions=[{"v": v["number"], "prompt": v.get("prompt", "")[:80],
+                   "duration": fmt_t(EditPlan.model_validate(v["plan"]).total_duration())} for v in versions],
+        tracks=tracks, history=history, scope_asset=scope)
     try:
-        res = plan_request(req, validate)
+        res = plan_request(req, validate, planner)
+    except NoPlannerError:
+        text = (f"You've reached your daily AI spend cap (${cap:.2f}). Raise it in Settings, or try again tomorrow. "
+                "Simple commands still work." if cap_hit else NO_KEY_REPLY)
+        return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", text,
+                                                                 {"kind": "needs_key" if not cap_hit else "error"}))]}
+    except PlannerKeyError as e:
+        return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", str(e), {"kind": "needs_key"}))]}
     except OpError as e:
-        reply = _say(s, p, "assistant", str(e), {"kind": "error"})
-        return {"messages": [_msg_out(user_msg), _msg_out(reply)]}
-    except Exception as e:  # noqa: BLE001 - planner process problems shouldn't 500 the UI
+        if isinstance(planner, AnthropicPlanner):
+            record_usage(u["id"], pid, planner.usage)
+        return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", str(e), {"kind": "error"}))]}
+    except Exception as e:  # noqa: BLE001 - planner problems shouldn't 500 the UI
         log.exception("planner crashed")
-        reply = _say(s, p, "assistant", f"The AI planner isn't responding right now ({str(e)[:120]}). "
-                     "Simple commands like 'make it vertical' or 'add captions' still work.", {"kind": "error"})
-        return {"messages": [_msg_out(user_msg), _msg_out(reply)]}
+        text = (f"The AI planner isn't responding right now ({str(e)[:120]}). Simple commands like 'make it "
+                "vertical' or 'add captions' still work.")
+        return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", text, {"kind": "error"}))]}
 
+    record_usage(u["id"], pid, res.usage)
     data: dict = {"source": res.source, "planner_seconds": res.seconds}
+    if res.usage.get("cost_usd"):
+        data["cost_usd"] = res.usage["cost_usd"]
     if res.question:
         data.update(kind="question", question=res.question)
-        reply = _say(s, p, "assistant", res.reply or res.question.get("text", ""), data)
+        reply = _say(u, pid, "assistant", res.reply or res.question.get("text", ""), data)
         return {"messages": [_msg_out(user_msg), _msg_out(reply)]}
 
     act = res.action or {}
     lines: list[str] = []
-    new_plan: EditPlan | None = ctx_holder.get("plan") if res.ops else None
+    new_plan: EditPlan | None = holder.get("plan") if res.ops else None
     if new_plan is not None:
-        summary = summarize(plan, new_plan, track_titles) + [n[0].upper() + n[1:] for n in ctx_holder.get("notes", [])]
-        v = _new_version(s, p, new_plan, body.message.strip(), summary)
-        data.update(kind="edit", version=v.number, previous=v.parent, summary=summary)
+        summary = summarize(plan, new_plan, track_titles) + [n[0].upper() + n[1:] for n in holder.get("notes", [])]
+        v = _new_version(u, p, new_plan, body.message.strip(), summary)
+        data.update(kind="edit", version=v["number"], previous=v["parent"], summary=summary)
         lines.append(res.reply or "Done.")
+        cur_v = v
     t = act.get("type")
     if t == "undo":
-        target = cur_v.parent if cur_v else 0
+        target = cur_v.get("parent", 0) if cur_v else 0
         if not target:
             lines.append("There's nothing to undo yet.")
         else:
-            p.current_version = target
-            data.update(kind="undo", version=target, previous=cur_v.number if cur_v else 0,
-                        summary=[f"Back to v{target}" + (f" (undid: “{cur_v.prompt[:60]}”)" if cur_v else "")])
+            data.update(kind="undo", version=target, previous=cur_v["number"],
+                        summary=[f"Back to v{target} (undid: “{cur_v.get('prompt', '')[:60]}”)"])
+            p["current_version"] = target
             lines.append(res.reply or f"Undone. You're back on version {target}.")
     elif t == "redo":
-        child = max((v for v in p.versions if v.parent == p.current_version), key=lambda v: v.number, default=None)
+        children = [v for v in versions if v.get("parent") == p.get("current_version")]
+        child = max(children, key=lambda v: v["number"], default=None)
         if not child:
             lines.append("There's nothing to redo.")
         else:
-            data.update(kind="redo", version=child.number, previous=p.current_version,
-                        summary=[f"Forward to v{child.number}: “{child.prompt[:60]}”"])
-            p.current_version = child.number
-            lines.append(res.reply or f"Redone: version {child.number}.")
+            data.update(kind="redo", version=child["number"], previous=p.get("current_version"),
+                        summary=[f"Forward to v{child['number']}: “{child.get('prompt', '')[:60]}”"])
+            p["current_version"] = child["number"]
+            lines.append(res.reply or f"Redone: version {child['number']}.")
     elif t == "revert":
         n = int(act["version"])
-        data.update(kind="revert", version=n, previous=p.current_version, summary=[f"Switched to v{n}"])
-        p.current_version = n
+        data.update(kind="revert", version=n, previous=p.get("current_version"), summary=[f"Switched to v{n}"])
+        p["current_version"] = n
         lines.append(res.reply or f"Switched to version {n}.")
-    elif t == "export":
-        e = _queue_export(s, user, p, p.current_version, act["preset"])
-        data.update(export_id=e.id, export_preset=e.preset, export_job=e.job_id)
-        if "kind" not in data:
-            data["kind"] = "export"
+    if t in ("undo", "redo", "revert"):
+        db().update(PROJECTS, pid, {"current_version": p["current_version"], "updated_at": now_iso()})
+    if t == "export":
+        e = _queue_export(u, p, p["current_version"], act["preset"])
+        data.update(export_id=e["id"], export_preset=e["preset"], export_job=e["job_id"])
+        data.setdefault("kind", "export")
         lines.append((res.reply if not res.ops else "") or
-                     f"Exporting version {p.current_version} for {services.EXPORT_PRESETS[e.preset]['label']}. "
-                     "It'll appear under Exports when it's done.")
+                     f"Exporting version {p['current_version']} for "
+                     f"{services.EXPORT_PRESETS[e['preset']]['label']}. It'll appear under Exports when it's done.")
     if not lines:
         lines.append(res.reply or "Done.")
-    preview_job = _queue_preview(s, user, p, p.current_version)
+    preview_job = _queue_preview(u, pid, p.get("current_version", 0))
     if preview_job:
-        data["preview_job"] = preview_job.id
-    reply = _say(s, p, "assistant", " ".join(dict.fromkeys(lines)), data)
-    return {"messages": [_msg_out(user_msg), _msg_out(reply)], "current_version": p.current_version}
+        data["preview_job"] = preview_job["id"]
+    reply = _say(u, pid, "assistant", " ".join(dict.fromkeys(lines)), data)
+    return {"messages": [_msg_out(user_msg), _msg_out(reply)], "current_version": p.get("current_version")}
 
 
 @router.post("/projects/{pid}/versions/{n}/activate")
-def activate_version(pid: str, n: int, user: User = Depends(current_user), s: Session = Depends(get_session)) -> dict:
-    p = own_project(s, user, pid)
-    if not any(v.number == n for v in p.versions):
+def activate_version(pid: str, n: int, u: dict = Depends(current_user)) -> dict:
+    own_project(u, pid)
+    if not services.get_version(pid, n):
         raise HTTPException(404, "No such version")
-    p.current_version = n
-    job = _queue_preview(s, user, p, n)
-    return {"current_version": n, "preview_job": job.id if job else None}
+    db().update(PROJECTS, pid, {"current_version": n, "updated_at": now_iso()})
+    job = _queue_preview(u, pid, n)
+    return {"current_version": n, "preview_job": job["id"] if job else None}
 
 
 @router.post("/projects/{pid}/versions/{n}/render")
-def render_preview(pid: str, n: int, user: User = Depends(current_user), s: Session = Depends(get_session)) -> dict:
-    p = own_project(s, user, pid)
-    job = _queue_preview(s, user, p, n)
+def render_preview(pid: str, n: int, u: dict = Depends(current_user)) -> dict:
+    own_project(u, pid)
+    job = _queue_preview(u, pid, n)
     return {"job": job_out(job) if job else None}
 
 
 @router.get("/projects/{pid}/versions/{n}")
-def get_version(pid: str, n: int, user: User = Depends(current_user), s: Session = Depends(get_session)) -> dict:
-    p = own_project(s, user, pid)
-    v = next((v for v in p.versions if v.number == n), None)
+def get_version(pid: str, n: int, u: dict = Depends(current_user)) -> dict:
+    own_project(u, pid)
+    v = services.get_version(pid, n)
     if not v:
         raise HTTPException(404, "No such version")
-    return version_out(v, p) | {"plan": v.plan}
+    return version_out(v) | {"plan": v["plan"]}
 
 
 @router.post("/projects/{pid}/export")
-def export(pid: str, body: ExportIn, user: User = Depends(current_user), s: Session = Depends(get_session)) -> dict:
-    p = own_project(s, user, pid)
-    e = _queue_export(s, user, p, body.version or p.current_version, body.preset)
-    return export_out(e, p.name)
+def export(pid: str, body: ExportIn, u: dict = Depends(current_user)) -> dict:
+    limiter.hit(f"export:{u['id']}", 20, 3600)
+    p = own_project(u, pid)
+    e = _queue_export(u, p, body.version or p.get("current_version", 0), body.preset)
+    return export_out(e, p["name"])
 
 
 @router.delete("/exports/{eid}")
-def delete_export(eid: str, user: User = Depends(current_user), s: Session = Depends(get_session)) -> dict:
-    e = s.get(Export, eid)
-    if not e or e.user_id != user.id:
-        raise HTTPException(404, "Export not found")
-    for k in (e.key, e.thumb_key):
+def delete_export(eid: str, u: dict = Depends(current_user)) -> dict:
+    e = own_export(u, eid)
+    for k in (e.get("key"), e.get("thumb_key")):
         if k:
             storage.delete_prefix(k)
-    s.delete(e)
+    db().delete(EXPORTS, eid)
     return {"ok": True}
 
 
 @router.post("/jobs/{jid}/cancel")
-def cancel_job(jid: str, user: User = Depends(current_user), s: Session = Depends(get_session)) -> dict:
-    j = own_job(s, user, jid)
-    if j.status == "queued":
-        j.status, j.message = "canceled", "Canceled"
-        jobs._on_fail(j, "canceled")
-    elif j.status == "running":
-        j.cancel_requested = True
-    return job_out(j)
+def cancel_job(jid: str, u: dict = Depends(current_user)) -> dict:
+    return job_out(jobs.request_cancel(own_job(u, jid)))
 
 
 @router.get("/jobs/{jid}")
-def get_job(jid: str, user: User = Depends(current_user), s: Session = Depends(get_session)) -> dict:
-    return job_out(own_job(s, user, jid))
-
-
-def _snapshot(user_id: str, pid: str) -> dict:
-    with session_scope() as s:
-        p = s.get(Project, pid)
-        if not p or p.user_id != user_id:
-            return {"gone": True}
-        active = s.scalars(select(Job).where(Job.project_id == pid, Job.status.in_(("queued", "running")))).all()
-        last = s.scalar(select(func.max(Job.finished_at)).where(Job.project_id == pid))
-        return {"jobs": [job_out(j) for j in active], "last_finished": last.isoformat() if last else None,
-                "assets": {a.id: a.status for a in p.assets}, "current_version": p.current_version}
-
-
-@router.get("/projects/{pid}/events")
-async def events(pid: str, request: Request, user: User = Depends(current_user)) -> StreamingResponse:
-    """Server-sent events: job progress and status changes for one project."""
-    uid = user.id
-    with session_scope() as s:
-        p = s.get(Project, pid)
-        if not p or p.user_id != uid:
-            raise HTTPException(404, "Project not found")
-
-    async def gen():
-        last = None
-        idle = 0
-        while True:
-            if await request.is_disconnected():
-                break
-            snap = await run_in_threadpool(_snapshot, uid, pid)
-            payload = json.dumps(snap, separators=(",", ":"))
-            if payload != last:
-                yield f"data: {payload}\n\n"
-                last = payload
-                idle = 0
-            else:
-                idle += 1
-                if idle % 30 == 0:
-                    yield ": ping\n\n"
-            if snap.get("gone"):
-                break
-            await asyncio.sleep(0.6 if snap.get("jobs") else 1.5)
-
-    return StreamingResponse(gen(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+def get_job(jid: str, u: dict = Depends(current_user)) -> dict:
+    return job_out(own_job(u, jid))

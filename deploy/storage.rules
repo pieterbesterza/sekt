@@ -1,0 +1,9 @@
+rules_version = '2';
+// SEKT: uploads/downloads use short-lived signed URLs issued by the API. No direct client access.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

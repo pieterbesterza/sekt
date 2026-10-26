@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Deploy SEKT to Google Cloud (project sekt-ai). Usage:
+#   deploy/deploy.sh            build image + deploy worker, API, website and rules
+#   deploy/deploy.sh --no-build reuse the newest image (website/config changes only)
+# Every deploy is a new Cloud Run revision and a new Hosting release, so rollbacks are one command (see README).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+P=sekt-ai
+R=us-central1
+NUM=210932987987
+SA=sekt-run@$P.iam.gserviceaccount.com
+BUCKET=sekt-ai.firebasestorage.app
+REPO=$R-docker.pkg.dev/$P/sekt/app
+WORKER_URL=https://sekt-worker-$NUM.$R.run.app
+API_URL=https://sekt-api-$NUM.$R.run.app
+ORIGINS="https://sektvideo.com,https://www.sektvideo.com,https://sekt-ai.web.app,https://sekt-ai.firebaseapp.com"
+
+if [[ "${1:-}" != "--no-build" ]]; then
+  TAG=$(git rev-parse --short HEAD)-$(date +%Y%m%d%H%M)
+  gcloud builds submit --project $P --region $R --tag $REPO:$TAG --timeout=40m . < /dev/null
+  IMG=$REPO:$TAG
+else
+  IMG=$(gcloud artifacts docker images list $REPO --project $P --sort-by=~UPDATE_TIME --limit=1 --format="value(IMAGE,DIGEST)" | awk '{print $1"@"$2}')
+fi
+echo "image: $IMG"
+
+COMMON=(--project $P --region $R --image "$IMG" --service-account $SA --execution-environment gen2
+  --add-volume "name=media,type=cloud-storage,bucket=$BUCKET,mount-options=implicit-dirs"
+  --add-volume-mount "volume=media,mount-path=/mnt/media"
+  --set-secrets "SEKT_APP_SECRET=sekt-app-secret:latest,SEKT_MASTER_KEY=sekt-master-key:latest"
+  --min-instances 0 --max-instances 2)
+ENVS="SEKT_SERVICE_ACCOUNT=$SA,SEKT_WORKER_URL=$WORKER_URL,SEKT_BUCKET=$BUCKET"
+
+# Worker: private, one heavy job at a time per instance, long timeout (Cloud Tasks waits up to 30 min)
+gcloud run deploy sekt-worker "${COMMON[@]}" --no-allow-unauthenticated \
+  --cpu 4 --memory 8Gi --concurrency 1 --timeout 3600 \
+  --set-env-vars "SEKT_ROLE=worker,$ENVS" --quiet
+gcloud run services add-iam-policy-binding sekt-worker --project $P --region $R \
+  --member="serviceAccount:$SA" --role=roles/run.invoker --quiet >/dev/null
+
+# API: public, light, scales to zero
+gcloud run deploy sekt-api "${COMMON[@]}" --allow-unauthenticated \
+  --cpu 1 --memory 2Gi --concurrency 20 --timeout 300 --cpu-boost \
+  --set-env-vars "^@^SEKT_ROLE=api@SEKT_SERVICE_ACCOUNT=$SA@SEKT_WORKER_URL=$WORKER_URL@SEKT_BUCKET=$BUCKET@SEKT_ORIGINS=$ORIGINS" \
+  --quiet
+
+# Website
+(cd frontend && VITE_API_BASE=$API_URL npm run build)
+CSP="default-src 'self'; script-src 'self' https://apis.google.com https://www.gstatic.com; \
+style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; \
+img-src 'self' data: blob: $API_URL https://storage.googleapis.com https://*.googleusercontent.com; \
+media-src 'self' blob: $API_URL https://storage.googleapis.com; \
+connect-src 'self' $API_URL https://storage.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com; \
+frame-src https://sekt-ai.firebaseapp.com https://accounts.google.com https://apis.google.com; \
+frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+cat > firebase.json <<EOF
+{
+  "firestore": {"rules": "deploy/firestore.rules", "indexes": "deploy/firestore.indexes.json"},
+  "storage": {"rules": "deploy/storage.rules"},
+  "hosting": {
+    "public": "frontend/dist",
+    "cleanUrls": true,
+    "trailingSlash": false,
+    "rewrites": [{"source": "**", "destination": "/index.html"}],
+    "headers": [
+      {"source": "**", "headers": [
+        {"key": "Content-Security-Policy", "value": "$CSP"},
+        {"key": "Strict-Transport-Security", "value": "max-age=31536000; includeSubDomains"},
+        {"key": "X-Content-Type-Options", "value": "nosniff"},
+        {"key": "Referrer-Policy", "value": "strict-origin-when-cross-origin"},
+        {"key": "Permissions-Policy", "value": "camera=(), microphone=(), geolocation=()"},
+        {"key": "Cross-Origin-Opener-Policy", "value": "same-origin-allow-popups"}
+      ]},
+      {"source": "/assets/**", "headers": [{"key": "Cache-Control", "value": "public, max-age=31536000, immutable"}]},
+      {"source": "/index.html", "headers": [{"key": "Cache-Control", "value": "no-cache"}]}
+    ]
+  }
+}
+EOF
+npx --yes firebase-tools@14 deploy --project $P --only hosting,firestore:rules,storage --non-interactive
+echo "✔ Deployed. Website: https://$P.web.app  API: $API_URL"

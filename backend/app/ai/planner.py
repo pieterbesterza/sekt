@@ -169,21 +169,15 @@ class ClaudeCLIPlanner:
                              action=data.get("action") or None, question=data.get("question") or None)
 
 
-class RulesOnlyPlanner:
-    name = "rules"
-
-    def plan(self, req: PlannerRequest) -> PlannerResult:
-        return PlannerResult(
-            reply="I can only do simple commands without the AI planner (e.g. 'make it vertical', 'add captions', "
-                  "'remove the ums', 'make it 30 seconds', 'undo').", source="rules")
+class NoPlannerError(Exception):
+    """No AI planner is available for this user (no API key saved)."""
 
 
-def get_planner():
-    return ClaudeCLIPlanner() if settings.planner == "claude_cli" else RulesOnlyPlanner()
+def plan_request(req: PlannerRequest, validate, planner=None) -> PlannerResult:
+    """Fast path first; else the LLM with one retry on invalid output. `validate(result)` raises on bad ops.
 
-
-def plan_request(req: PlannerRequest, validate) -> PlannerResult:
-    """Fast path first; else the LLM with one retry on invalid output. `validate(result)` raises on bad ops."""
+    `planner` is the user's provider (AnthropicPlanner with their key, or the local CLI in development). Token usage
+    from every attempt is summed into result.usage."""
     t0 = time.monotonic()
     fast = try_rules(req.message, len(req.plan.segments))
     if fast is not None:
@@ -193,12 +187,17 @@ def plan_request(req: PlannerRequest, validate) -> PlannerResult:
             return fast
         except (ValidationError, OpError, KeyError, ValueError) as e:
             log.info("rules result invalid (%s); falling back to LLM", e)
-    planner = get_planner()
+    if planner is None:
+        raise NoPlannerError()
     last_err = None
+    usage: dict = {}
     for attempt in range(2):
         if attempt:
             req.error = last_err
         res = planner.plan(req)
+        for k, v in (getattr(planner, "usage", None) or {}).items():
+            usage[k] = (usage.get(k, 0) + v) if isinstance(v, (int, float)) else v
+        res.usage = usage
         try:
             if res.question:
                 res.ops = []

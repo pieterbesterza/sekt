@@ -55,8 +55,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("run", choices=RUNS)
     ap.add_argument("--base", default="http://127.0.0.1:5077")
-    ap.add_argument("--email", default="demo@cutline.local")
-    ap.add_argument("--password", default="demo-password-2026")
+    ap.add_argument("--uid", default="demo")
     args = ap.parse_args()
     cfg = RUNS[args.run]
     out = ROOT / "samples" / "runs" / args.run
@@ -64,14 +63,13 @@ def main() -> None:
         shutil.rmtree(out)
     out.mkdir(parents=True)
 
-    c = httpx.Client(base_url=args.base, timeout=600)
-    csrf = c.get("/api/auth/me").json()["csrf"]
-    r = c.post("/api/auth/login", json={"email": args.email, "password": args.password}, headers={"x-csrf-token": csrf})
-    if r.status_code != 200:
-        r = c.post("/api/auth/signup", json={"email": args.email, "password": args.password, "name": "Demo"},
-                   headers={"x-csrf-token": csrf})
-    r.raise_for_status()
-    c.headers["x-csrf-token"] = r.json()["csrf"]
+    # local test sign-in: the server must run with SEKT_AUTH=test
+    c = httpx.Client(base_url=args.base, timeout=600,
+                     headers={"Authorization": f"Bearer test:{args.uid}:{args.uid}@example.com"})
+    me = c.get("/api/me").json()["user"]
+    c.post("/api/consent", json={"age_confirmed": True, "accept_terms": True, "accept_privacy": True,
+                                 "terms_version": me["terms_version"], "privacy_version": me["privacy_version"]}
+           ).raise_for_status()
     log: dict = {"run": args.run, "steps": [], "uploads": [], "analysis": {}}
 
     pid = c.post("/api/projects", json={"name": cfg["project"]}).json()["id"]
@@ -83,23 +81,26 @@ def main() -> None:
             print("  (missing sample, skipped)", name)
             continue
         t = time.monotonic()
-        with open(f, "rb") as fh:
-            r = c.post(f"/api/projects/{pid}/assets", files={"file": (name, fh, "application/octet-stream")})
-        r.raise_for_status()
+        init = c.post(f"/api/projects/{pid}/assets/init", json={
+            "filename": name, "size": f.stat().st_size, "content_type": "video/" + f.suffix.lstrip(".").lower(),
+            "rights_confirmed": True}).json()
+        c.put(init["upload"]["url"], content=f.read_bytes(), headers=init["upload"]["headers"]).raise_for_status()
+        r = c.post(f"/api/assets/{init['asset']['id']}/complete")
+        if r.status_code >= 400:
+            print("  rejected:", name, r.json().get("detail"))
+            continue
         log["uploads"].append({"file": name, "seconds": round(time.monotonic() - t, 2), "bytes": f.stat().st_size})
         print(f"uploaded {name} in {time.monotonic() - t:.1f}s")
 
     # wait for analysis
     while True:
         st = c.get(f"/api/projects/{pid}").json()
-        pending = [a for a in st["assets"] if a["status"] in ("uploaded", "analyzing")]
+        pending = [a for a in st["assets"] if a["status"] in ("uploading", "uploaded", "analyzing")]
         if not pending:
             break
         time.sleep(2)
     log["analysis"]["wall_seconds"] = round(time.monotonic() - t0, 1)
-    for j in st["jobs"]:
-        if j["kind"] == "analyze":
-            log["analysis"].setdefault("jobs", []).append({"asset": j["payload"]["asset_id"], **j["result"]})
+
     log["assets"] = [{k: a[k] for k in ("id", "filename", "duration", "width", "height", "flags", "status")}
                      for a in st["assets"]]
     print(f"analysis done in {log['analysis']['wall_seconds']}s:",
@@ -114,7 +115,8 @@ def main() -> None:
         reply = r.json()["messages"][-1]
         step["reply"] = reply["text"]
         step["data"] = reply["data"]
-        print(f"\n> {prompt}\n< {reply['text']}  [{reply['data'].get('source')} {step['chat_seconds']}s]")
+        print(f"\n> {prompt}\n< {reply['text']}  [{reply['data'].get('source')} {step['chat_seconds']}s"
+              f"{' $' + str(reply['data']['cost_usd']) if reply['data'].get('cost_usd') else ''}]")
         for line in reply["data"].get("summary", []):
             print("   •", line)
         # wait for preview / export jobs triggered by this message
@@ -139,7 +141,7 @@ def main() -> None:
         if v and v["preview"]:
             dest = out / f"v{v['number']}_preview.mp4"
             if not dest.exists():
-                dest.write_bytes(c.get(v["preview"]).content)
+                dest.write_bytes(c.get(v["preview"], follow_redirects=True).content)
             step["preview_file"] = str(dest.relative_to(ROOT))
         log["steps"].append(step)
 
@@ -150,7 +152,7 @@ def main() -> None:
             e = next(x for x in c.get(f"/api/projects/{pid}").json()["exports"] if x["id"] == e["id"])
         if e["file"]:
             dest = out / f"export_v{e['version']}_{e['preset']}.mp4"
-            dest.write_bytes(c.get(e["file"]).content)
+            dest.write_bytes(c.get(e["file"], follow_redirects=True).content)
             e["local"] = str(dest.relative_to(ROOT))
         log.setdefault("exports", []).append(e)
         print("export:", e["status"], e.get("local"), f"{e['render_seconds']}s")

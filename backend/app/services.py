@@ -1,4 +1,4 @@
-"""Glue between the DB, storage, analysis and the renderer. Job handlers live here."""
+"""Glue between the store, storage, analysis and the renderer. Job handlers live here."""
 from __future__ import annotations
 
 import hashlib
@@ -7,16 +7,14 @@ import logging
 import time
 from pathlib import Path
 
-from sqlalchemy import select
-
 from . import jobs, music
-from .db import Asset, Export, Job, PlanVersion, Project, session_scope
 from .media import analyze as an
 from .media import ffmpeg as ff
 from .plan.footage import AssetIndex, FootageIndex
 from .plan.schema import EditPlan
 from .render import builder
 from .render.captions import build_ass
+from .store import ASSETS, EXPORTS, PROJECTS, VERSIONS, db, now_iso
 from .storage import asset_prefix, project_prefix, storage
 
 log = logging.getLogger(__name__)
@@ -30,47 +28,66 @@ EXPORT_PRESETS: dict[str, dict] = {
     "portrait": {"label": "Portrait 4:5", "aspect": "4:5", "short": 1080, "fps": 30, "lufs": -14},
     "youtube720": {"label": "YouTube 720p (fast)", "aspect": "16:9", "short": 720, "fps": 30, "lufs": -14},
 }
+AI_TAG = "Edited with SEKT (AI-assisted editing of the uploader's own footage)"
 
 
-# ------------------------------------------------------------------ footage index
+# ------------------------------------------------------------------ keys and the footage index
 
-def original_key(a: Asset) -> str:
-    ext = Path(a.filename).suffix.lower()[:8] or ".bin"
-    safe_ext = "".join(c for c in ext if c.isalnum() or c == ".")
-    return f"{asset_prefix(a.user_id, a.id)}/original{safe_ext}"
+def index_key(a: dict) -> str:
+    return f"{asset_prefix(a['uid'], a['id'])}/index.json"
 
 
-def index_key(a: Asset) -> str:
-    return f"{asset_prefix(a.user_id, a.id)}/index.json"
+def proxy_key(a: dict) -> str:
+    return f"{asset_prefix(a['uid'], a['id'])}/proxy.mp4"
 
 
-def proxy_key(a: Asset) -> str:
-    return f"{asset_prefix(a.user_id, a.id)}/proxy.mp4"
+def thumb_key(a: dict) -> str:
+    return f"{asset_prefix(a['uid'], a['id'])}/thumb.jpg"
 
 
-def thumb_key(a: Asset) -> str:
-    return f"{asset_prefix(a.user_id, a.id)}/thumb.jpg"
+def project_assets(project_id: str) -> list[dict]:
+    return sorted(db().query(ASSETS, project_id=project_id), key=lambda a: (a.get("position", 0), a["created_at"]))
 
 
-def load_asset_index(a: Asset) -> AssetIndex | None:
+def project_versions(project_id: str) -> list[dict]:
+    return sorted(db().query(VERSIONS, project_id=project_id), key=lambda v: v["number"])
+
+
+def version_id(project_id: str, number: int) -> str:
+    return f"{project_id}_{number}"
+
+
+def get_version(project_id: str, number: int) -> dict | None:
+    return db().get(VERSIONS, version_id(project_id, number))
+
+
+def load_asset_index(a: dict) -> AssetIndex | None:
     k = index_key(a)
     if not storage.exists(k):
         return None
     idx = AssetIndex.model_validate_json(storage.local_path(k).read_text())
-    idx.name = a.filename
-    idx.position = a.position
+    idx.name = a["filename"]
+    idx.position = a.get("position", 0)
     return idx
 
 
-def project_index(s, project: Project) -> FootageIndex:
+def project_index(assets: list[dict]) -> FootageIndex:
     fi = FootageIndex()
-    for a in project.assets:
-        if a.status != "ready":
+    for a in assets:
+        if a.get("status") != "ready":
             continue
         idx = load_asset_index(a)
         if idx:
-            fi.assets[a.id] = idx
+            fi.assets[a["id"]] = idx
     return fi
+
+
+def source_path(a: dict, prefer_proxy: bool) -> Path:
+    """Original for export; proxy for previews, or when the original has expired (retention policy)."""
+    has_original = a.get("original_key") and storage.exists(a["original_key"])
+    if a.get("kind") == "video" and (prefer_proxy or not has_original) and storage.exists(proxy_key(a)):
+        return storage.local_path(proxy_key(a))
+    return storage.local_path(a["original_key"])
 
 
 # ------------------------------------------------------------------ analyse
@@ -78,35 +95,42 @@ def project_index(s, project: Project) -> FootageIndex:
 @jobs.handler("analyze")
 def handle_analyze(ctx: jobs.JobContext) -> dict:
     aid = ctx.payload["asset_id"]
-    with session_scope() as s:
-        a = s.get(Asset, aid)
-        if not a or a.user_id != ctx.user_id:
-            raise RuntimeError("asset gone")
-        a.status = "analyzing"
-        name, position, src = a.filename, a.position, storage.local_path(original_key(a))
-        workdir = storage.local_path(f"{asset_prefix(a.user_id, a.id)}/x").parent
+    a = db().get(ASSETS, aid)
+    if not a or a["uid"] != ctx.uid:
+        raise RuntimeError("clip gone")
+    db().update(ASSETS, aid, {"status": "analyzing"})
+    src = storage.local_path(a["original_key"])
+    workdir = Path("/tmp") / f"sekt-analyze-{ctx.id}"
+    workdir.mkdir(parents=True, exist_ok=True)
     try:
-        idx, timings = an.analyze(aid, name, position, src, workdir,
+        idx, timings = an.analyze(aid, a["filename"], a.get("position", 0), src, workdir,
                                   lambda f, m: ctx.progress(f, m), ctx.canceled)
+        for name, key in (("proxy.mp4", proxy_key(a)), ("thumb.jpg", thumb_key(a))):
+            f = workdir / name
+            if f.exists():
+                with open(f, "rb") as s, open(storage.local_path(key), "wb") as d:
+                    while chunk := s.read(8 * 1024 * 1024):
+                        d.write(chunk)
     except ff.Canceled as e:
         raise jobs.JobCanceled() from e
-    with session_scope() as s:
-        a = s.get(Asset, aid)
-        if not a:
-            return {}
-        storage.local_path(index_key(a)).write_text(idx.model_dump_json())
-        a.status, a.kind, a.duration = "ready", idx.kind, idx.duration
-        a.width, a.height, a.fps, a.has_audio = idx.width, idx.height, idx.fps, idx.has_audio
-        a.flags = idx.flags
+    finally:
+        for f in workdir.glob("*"):
+            f.unlink(missing_ok=True)
+        workdir.rmdir()
+    if not db().get(ASSETS, aid):
+        return {}
+    storage.local_path(index_key(a)).write_text(idx.model_dump_json())
+    db().update(ASSETS, aid, {
+        "status": "ready", "kind": idx.kind, "duration": idx.duration, "width": idx.width, "height": idx.height,
+        "fps": idx.fps, "has_audio": idx.has_audio, "flags": idx.flags, "error": ""})
     return {"timings": timings, "duration": idx.duration, "words": len(idx.words), "shots": len(idx.shots)}
 
 
-def _analyze_failed(job: Job, err: str) -> None:
-    with session_scope() as s:
-        a = s.get(Asset, job.payload.get("asset_id"))
-        if a:
-            a.status = "failed"
-            a.error = "Analysis canceled" if err == "canceled" else "Couldn't analyse this file"
+def _analyze_failed(job: dict, err: str) -> None:
+    aid = job["payload"].get("asset_id")
+    if aid and db().get(ASSETS, aid):
+        db().update(ASSETS, aid, {"status": "failed",
+                                  "error": "Analysis canceled" if err == "canceled" else "Couldn't analyse this file"})
 
 
 jobs.FAIL_HOOKS["analyze"] = _analyze_failed
@@ -118,12 +142,12 @@ def plan_hash(plan: dict, extra: str) -> str:
     return hashlib.sha256((json.dumps(plan, sort_keys=True) + extra).encode()).hexdigest()[:24]
 
 
-def beats_for(s, project: Project | None, track: str | None) -> list[float]:
+def beats_for(project_id: str, track: str | None) -> list[float]:
     if not track:
         return []
     if track.startswith("asset:"):
-        a = s.get(Asset, track.split(":", 1)[1])
-        if a and project and a.project_id == project.id:
+        a = db().get(ASSETS, track.split(":", 1)[1])
+        if a and a["project_id"] == project_id:
             idx = load_asset_index(a)
             return idx.beats if idx else []
         return []
@@ -131,13 +155,13 @@ def beats_for(s, project: Project | None, track: str | None) -> list[float]:
     return list(t.get("beats", [])) if t else []
 
 
-def _music_path(s, project_id: str, track: str | None) -> Path | None:
+def _music_path(project_id: str, track: str | None) -> Path | None:
     if not track:
         return None
     if track.startswith("asset:"):
-        a = s.get(Asset, track.split(":", 1)[1])
-        if a and a.project_id == project_id and a.status == "ready":
-            return storage.local_path(original_key(a))
+        a = db().get(ASSETS, track.split(":", 1)[1])
+        if a and a["project_id"] == project_id and a.get("status") == "ready":
+            return storage.local_path(a["original_key"])
         return None
     return music.path_for(track)
 
@@ -145,26 +169,23 @@ def _music_path(s, project_id: str, track: str | None) -> Path | None:
 def render(ctx: jobs.JobContext, plan: EditPlan, *, quality: str, out_key: str, short_side: int,
            aspect_override: str | None = None, fps: int = 30) -> dict:
     t_start = time.monotonic()
-    with session_scope() as s:
-        project = s.get(Project, ctx.project_id)
-        if not project or project.user_id != ctx.user_id:
-            raise RuntimeError("project gone")
-        index = project_index(s, project)
-        sources: dict[str, builder.Source] = {}
-        for a in project.assets:
-            if a.id not in index.assets:
-                continue
-            path = storage.local_path(original_key(a))
-            if quality == "preview" and a.kind == "video" and storage.exists(proxy_key(a)):
-                path = storage.local_path(proxy_key(a))
-            sources[a.id] = builder.Source(path=path, kind=a.kind, width=a.width, height=a.height,
-                                           has_audio=a.has_audio)
-        music_path = _music_path(s, project.id, plan.music.track)
-    missing = [seg.asset_id for seg in plan.segments if seg.asset_id not in sources]
-    if missing:
+    project = db().get(PROJECTS, ctx.project_id)
+    if not project or project["uid"] != ctx.uid:
+        raise RuntimeError("project gone")
+    assets = project_assets(ctx.project_id)
+    index = project_index(assets)
+    sources: dict[str, builder.Source] = {}
+    for a in assets:
+        if a["id"] in index.assets:
+            sources[a["id"]] = builder.Source(path=source_path(a, prefer_proxy=quality == "preview"),
+                                              kind=a["kind"], width=a["width"], height=a["height"],
+                                              has_audio=a["has_audio"])
+    music_path = _music_path(ctx.project_id, plan.music.track)
+    if any(seg.asset_id not in sources for seg in plan.segments):
         raise RuntimeError("some clips used by this edit were deleted or aren't analysed yet")
     out_path = storage.local_path(out_key)
-    work = out_path.parent / f".work-{ctx.id}"
+    # scratch work happens on local disk (/tmp), not on the bucket mount
+    work = Path("/tmp") / f"sekt-work-{ctx.id}"
     work.mkdir(parents=True, exist_ok=True)
     timings: dict[str, float] = {}
     try:
@@ -185,20 +206,26 @@ def render(ctx: jobs.JobContext, plan: EditPlan, *, quality: str, out_key: str, 
                 spec.stab_paths[seg.id] = trf
             timings["stabilize_detect"] = round(time.monotonic() - t, 2)
         base = 0.3 if plan.stabilize else 0.0
-        cmd = builder.build(plan, index, sources, spec, out_path)
+        tmp_out = work / "out.mp4"
+        cmd = builder.build(plan, index, sources, spec, tmp_out)
+        if quality == "export":
+            cmd.args[-1:-1] = ["-metadata", f"comment={AI_TAG}", "-metadata", "encoded_by=SEKT (sektvideo.com)"]
         t = time.monotonic()
         label = "Rendering preview" if quality == "preview" else "Rendering final video"
         ff.ffmpeg(cmd.args, duration=cmd.duration,
-                  on_progress=lambda f: ctx.progress(base + (1 - base) * f * 0.98, label),
+                  on_progress=lambda f: ctx.progress(base + (1 - base) * f * 0.97, label, force=False),
                   should_cancel=ctx.canceled)
         timings["render"] = round(time.monotonic() - t, 2)
         if quality == "export" and plan.audio.normalize:
             t = time.monotonic()
-            ctx.progress(0.985, "Matching loudness")
-            _loudness_pass(out_path, plan.audio.target_lufs, work)
+            ctx.progress(0.985, "Matching loudness", force=True)
+            _loudness_pass(tmp_out, plan.audio.target_lufs, work)
             timings["loudness"] = round(time.monotonic() - t, 2)
+        with open(tmp_out, "rb") as src, open(out_path, "wb") as dst:  # one sequential write to the bucket
+            while chunk := src.read(8 * 1024 * 1024):
+                dst.write(chunk)
+        size = tmp_out.stat().st_size
     except ff.Canceled as e:
-        out_path.unlink(missing_ok=True)
         raise jobs.JobCanceled() from e
     finally:
         for f in work.glob("*"):
@@ -206,7 +233,7 @@ def render(ctx: jobs.JobContext, plan: EditPlan, *, quality: str, out_key: str, 
         work.rmdir()
     timings["total"] = round(time.monotonic() - t_start, 2)
     return {"duration": cmd.duration, "width": cmd.width, "height": cmd.height, "timings": timings,
-            "size_bytes": storage.size(out_key)}
+            "size_bytes": size}
 
 
 def _loudness_pass(path: Path, target: float, work: Path) -> None:
@@ -217,7 +244,7 @@ def _loudness_pass(path: Path, target: float, work: Path) -> None:
         return
     gain = max(-12.0, min(12.0, target - measured))
     tmp = work / "loud.mp4"
-    ff.ffmpeg(["-i", str(path), "-map", "0:v", "-map", "0:a", "-c:v", "copy", "-af",
+    ff.ffmpeg(["-i", str(path), "-map", "0:v", "-map", "0:a", "-map_metadata", "0", "-c:v", "copy", "-af",
                f"volume={gain:.2f}dB,alimiter=limit=0.84:level=false,aresample=48000", "-c:a", "aac", "-b:a", "192k",
                "-movflags", "+faststart", str(tmp)])
     tmp.replace(path)
@@ -226,63 +253,55 @@ def _loudness_pass(path: Path, target: float, work: Path) -> None:
 @jobs.handler("preview")
 def handle_preview(ctx: jobs.JobContext) -> dict:
     number = ctx.payload["version"]
-    with session_scope() as s:
-        v = s.scalars(select(PlanVersion).where(PlanVersion.project_id == ctx.project_id,
-                                                PlanVersion.number == number)).first()
-        if not v:
-            raise RuntimeError("version gone")
-        plan = EditPlan.model_validate(v.plan)
-        h = plan_hash(v.plan, "preview540")
-        key = f"{project_prefix(ctx.user_id, ctx.project_id)}/previews/{h}.mp4"
-        if v.preview_hash == h and storage.exists(key):
-            return {"cached": True, "key": key}
-        # same plan rendered before under another version number (e.g. after undo) -> reuse
-        if storage.exists(key):
-            v.preview_key, v.preview_hash = key, h
-            return {"cached": True, "key": key}
+    v = get_version(ctx.project_id, number)
+    if not v:
+        raise RuntimeError("version gone")
+    plan = EditPlan.model_validate(v["plan"])
+    h = plan_hash(v["plan"], "preview540")
+    key = f"{project_prefix(ctx.uid, ctx.project_id)}/previews/{h}.mp4"
+    if storage.exists(key):  # same plan rendered before (e.g. after undo) -> reuse
+        db().update(VERSIONS, v["id"], {"preview_key": key, "preview_hash": h})
+        return {"cached": True, "key": key}
     ctx.progress(0.01, "Rendering preview", force=True)
     res = render(ctx, plan, quality="preview", out_key=key, short_side=540)
-    with session_scope() as s:
-        v = s.scalars(select(PlanVersion).where(PlanVersion.project_id == ctx.project_id,
-                                                PlanVersion.number == number)).first()
-        if v:
-            v.preview_key, v.preview_hash = key, h
+    if get_version(ctx.project_id, number):
+        db().update(VERSIONS, v["id"], {"preview_key": key, "preview_hash": h})
     return res | {"key": key}
 
 
 @jobs.handler("export")
 def handle_export(ctx: jobs.JobContext) -> dict:
     export_id = ctx.payload["export_id"]
-    with session_scope() as s:
-        e = s.get(Export, export_id)
-        v = s.scalars(select(PlanVersion).where(PlanVersion.project_id == ctx.project_id,
-                                                PlanVersion.number == e.version)).first() if e else None
-        if not e or not v:
-            raise RuntimeError("export gone")
-        e.status = "rendering"
-        plan = EditPlan.model_validate(v.plan)
-        preset = EXPORT_PRESETS[e.preset]
-        key = f"{project_prefix(ctx.user_id, ctx.project_id)}/exports/{e.id}.mp4"
+    e = db().get(EXPORTS, export_id)
+    v = get_version(ctx.project_id, e["version"]) if e else None
+    if not e or not v:
+        raise RuntimeError("export gone")
+    db().update(EXPORTS, export_id, {"status": "rendering"})
+    plan = EditPlan.model_validate(v["plan"])
+    preset = EXPORT_PRESETS[e["preset"]]
+    key = f"{project_prefix(ctx.uid, ctx.project_id)}/exports/{export_id}.mp4"
     plan.audio.target_lufs = preset["lufs"]
     ctx.progress(0.01, "Rendering final video", force=True)
     res = render(ctx, plan, quality="export", out_key=key, short_side=preset["short"],
                  aspect_override=preset["aspect"], fps=preset["fps"])
     thumb = key.replace(".mp4", ".jpg")
-    an.thumbnail(storage.local_path(key), storage.local_path(thumb), min(1.5, res["duration"] / 3), 640)
-    with session_scope() as s:
-        e = s.get(Export, export_id)
-        if e:
-            e.status, e.key, e.thumb_key = "done", key, thumb
-            e.duration, e.width, e.height = res["duration"], res["width"], res["height"]
-            e.size_bytes, e.render_seconds = res["size_bytes"], res["timings"]["total"]
+    tmp_thumb = Path("/tmp") / f"sekt-thumb-{export_id}.jpg"
+    an.thumbnail(storage.local_path(key), tmp_thumb, min(1.5, res["duration"] / 3), 640)
+    if tmp_thumb.exists():
+        storage.local_path(thumb).write_bytes(tmp_thumb.read_bytes())
+        tmp_thumb.unlink()
+    if db().get(EXPORTS, export_id):
+        db().update(EXPORTS, export_id, {
+            "status": "done", "key": key, "thumb_key": thumb, "duration": res["duration"], "width": res["width"],
+            "height": res["height"], "size_bytes": res["size_bytes"], "render_seconds": res["timings"]["total"],
+            "finished_at": now_iso()})
     return res | {"key": key}
 
 
-def _export_failed(job: Job, err: str) -> None:
-    with session_scope() as s:
-        e = s.get(Export, job.payload.get("export_id"))
-        if e:
-            e.status = "canceled" if err == "canceled" else "failed"
+def _export_failed(job: dict, err: str) -> None:
+    eid = job["payload"].get("export_id")
+    if eid and db().get(EXPORTS, eid):
+        db().update(EXPORTS, eid, {"status": "canceled" if err == "canceled" else "failed"})
 
 
 jobs.FAIL_HOOKS["export"] = _export_failed

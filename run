@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Start mission-007 on http://127.0.0.1:5077 (bound to localhost only).
+# Start SEKT locally on http://127.0.0.1:5077 (bound to localhost only).
+#   ./run                     real Firebase sign-in (same accounts as sektvideo.com)
+#   SEKT_AUTH=test ./run      local test sign-in for scripts/e2e.py and scripts/screenshots.py
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -26,8 +28,9 @@ if [ ! -f assets/music/sunny_drive.wav ]; then
   (cd backend && ../.venv/bin/python -m app.music >/dev/null) || true
 fi
 
-export M007_HOST="${M007_HOST:-127.0.0.1}"
-export M007_PORT="${M007_PORT:-5077}"
-echo "▶ Cutline (mission-007) on http://${M007_HOST}:${M007_PORT}"
+export SEKT_HOST="${SEKT_HOST:-127.0.0.1}"
+export SEKT_PORT="${SEKT_PORT:-5077}"
+export SEKT_BACKEND="${SEKT_BACKEND:-local}"
+echo "▶ SEKT (local, backend=${SEKT_BACKEND}, auth=${SEKT_AUTH:-firebase}) on http://${SEKT_HOST}:${SEKT_PORT}"
 cd backend
-exec ../.venv/bin/python -m uvicorn app.main:app --host "$M007_HOST" --port "$M007_PORT" --no-access-log "$@"
+exec ../.venv/bin/python -m uvicorn app.main:app --host "$SEKT_HOST" --port "$SEKT_PORT" --no-access-log "$@"

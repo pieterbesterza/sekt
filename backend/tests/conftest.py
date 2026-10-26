@@ -8,8 +8,10 @@ from pathlib import Path
 import pytest
 
 _tmp = tempfile.mkdtemp(prefix="m007-test-")
-os.environ["M007_DATA"] = _tmp
-os.environ["M007_PLANNER"] = "rules"
+os.environ["SEKT_DATA"] = _tmp
+os.environ["SEKT_PLANNER"] = "rules"
+os.environ["SEKT_AUTH"] = "test"
+os.environ["SEKT_BACKEND"] = "local"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.plan.footage import AssetIndex, FootageIndex, Sentence, Shot, Word  # noqa: E402

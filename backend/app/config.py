@@ -1,6 +1,11 @@
-"""Runtime configuration. Everything machine-specific comes from env vars with local defaults."""
+"""Runtime configuration. Everything machine-specific comes from env vars with local defaults.
+
+SEKT_BACKEND=local  -> SQLite + local disk + in-process worker threads (development)
+SEKT_BACKEND=gcp    -> Firestore + Cloud Storage (FUSE mount) + Cloud Tasks -> worker service (production)
+"""
 from __future__ import annotations
 
+import base64
 import os
 import secrets
 import shutil
@@ -8,6 +13,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+
+# Bump these when the legal text changes; users are asked to accept again.
+TERMS_VERSION = "2026-10-26"
+PRIVACY_VERSION = "2026-10-26"
+
+
+def _env(name: str, default: str = "") -> str:
+    return os.environ.get(name, default)
 
 
 def _find_tool(name: str) -> str:
@@ -17,55 +30,80 @@ def _find_tool(name: str) -> str:
     local = ROOT / ".tools" / "ffmpeg" / name
     if local.exists():
         return str(local)
-    found = shutil.which(name)
-    return found or name
+    return shutil.which(name) or name
 
 
-def _secret_key() -> str:
-    env = os.environ.get("M007_SECRET_KEY")
-    if env:
-        return env
-    path = ROOT / ".private" / "secret_key"
+def _local_secret(name: str, generate) -> str:  # noqa: ANN001
+    path = ROOT / ".private" / name
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
-        path.write_text(secrets.token_urlsafe(48))
+        path.write_text(generate())
         path.chmod(0o600)
     return path.read_text().strip()
 
 
 @dataclass
 class Settings:
-    data_dir: Path = field(default_factory=lambda: Path(os.environ.get("M007_DATA", ROOT / "data")))
-    database_url: str = os.environ.get("M007_DATABASE_URL", "")
-    host: str = os.environ.get("M007_HOST", "127.0.0.1")
-    port: int = int(os.environ.get("M007_PORT", "5077"))
+    backend: str = _env("SEKT_BACKEND", "local")  # local | gcp
+    role: str = _env("SEKT_ROLE", "all")  # all | api | worker
+    data_dir: Path = field(default_factory=lambda: Path(_env("SEKT_DATA", str(ROOT / "data"))))
+    host: str = _env("SEKT_HOST", "127.0.0.1")
+    port: int = int(_env("SEKT_PORT", "5077"))
+    public_origins: list[str] = field(default_factory=lambda: [o for o in _env(
+        "SEKT_ORIGINS", "http://127.0.0.1:5077,http://localhost:5077,http://localhost:5078").split(",") if o])
     ffmpeg: str = field(default_factory=lambda: _find_tool("ffmpeg"))
     ffprobe: str = field(default_factory=lambda: _find_tool("ffprobe"))
-    secret_key: str = field(default_factory=_secret_key)
-    secure_cookies: bool = os.environ.get("M007_SECURE_COOKIES", "0") == "1"
 
-    # Per-user limits (keep one user from hogging the machine)
-    max_upload_bytes: int = int(os.environ.get("M007_MAX_UPLOAD_MB", "2048")) * 1024 * 1024
-    max_asset_seconds: float = float(os.environ.get("M007_MAX_ASSET_MIN", "45")) * 60
-    max_user_storage_bytes: int = int(os.environ.get("M007_MAX_USER_GB", "20")) * 1024**3
-    max_assets_per_project: int = 80
-    max_active_jobs_per_user: int = 6
-    max_render_minutes_per_day: float = float(os.environ.get("M007_RENDER_MIN_PER_DAY", "120"))
+    # Secrets: env on Cloud Run (from Secret Manager), generated files under .private/ locally
+    app_secret: str = field(default_factory=lambda: _env("SEKT_APP_SECRET") or _local_secret(
+        "app_secret", lambda: secrets.token_urlsafe(48)))
+    master_key_b64: str = field(default_factory=lambda: _env("SEKT_MASTER_KEY") or _local_secret(
+        "master_key", lambda: base64.b64encode(secrets.token_bytes(32)).decode()))
+
+    # Google Cloud
+    gcp_project: str = _env("SEKT_GCP_PROJECT", "sekt-ai")
+    gcp_region: str = _env("SEKT_GCP_REGION", "us-central1")
+    bucket: str = _env("SEKT_BUCKET", "sekt-ai.firebasestorage.app")
+    media_mount: str = _env("SEKT_MEDIA_MOUNT", "/mnt/media")
+    tasks_queue: str = _env("SEKT_TASKS_QUEUE", "sekt-jobs")
+    worker_url: str = _env("SEKT_WORKER_URL", "")
+    service_account: str = _env("SEKT_SERVICE_ACCOUNT", "")
+    admin_emails: list[str] = field(default_factory=lambda: [e.strip().lower() for e in _env(
+        "SEKT_ADMIN_EMAILS", "admin@example.com").split(",") if e.strip()])
+
+    # Beta limits (keep the free tier free and stop one user hogging the machine)
+    max_upload_bytes: int = int(_env("SEKT_MAX_UPLOAD_MB", "1024")) * 1024 * 1024
+    max_asset_seconds: float = float(_env("SEKT_MAX_ASSET_MIN", "20")) * 60
+    max_user_storage_bytes: int = int(float(_env("SEKT_MAX_USER_GB", "1")) * 1024**3)
+    max_raw_minutes_per_day: float = float(_env("SEKT_RAW_MIN_PER_DAY", "15"))
+    max_assets_per_project: int = 40
+    max_active_jobs_per_user: int = 4
+    max_render_minutes_per_day: float = float(_env("SEKT_RENDER_MIN_PER_DAY", "30"))
+    original_retention_days: int = int(_env("SEKT_ORIGINAL_DAYS", "7"))
+    require_verified_email: bool = _env("SEKT_REQUIRE_VERIFIED", "1") == "1"
+    strikes_to_suspend: int = 3
 
     # AI
-    planner: str = os.environ.get("M007_PLANNER", "claude_cli")  # claude_cli | rules
-    planner_model: str = os.environ.get("M007_PLANNER_MODEL", "sonnet")
-    whisper_model: str = os.environ.get("M007_WHISPER_MODEL", "small")
-    whisper_device: str = os.environ.get("M007_WHISPER_DEVICE", "auto")  # auto | cpu | cuda
+    planner: str = _env("SEKT_PLANNER", "claude_cli" if _env("SEKT_BACKEND", "local") == "local" else "byok")
+    planner_model: str = _env("SEKT_PLANNER_MODEL", "sonnet")  # for the local claude CLI only
+    default_model: str = _env("SEKT_DEFAULT_MODEL", "claude-opus-5-5")
+    default_daily_cap_usd: float = float(_env("SEKT_DEFAULT_DAILY_CAP", "2"))
+    whisper_model: str = _env("SEKT_WHISPER_MODEL", "small")
+    whisper_device: str = _env("SEKT_WHISPER_DEVICE", "auto")
 
-    # Subprocess safety
-    ffmpeg_timeout: int = int(os.environ.get("M007_FFMPEG_TIMEOUT", "3600"))
+    ffmpeg_timeout: int = int(_env("SEKT_FFMPEG_TIMEOUT", "3000"))
+    auth_mode: str = _env("SEKT_AUTH", "firebase")  # firebase | test
 
     def __post_init__(self) -> None:
         self.data_dir = Path(self.data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        if not self.database_url:
-            self.database_url = f"sqlite:///{self.data_dir / 'app.db'}"
+
+    @property
+    def master_key(self) -> bytes:
+        key = base64.b64decode(self.master_key_b64)
+        if len(key) != 32:
+            raise ValueError("SEKT_MASTER_KEY must be 32 bytes, base64-encoded")
+        return key
 
 
 settings = Settings()

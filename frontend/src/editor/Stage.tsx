@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type MutableRefObject } from "react";
-import { fmtTime } from "../api";
+import { abs, fmtTime } from "../api";
 import { Icon } from "../components/Icon";
 import type { Asset, Job, ProjectState } from "./types";
 
@@ -30,10 +30,10 @@ export default function Stage({ st, previewJob, onActivate, seekRef, onTime, sco
   let src: string | null = null;
   let label = "";
   if (scopeAsset?.proxy) {
-    src = scopeAsset.proxy;
+    src = abs(scopeAsset.proxy);
     label = `Clip: ${scopeAsset.filename}`;
   } else if (shown?.preview) {
-    src = shown.preview;
+    src = abs(shown.preview);
     label = `v${shown.number}${mode === "before" ? " (before)" : ""}`;
   }
   const rendering = previewJob && (!cur?.preview || previewJob.payload?.version === st.current_version);
