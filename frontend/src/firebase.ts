@@ -41,14 +41,13 @@ const continueUrl = () => `${window.location.origin}/`;
 export async function emailSignUp(name: string, email: string, password: string) {
   const cred = await createUserWithEmailAndPassword(auth, email, password);
   if (name) await updateProfile(cred.user, { displayName: name });
-  await sendEmailVerification(cred.user, { url: continueUrl() });
-  return cred.user;
+  return cred.user; // the verify page sends the code (or, if codes are off, Firebase's link)
 }
 
 export const emailSignIn = (email: string, password: string) => signInWithEmailAndPassword(auth, email, password);
 export const googleSignIn = () => signInWithPopup(auth, new GoogleAuthProvider());
 export const resetPassword = (email: string) => sendPasswordResetEmail(auth, email, { url: continueUrl() });
-export const resendVerification = () =>
+export const sendVerificationLink = () =>
   auth.currentUser ? sendEmailVerification(auth.currentUser, { url: continueUrl() }) : Promise.resolve();
 export const logOut = async () => {
   try {

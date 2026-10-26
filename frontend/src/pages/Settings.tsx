@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { api, downloadJson, fmtBytes } from "../api";
 import { useApp, type Me } from "../App";
 import { Icon } from "../components/Icon";
@@ -112,6 +113,12 @@ export default function Settings() {
             </table>
           )}
           <p className="tiny faint">Estimates use Anthropic's list prices. Your Anthropic console shows what you're actually billed.</p>
+        </section>
+
+        <section className="glass pad col" style={{ gap: 12 }}>
+          <div className="row"><Icon name="sparkles" /><h2 className="grow">Plan</h2><span className="chip violet">{me.plan === "free" ? "Free beta" : me.plan}</span></div>
+          <p className="muted small">You're on the free beta: AI editing uses your own Anthropic key. Creator and Pro plans with AI editing included are coming soon.</p>
+          <div className="row"><Link className="btn" to="/pricing">See plans</Link></div>
         </section>
 
         <section className="glass pad col" style={{ gap: 12 }}>

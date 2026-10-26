@@ -12,6 +12,7 @@ from .. import jobs, music, services
 from ..config import TERMS_VERSION, settings
 from ..media import ffmpeg as ff
 from ..plan.schema import EditPlan
+from ..plans import limits_for
 from ..security import client_ip, current_user, limiter
 from ..store import ASSETS, EXPORTS, MESSAGES, PROJECTS, db, new_id, newest, now_iso
 from ..storage import asset_prefix, original_key, storage
@@ -59,7 +60,7 @@ def dashboard(u: dict = Depends(current_user)) -> dict:
             "projects": len(projects), "clips": sum(c["clips"] for c in cards),
             "raw_minutes": round(sum(c["raw_seconds"] for c in cards) / 60, 1), "exports": len(done),
             "exported_minutes": round(sum(e.get("duration", 0) for e in done) / 60, 1),
-            "storage_bytes": user_storage_bytes(u["id"]), "storage_limit": settings.max_user_storage_bytes,
+            "storage_bytes": user_storage_bytes(u["id"]), "storage_limit": limits_for(u).storage_bytes,
             "avg_render_seconds": round(sum(e.get("render_seconds", 0) for e in done) / len(done), 1) if done else 0,
         },
         "projects": cards,
@@ -90,6 +91,7 @@ def create_project(body: ProjectIn, u: dict = Depends(current_user)) -> dict:
 @router.get("/projects/{pid}")
 def get_project(pid: str, u: dict = Depends(current_user)) -> dict:
     p = own_project(u, pid)
+    lim = limits_for(u)
     assets = services.project_assets(pid)
     versions = services.project_versions(pid)
     current = next((v for v in versions if v["number"] == p.get("current_version")), None)
@@ -112,10 +114,10 @@ def get_project(pid: str, u: dict = Depends(current_user)) -> dict:
         "presets": [{"id": k, **v} for k, v in services.EXPORT_PRESETS.items()],
         "music": [{"id": t["id"], "title": t["title"], "moods": t.get("moods", []), "bpm": t.get("bpm"),
                    "url": f"/api/music/{t['id']}"} for t in music.load()],
-        "limits": {"max_upload_mb": settings.max_upload_bytes // 1024**2,
-                   "max_asset_minutes": settings.max_asset_seconds / 60,
-                   "raw_minutes_per_day": settings.max_raw_minutes_per_day,
-                   "original_retention_days": settings.original_retention_days},
+        "limits": {"max_upload_mb": lim.max_upload_bytes // 1024**2,
+                   "max_asset_minutes": lim.max_asset_seconds / 60,
+                   "raw_minutes_per_day": lim.raw_minutes_per_day,
+                   "original_retention_days": lim.original_retention_days},
     }
 
 
@@ -158,16 +160,17 @@ def upload_init(pid: str, body: UploadInit, request: Request, u: dict = Depends(
     if not body.rights_confirmed:
         raise HTTPException(400, "Please confirm you have the rights to this footage and consent from the people "
                                  "in it.")
-    if body.size > settings.max_upload_bytes:
-        raise HTTPException(413, f"File too large (beta limit {settings.max_upload_bytes // 1024**2} MB per file)")
+    lim = limits_for(u)
+    if body.size > lim.max_upload_bytes:
+        raise HTTPException(413, f"File too large (limit {lim.max_upload_bytes // 1024**2} MB per file)")
     ctype = body.content_type or "application/octet-stream"
     if not ALLOWED_TYPES.match(ctype):
         raise HTTPException(415, "Only video, audio and image files can be uploaded.")
     existing = services.project_assets(pid)
     if len(existing) >= settings.max_assets_per_project:
         raise HTTPException(400, f"A project can hold up to {settings.max_assets_per_project} files")
-    if user_storage_bytes(u["id"]) + body.size > settings.max_user_storage_bytes:
-        raise HTTPException(400, f"Your beta storage ({settings.max_user_storage_bytes / 1024**3:.0f} GB) is full. "
+    if user_storage_bytes(u["id"]) + body.size > lim.storage_bytes:
+        raise HTTPException(400, f"Your storage ({lim.storage_bytes / 1024**3:.0f} GB) is full. "
                                  "Delete a project to make room.")
     name = SAFE_NAME.sub("_", body.filename.split("/")[-1].split("\\")[-1])[:200] or "upload"
     aid = new_id()
@@ -202,27 +205,33 @@ def upload_complete(aid: str, u: dict = Depends(current_user)) -> dict:
     if not storage.exists(key):
         reject("The upload didn't arrive. Please try again.", 400)
     size = storage.size(key)
-    if size > settings.max_upload_bytes:
-        reject(f"File too large (beta limit {settings.max_upload_bytes // 1024**2} MB)", 413)
+    lim = limits_for(u)
+    if size > lim.max_upload_bytes:
+        reject(f"File too large (limit {lim.max_upload_bytes // 1024**2} MB)", 413)
     try:  # identify by content, never by extension
         pr = ff.probe(storage.local_path(key))
         if pr.kind == "video" and (pr.width < 64 or pr.height < 64):
             raise ff.FFmpegError("video is too small")
-        if pr.kind != "image" and pr.duration > settings.max_asset_seconds:
-            raise ff.FFmpegError(f"longer than the beta limit of {settings.max_asset_seconds / 60:.0f} minutes")
+        if pr.kind != "image" and pr.duration > lim.max_asset_seconds:
+            raise ff.FFmpegError(f"longer than your plan's limit of {lim.max_asset_seconds / 60:.0f} minutes")
         if pr.kind != "image" and pr.duration < 0.3:
             raise ff.FFmpegError("shorter than 0.3 seconds")
     except ff.FFmpegError as e:
         reject(f"{a['filename']}: not a usable video, audio or image file ({e})")
-    # daily raw-footage allowance (keeps the beta inside the free compute tier)
+    # raw-footage allowance per day (and per month on paid plans); keeps the beta inside the free compute tier
     day = today()
-    used = sum(x.get("duration", 0) for x in db().query(ASSETS, uid=u["id"])
-               if (x.get("created_at") or "").startswith(day) and x.get("status") != "uploading" and x["id"] != aid)
-    if pr.kind != "image" and (used + pr.duration) / 60 > settings.max_raw_minutes_per_day:
-        reject(f"That would go over today's beta allowance of {settings.max_raw_minutes_per_day:.0f} minutes of raw "
+    mine = [x for x in db().query(ASSETS, uid=u["id"]) if x.get("status") != "uploading" and x["id"] != aid]
+    used = sum(x.get("duration", 0) for x in mine if (x.get("created_at") or "").startswith(day))
+    if pr.kind != "image" and (used + pr.duration) / 60 > lim.raw_minutes_per_day:
+        reject(f"That would go over today's allowance of {lim.raw_minutes_per_day:.0f} minutes of raw "
                "footage. It resets at midnight UTC.", 429)
+    if pr.kind != "image" and lim.raw_minutes_per_month is not None:
+        month_used = sum(x.get("duration", 0) for x in mine if (x.get("created_at") or "").startswith(day[:7]))
+        if (month_used + pr.duration) / 60 > lim.raw_minutes_per_month:
+            reject(f"That would go over this month's allowance of {lim.raw_minutes_per_month:.0f} minutes of raw "
+                   "footage.", 429)
     from datetime import datetime, timedelta, timezone
-    expires = (datetime.now(timezone.utc) + timedelta(days=settings.original_retention_days)).date().isoformat()
+    expires = (datetime.now(timezone.utc) + timedelta(days=lim.original_retention_days)).date().isoformat()
     fields = {"status": "uploaded", "size_bytes": size, "kind": pr.kind, "duration": pr.duration,
               "width": pr.width, "height": pr.height, "has_audio": pr.has_audio, "fps": pr.fps,
               "original_expires": expires}

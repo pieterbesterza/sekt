@@ -20,6 +20,7 @@ Doc = dict[str, Any]
 USERS, PROJECTS, ASSETS, VERSIONS, MESSAGES, JOBS, EXPORTS = (
     "users", "projects", "assets", "versions", "messages", "jobs", "exports")
 USAGE, TAKEDOWNS, REPORTS, AUDIT = "usage", "takedowns", "reports", "audit"
+EMAIL_CODES = "email_codes"
 
 
 def now_iso() -> str:

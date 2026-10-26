@@ -12,8 +12,10 @@ from ..ai.anthropic_planner import MODELS, PlannerKeyError, validate_key
 from ..config import PRIVACY_VERSION, TERMS_VERSION, settings
 from ..jobs import request_cancel
 from ..security import audit, client_ip, consent_ok, current_user, limiter, signed_in
-from ..store import (ASSETS, EXPORTS, JOBS, MESSAGES, PROJECTS, USAGE, USERS, VERSIONS, db, newest, now_iso)
+from ..store import (ASSETS, EMAIL_CODES, EXPORTS, JOBS, MESSAGES, PROJECTS, USAGE, USERS, VERSIONS, db, newest,
+                     now_iso)
 from ..storage import storage
+from ..plans import plan_for
 from .common import export_out, spend_today, today, user_storage_bytes
 
 log = logging.getLogger(__name__)
@@ -28,7 +30,8 @@ def user_out(u: dict) -> dict:
         "email_verified": u.get("email_verified", False), "is_admin": u.get("is_admin", False),
         "suspended": u.get("suspended", False), "consent_ok": consent_ok(u),
         "terms_version": TERMS_VERSION, "privacy_version": PRIVACY_VERSION,
-        "require_verified": settings.require_verified_email,
+        "require_verified": settings.require_verified_email, "verify_mode": settings.verify_mode,
+        "plan": plan_for(u).id,
         "api_key": {"set": True, "last4": key.get("last4"), "added_at": key.get("added_at")} if key else {"set": False},
         "settings": {"model": s.get("model", settings.default_model), "effort": s.get("effort", "medium"),
                      "daily_cap_usd": s.get("daily_cap_usd", settings.default_daily_cap_usd)},
@@ -43,7 +46,6 @@ def me(u: dict = Depends(signed_in)) -> dict:
 
 
 class ConsentIn(BaseModel):
-    age_confirmed: bool
     accept_terms: bool
     accept_privacy: bool
     terms_version: str
@@ -52,11 +54,11 @@ class ConsentIn(BaseModel):
 
 @router.post("/consent")
 def consent(body: ConsentIn, request: Request, u: dict = Depends(signed_in)) -> dict:
-    if not (body.age_confirmed and body.accept_terms and body.accept_privacy):
-        raise HTTPException(400, "You need to confirm you're 18 or older and accept both documents to continue.")
+    if not (body.accept_terms and body.accept_privacy):
+        raise HTTPException(400, "You need to accept both documents to continue.")
     if body.terms_version != TERMS_VERSION or body.privacy_version != PRIVACY_VERSION:
         raise HTTPException(409, "The documents changed while you were reading. Reload and try again.")
-    c = {"age_confirmed": True, "terms_version": TERMS_VERSION, "privacy_version": PRIVACY_VERSION,
+    c = {"terms_version": TERMS_VERSION, "privacy_version": PRIVACY_VERSION,
          "at": now_iso(), "ip": client_ip(request), "user_agent": request.headers.get("user-agent", "")[:200]}
     db().update(USERS, u["id"], {"consent": c})
     audit(u["id"], "consent.accepted", {"terms": TERMS_VERSION, "privacy": PRIVACY_VERSION}, client_ip(request))
@@ -129,7 +131,7 @@ def usage(u: dict = Depends(current_user)) -> dict:
     return {"today": today(), "spent_today": spend_today(u["id"]),
             "cap": (u.get("settings") or {}).get("daily_cap_usd", settings.default_daily_cap_usd),
             "days": sorted(by_day.values(), key=lambda d: d["day"], reverse=True)[:30],
-            "storage_bytes": user_storage_bytes(u["id"]), "storage_limit": settings.max_user_storage_bytes}
+            "storage_bytes": user_storage_bytes(u["id"]), "storage_limit": plan_for(u).limits.storage_bytes}
 
 
 @router.get("/account/export")
@@ -140,7 +142,7 @@ def export_my_data(request: Request, u: dict = Depends(signed_in)) -> JSONRespon
     projects = db().query(PROJECTS, uid=uid)
     data = {
         "generated_at": now_iso(), "service": "SEKT (sektvideo.com), operated by Techlinx Business Solutions (Pty) Ltd",
-        "account": {k: v for k, v in u.items() if k not in ("api_key", "is_admin")} | {
+        "account": {k: v for k, v in u.items() if k not in ("api_key", "is_admin", "code_verified_email")} | {
             "api_key": "saved (encrypted; never exported)" if u.get("api_key") else None},
         "projects": [], "ai_usage": db().query(USAGE, uid=uid),
     }
@@ -188,6 +190,7 @@ def delete_account(body: DeleteIn, request: Request, u: dict = Depends(signed_in
             db().delete(coll, d["id"])
     storage.delete_prefix(f"users/{uid}")
     storage.delete_prefix(f"originals/{uid}")
+    db().delete(EMAIL_CODES, uid)
     db().delete(USERS, uid)
     audit(uid, "account.deleted", {}, client_ip(request))
     if settings.auth_mode == "firebase":

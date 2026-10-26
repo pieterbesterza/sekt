@@ -12,9 +12,9 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
 
 from .. import music, services
-from ..config import settings
+from ..plans import limits_for
 from ..crypto import sign, verify
-from ..store import ASSETS, EXPORTS, PROJECTS, VERSIONS, db
+from ..store import ASSETS, EXPORTS, PROJECTS, USERS, VERSIONS, db
 from ..storage import TooLarge, storage
 
 router = APIRouter(tags=["media"])
@@ -77,6 +77,7 @@ async def local_upload(asset_id: str, u: str, exp: str, sig: str, request: Reque
     a = db().get(ASSETS, asset_id)
     if not a or a["uid"] != u or a.get("status") != "uploading":
         raise HTTPException(404, "Not found")
+    max_bytes = limits_for(db().get(USERS, u)).max_upload_bytes
     dest = storage.local_path(a["original_key"])
     tmp = dest.with_suffix(dest.suffix + ".part")
     total = 0
@@ -84,12 +85,12 @@ async def local_upload(asset_id: str, u: str, exp: str, sig: str, request: Reque
         with open(tmp, "wb") as f:
             async for chunk in request.stream():
                 total += len(chunk)
-                if total > settings.max_upload_bytes:
+                if total > max_bytes:
                     raise TooLarge()
                 f.write(chunk)
         tmp.replace(dest)
     except TooLarge:
-        raise HTTPException(413, f"File too large (max {settings.max_upload_bytes // 1024**2} MB)")
+        raise HTTPException(413, f"File too large (max {max_bytes // 1024**2} MB)")
     finally:
         tmp.unlink(missing_ok=True)
     return {"ok": True, "bytes": total}

@@ -1,4 +1,4 @@
-"""Sign-in (Firebase Auth ID tokens), the consent/age gate, suspensions, admin checks and rate limits.
+"""Sign-in (Firebase Auth ID tokens), email verification, the consent gate, suspensions, admin checks and rate limits.
 
 Every API call carries `Authorization: Bearer <Firebase ID token>`. There are no session cookies, so there is no
 CSRF surface. Tests use SEKT_AUTH=test with tokens of the form "test:<uid>:<email>[:unverified]".
@@ -68,19 +68,21 @@ def identity(request: Request) -> Identity:
 def ensure_user(ident: Identity) -> dict:
     """Create the user record on first sign-in; keep email/verification in sync."""
     u = db().get(USERS, ident.uid)
+    # verified by Firebase (Google sign-in, or the token caught up) or by our emailed code for this exact address
+    verified = ident.email_verified or bool(u and ident.email and u.get("code_verified_email") == ident.email)
     if u is None:
         u = db().put(USERS, ident.uid, {
             "email": ident.email, "name": ident.name, "provider": ident.provider, "created_at": now_iso(),
-            "email_verified": ident.email_verified, "consent": None, "settings": {
+            "email_verified": verified, "consent": None, "plan": "free", "settings": {
                 "model": settings.default_model, "effort": "medium",
                 "daily_cap_usd": settings.default_daily_cap_usd},
             "api_key": None, "strikes": 0, "suspended": False,
         })
         audit(ident.uid, "account.created", {"provider": ident.provider})
-    elif u.get("email_verified") != ident.email_verified or u.get("email") != ident.email:
-        db().update(USERS, ident.uid, {"email_verified": ident.email_verified, "email": ident.email})
-        u.update(email_verified=ident.email_verified, email=ident.email)
-    u["is_admin"] = ident.email in settings.admin_emails and ident.email_verified
+    elif u.get("email_verified") != verified or u.get("email") != ident.email:
+        db().update(USERS, ident.uid, {"email_verified": verified, "email": ident.email})
+        u.update(email_verified=verified, email=ident.email)
+    u["is_admin"] = ident.email in settings.admin_emails and verified
     return u
 
 
@@ -93,8 +95,7 @@ def signed_in(request: Request) -> dict:
 
 def consent_ok(u: dict) -> bool:
     c = u.get("consent") or {}
-    return bool(c.get("age_confirmed")) and c.get("terms_version") == TERMS_VERSION and \
-        c.get("privacy_version") == PRIVACY_VERSION
+    return c.get("terms_version") == TERMS_VERSION and c.get("privacy_version") == PRIVACY_VERSION
 
 
 def current_user(u: dict = Depends(signed_in)) -> dict:
@@ -102,7 +103,7 @@ def current_user(u: dict = Depends(signed_in)) -> dict:
     if u.get("suspended"):
         raise HTTPException(403, "This account is suspended. Contact support@sektvideo.com.")
     if settings.require_verified_email and not u.get("email_verified"):
-        raise HTTPException(403, "Please verify your email address first (check your inbox).")
+        raise HTTPException(403, "Please verify your email address first (check your inbox and spam folder).")
     if not consent_ok(u):
         raise HTTPException(428, "Please accept the current Terms of Use and Privacy Policy.")
     return u

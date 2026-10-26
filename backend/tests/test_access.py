@@ -26,7 +26,7 @@ def as_user(c: TestClient, uid: str, verified: bool = True, consent: bool = True
     h = {"Authorization": f"Bearer test:{uid}:{uid}@example.com{'' if verified else ':unverified'}"}
     assert c.get("/api/me", headers=h).status_code == 200
     if consent:
-        r = c.post("/api/consent", headers=h, json={"age_confirmed": True, "accept_terms": True,
+        r = c.post("/api/consent", headers=h, json={"accept_terms": True,
                                                     "accept_privacy": True, "terms_version": TERMS_VERSION,
                                                     "privacy_version": PRIVACY_VERSION})
         assert r.status_code == 200, r.text
@@ -76,10 +76,10 @@ def test_requires_sign_in_consent_and_verified_email(client):
     assert client.get("/api/projects", headers={"Authorization": "Bearer nonsense"}).status_code == 401
     h = as_user(client, "carol", consent=False)
     assert client.get("/api/projects", headers=h).status_code == 428  # must accept terms first
-    r = client.post("/api/consent", headers=h, json={"age_confirmed": False, "accept_terms": True,
-                                                     "accept_privacy": True, "terms_version": TERMS_VERSION,
+    r = client.post("/api/consent", headers=h, json={"accept_terms": True, "accept_privacy": False,
+                                                     "terms_version": TERMS_VERSION,
                                                      "privacy_version": PRIVACY_VERSION})
-    assert r.status_code == 400  # 18+ is mandatory
+    assert r.status_code == 400  # both documents are mandatory
     h = as_user(client, "carol")
     assert client.get("/api/projects", headers=h).status_code == 200
     unverified = as_user(client, "dave", verified=False)
@@ -176,7 +176,7 @@ def test_admin_is_hidden_from_regular_users(client):
     admin_email = settings.admin_emails[0]
     ah = {"Authorization": f"Bearer test:boss:{admin_email}"}
     client.get("/api/me", headers=ah)
-    client.post("/api/consent", headers=ah, json={"age_confirmed": True, "accept_terms": True,
+    client.post("/api/consent", headers=ah, json={"accept_terms": True,
                                                   "accept_privacy": True, "terms_version": TERMS_VERSION,
                                                   "privacy_version": PRIVACY_VERSION})
     assert client.get("/api/admin/overview", headers=ah).status_code == 200
@@ -188,3 +188,59 @@ def test_rate_limit_on_key_saves(client, monkeypatch):
     codes = [client.put("/api/settings/api-key", headers=h, json={"api_key": "sk-ant-api03-" + "x" * 20}).status_code
              for _ in range(12)]
     assert 429 in codes
+
+
+def _last_code(to: str) -> str:
+    from app import mailer
+    msg = next(m for m in reversed(mailer.OUTBOX) if m["To"] == to)
+    return msg["Subject"].split()[0]
+
+
+def test_email_code_verification(client):
+    h = as_user(client, "vera", verified=False)
+    assert client.get("/api/me", headers=h).json()["user"]["verify_mode"] == "code"
+    assert client.get("/api/projects", headers=h).status_code == 403
+    r = client.post("/api/verify/send", headers=h, json={})
+    assert r.status_code == 200 and r.json()["sent"]
+    code = _last_code("vera@example.com")
+    assert len(code) == 6 and code.isdigit()
+    # a page reload doesn't send another email; an immediate resend is throttled
+    assert client.post("/api/verify/send", headers=h, json={}).json()["sent"] is False
+    assert client.post("/api/verify/send", headers=h, json={"resend": True}).status_code == 429
+    wrong = "000000" if code != "000000" else "111111"
+    r = client.post("/api/verify/check", headers=h, json={"code": wrong})
+    assert r.status_code == 400 and "4 tries left" in r.json()["detail"]
+    r = client.post("/api/verify/check", headers=h, json={"code": code[:3] + " " + code[3:]})
+    assert r.status_code == 200 and r.json()["user"]["email_verified"]
+    # still verified on the next request even though the (test) token says unverified
+    assert client.get("/api/projects", headers=h).status_code == 200
+    assert db().get("email_codes", "vera") is None
+
+
+def test_email_code_locks_after_five_wrong_tries(client):
+    h = as_user(client, "walt", verified=False)
+    client.post("/api/verify/send", headers=h, json={})
+    code = _last_code("walt@example.com")
+    wrong = "000000" if code != "000000" else "111111"
+    for _ in range(5):
+        assert client.post("/api/verify/check", headers=h, json={"code": wrong}).status_code == 400
+    r = client.post("/api/verify/check", headers=h, json={"code": code})
+    assert r.status_code == 400 and "new code" in r.json()["detail"]
+
+
+def test_code_is_bound_to_the_email_address(client):
+    h = as_user(client, "xena", verified=False)
+    client.post("/api/verify/send", headers=h, json={})
+    code = _last_code("xena@example.com")
+    other = {"Authorization": "Bearer test:xena:new-address@example.com:unverified"}
+    assert client.post("/api/verify/check", headers=other, json={"code": code}).status_code == 400
+
+
+def test_plans_are_listed_but_not_buyable(client):
+    r = client.get("/api/plans").json()
+    assert [p["id"] for p in r["plans"]] == ["free", "creator", "pro"] and r["billing_enabled"] is False
+    assert r["plans"][1]["price_month"] == 15 and r["plans"][2]["price_month"] == 29
+    h = as_user(client, "yuri")
+    assert client.post("/api/billing/checkout", headers=h, json={"plan": "pro"}).status_code == 503
+    db().update(USERS, "yuri", {"plan": "pro"})  # a stray paid plan does nothing while billing is off
+    assert client.get("/api/me", headers=h).json()["user"]["plan"] == "free"

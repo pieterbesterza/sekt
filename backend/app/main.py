@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import services  # noqa: F401 - registers job handlers
-from .api import account, admin, editor, internal, legal, media, projects
+from .api import account, admin, billing, editor, internal, legal, media, projects, verify
 from .config import ROOT, settings
 from .jobs import start_local_workers, stop_workers
 from .store import init_store
@@ -60,7 +60,8 @@ def create_app(workers: bool = True, store=None) -> FastAPI:  # noqa: ANN001
         return {"ok": True, "ffmpeg": available(), "role": settings.role, "backend": settings.backend}
 
     if settings.role in ("api", "all"):
-        for r in (account.router, projects.router, editor.router, media.router, legal.router, admin.router):
+        for r in (account.router, verify.router, billing.router, projects.router, editor.router, media.router,
+                  legal.router, admin.router):
             app.include_router(r)
     if settings.role in ("worker", "all"):
         app.include_router(internal.router)

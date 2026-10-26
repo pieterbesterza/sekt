@@ -28,19 +28,25 @@ echo "image: $IMG"
 COMMON=(--project $P --region $R --image "$IMG" --service-account $SA --execution-environment gen2
   --add-volume "name=media,type=cloud-storage,bucket=$BUCKET,mount-options=implicit-dirs"
   --add-volume-mount "volume=media,mount-path=/mnt/media"
-  --set-secrets "SEKT_APP_SECRET=sekt-app-secret:latest,SEKT_MASTER_KEY=sekt-master-key:latest"
   --min-instances 0 --max-instances 2)
+SECRETS="SEKT_APP_SECRET=sekt-app-secret:latest,SEKT_MASTER_KEY=sekt-master-key:latest"
 ENVS="SEKT_SERVICE_ACCOUNT=$SA,SEKT_WORKER_URL=$WORKER_URL,SEKT_BUCKET=$BUCKET"
 
 # Worker: private, one heavy job at a time per instance, long timeout (Cloud Tasks waits up to 30 min)
-gcloud run deploy sekt-worker "${COMMON[@]}" --no-allow-unauthenticated \
+gcloud run deploy sekt-worker "${COMMON[@]}" --set-secrets "$SECRETS" --no-allow-unauthenticated \
   --cpu 4 --memory 8Gi --concurrency 1 --timeout 3600 \
   --set-env-vars "SEKT_ROLE=worker,$ENVS" --quiet
 gcloud run services add-iam-policy-binding sekt-worker --project $P --region $R \
   --member="serviceAccount:$SA" --role=roles/run.invoker --quiet >/dev/null
 
+# Email verification codes switch on once the SMTP password secret exists (until then: Firebase's link)
+API_SECRETS=$SECRETS
+if gcloud secrets describe sekt-smtp-password --project $P >/dev/null 2>&1; then
+  API_SECRETS="$SECRETS,SEKT_SMTP_PASSWORD=sekt-smtp-password:latest"
+fi
+
 # API: public, light, scales to zero
-gcloud run deploy sekt-api "${COMMON[@]}" --allow-unauthenticated \
+gcloud run deploy sekt-api "${COMMON[@]}" --set-secrets "$API_SECRETS" --allow-unauthenticated \
   --cpu 1 --memory 2Gi --concurrency 20 --timeout 300 --cpu-boost \
   --set-env-vars "^|^SEKT_ROLE=api|SEKT_SERVICE_ACCOUNT=$SA|SEKT_WORKER_URL=$WORKER_URL|SEKT_BUCKET=$BUCKET|SEKT_ORIGINS=$ORIGINS" \
   --quiet

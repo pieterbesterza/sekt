@@ -1,0 +1,68 @@
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { api } from "../api";
+import { useApp } from "../App";
+import { Icon } from "../components/Icon";
+
+type Plan = {
+  id: string; name: string; tagline: string; price_month: number; price_year: number; features: string[]; highlight: boolean;
+};
+
+export default function Pricing() {
+  const { me, signedIn } = useApp();
+  const [plans, setPlans] = useState<Plan[]>([]);
+  const [billing, setBilling] = useState(false);
+  const [yearly, setYearly] = useState(true);
+  useEffect(() => {
+    api<{ plans: Plan[]; billing_enabled: boolean }>("/api/plans")
+      .then((r) => { setPlans(r.plans); setBilling(r.billing_enabled); })
+      .catch(() => {});
+  }, []);
+  const current = me?.plan ?? "free";
+
+  return (
+    <div className="pricing-page">
+      <div className="pricing-head">
+        <h1>Plans</h1>
+        <p className="muted">Start free with your own Anthropic key. Upgrade when you want AI editing included and more room to work.</p>
+        {!billing && <div className="chip amber"><Icon name="clock" size={13} /> Paid plans are coming soon. Prices may change before launch.</div>}
+        <div className="seg-toggle" role="group" aria-label="Billing period">
+          <button className={!yearly ? "on" : ""} onClick={() => setYearly(false)} aria-pressed={!yearly}>Monthly</button>
+          <button className={yearly ? "on" : ""} onClick={() => setYearly(true)} aria-pressed={yearly}>Yearly <span className="save">save 20%</span></button>
+        </div>
+      </div>
+      <div className="plan-grid">
+        {plans.map((p) => {
+          const free = p.price_month === 0;
+          const perMonth = yearly ? p.price_year / 12 : p.price_month;
+          const isCurrent = signedIn && current === p.id;
+          return (
+            <section key={p.id} className={`glass plan-card ${p.highlight ? "highlight" : ""}`} aria-label={`${p.name} plan`}>
+              {p.highlight && <span className="chip violet tiny plan-badge">Most popular</span>}
+              <h2>{p.name}</h2>
+              <p className="muted small">{p.tagline}</p>
+              <div className="plan-price">
+                <span className="amount">${Number.isInteger(perMonth) ? perMonth : perMonth.toFixed(2)}</span>
+                <span className="muted small">{free ? "forever, during the beta" : "/ month"}</span>
+              </div>
+              <div className="tiny faint plan-billed">{free ? "No card needed" : yearly ? `$${p.price_year} billed yearly` : "Billed monthly · cancel any time"}</div>
+              {isCurrent ? <button className="btn" disabled>Your plan</button>
+                : free ? (signedIn ? <button className="btn" disabled>Included</button> : <Link className="btn" to="/signup">Start free</Link>)
+                : <button className={`btn ${p.highlight ? "primary" : ""}`} disabled={!billing} title={billing ? undefined : "Coming soon"}>
+                    {billing ? `Upgrade to ${p.name}` : "Coming soon"}
+                  </button>}
+              <ul className="plan-features">
+                {p.features.map((f) => <li key={f}><Icon name="check" size={15} /> <span>{f}</span></li>)}
+              </ul>
+            </section>
+          );
+        })}
+      </div>
+      <div className="pricing-notes muted small">
+        <p><b>What's an AI edit?</b> One request the AI plans for you, such as "make a 30-second highlight with music". Simple commands like "make it vertical", "add captions" or "undo" don't use any. Failed renders never count.</p>
+        <p><b>Bring your own key on any plan.</b> If you add your own Anthropic key, AI edits run on your key and don't use your plan's allowance.</p>
+        <p>Prices are in US dollars. Local taxes may apply at checkout.</p>
+      </div>
+    </div>
+  );
+}

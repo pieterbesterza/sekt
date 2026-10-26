@@ -12,6 +12,7 @@ import Editor from "./pages/Editor";
 import Landing from "./pages/Landing";
 import { LegalPage, ReportPage, TakedownPage } from "./pages/Legal";
 import NotFound from "./pages/NotFound";
+import Pricing from "./pages/Pricing";
 import Settings from "./pages/Settings";
 import Status from "./pages/Status";
 import { VerifyEmail, Welcome } from "./pages/Onboarding";
@@ -19,6 +20,7 @@ import { VerifyEmail, Welcome } from "./pages/Onboarding";
 export type Me = {
   id: string; email: string; name: string; email_verified: boolean; is_admin: boolean; suspended: boolean;
   consent_ok: boolean; terms_version: string; privacy_version: string; require_verified: boolean;
+  verify_mode: "code" | "link"; plan: string;
   api_key: { set: boolean; last4?: string; added_at?: string };
   settings: { model: string; effort: string; daily_cap_usd: number };
   planner_available: boolean;
@@ -84,6 +86,7 @@ export default function App() {
         <Route path="/exports" element={app(<Shell><Dashboard view="exports" /></Shell>)} />
         <Route path="/settings" element={app(<Shell><Settings /></Shell>)} />
         <Route path="/admin" element={app(me?.is_admin ? <Shell><Admin /></Shell> : <NotFound />)} />
+        <Route path="/pricing" element={gate === "in" ? <Shell><Pricing /></Shell> : <Public><Pricing /></Public>} />
         <Route path="/legal/terms" element={<Public><LegalPage doc="terms" /></Public>} />
         <Route path="/legal/privacy" element={<Public><LegalPage doc="privacy" /></Public>} />
         <Route path="/legal/acceptable-use" element={<Public><LegalPage doc="aup" /></Public>} />
@@ -137,6 +140,7 @@ function Public({ children }: { children: ReactNode }) {
       <header className="public-nav">
         <Link to="/" className="brand"><Logo size={28} /></Link>
         <div className="grow" />
+        <Link className="btn sm ghost" to="/pricing">Pricing</Link>
         {signedIn ? <Link className="btn sm" to="/">Open dashboard</Link> : <>
           <Link className="btn sm ghost" to="/login">Sign in</Link>
           <Link className="btn sm primary" to="/signup">Start free</Link>
@@ -186,6 +190,7 @@ function Shell({ children }: { children: ReactNode }) {
         {item("/", "home", "Dashboard")}
         {item("/exports", "film", "Exports")}
         {item("/settings", "cpu", "Settings & AI key")}
+        {item("/pricing", "sparkles", "Plans")}
         {me?.is_admin && item("/admin", "layers", "Admin")}
         <div className="spacer" />
         {!me?.api_key.set && (

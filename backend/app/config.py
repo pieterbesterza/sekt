@@ -91,12 +91,29 @@ class Settings:
     whisper_model: str = _env("SEKT_WHISPER_MODEL", "small")
     whisper_device: str = _env("SEKT_WHISPER_DEVICE", "auto")
 
+    # Email (verification codes). Google Cloud has no mail-sending service, so this is any SMTP provider (default:
+    # Resend's free tier). Without a password the site falls back to Firebase's verification link.
+    mail: str = _env("SEKT_MAIL", "smtp" if _env("SEKT_SMTP_PASSWORD") else
+                     ("log" if _env("SEKT_BACKEND", "local") == "local" else "off"))  # smtp | log | off
+    smtp_host: str = _env("SEKT_SMTP_HOST", "smtp.resend.com")
+    smtp_port: int = int(_env("SEKT_SMTP_PORT", "465"))
+    smtp_user: str = _env("SEKT_SMTP_USER", "resend")
+    smtp_password: str = _env("SEKT_SMTP_PASSWORD")
+    mail_from: str = _env("SEKT_MAIL_FROM", "SEKT <no-reply@sektvideo.com>")
+
+    # Paid plans are listed on /pricing but can't be bought until this is switched on
+    billing_enabled: bool = _env("SEKT_BILLING", "0") == "1"
+
     ffmpeg_timeout: int = int(_env("SEKT_FFMPEG_TIMEOUT", "3000"))
     auth_mode: str = _env("SEKT_AUTH", "firebase")  # firebase | test
 
     def __post_init__(self) -> None:
         self.data_dir = Path(self.data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def verify_mode(self) -> str:
+        return "link" if self.mail == "off" else "code"
 
     @property
     def master_key(self) -> bytes:

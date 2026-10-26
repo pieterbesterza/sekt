@@ -21,7 +21,7 @@ export default function AuthPage({ mode }: { mode: "login" | "signup" | "reset" 
     try {
       if (mode === "signup") {
         await emailSignUp(name.trim(), email.trim(), password);
-        toast("Account created. Check your inbox to verify your email.", "ok");
+        toast("Account created. We've emailed you a verification code.", "ok");
       } else if (mode === "login") {
         await emailSignIn(email.trim(), password);
       } else {
@@ -68,7 +68,7 @@ export default function AuthPage({ mode }: { mode: "login" | "signup" | "reset" 
           <div>
             <h2 style={{ fontSize: 22 }}>{mode === "login" ? "Welcome back" : mode === "signup" ? "Create your account" : "Reset your password"}</h2>
             <div className="muted small" style={{ marginTop: 4 }}>
-              {mode === "login" ? "Sign in to your projects." : mode === "signup" ? "Free during the beta. You must be 18 or older." : "We'll email you a reset link."}
+              {mode === "login" ? "Sign in to your projects." : mode === "signup" ? "Free during the beta." : "We'll email you a reset link."}
             </div>
           </div>
           {mode !== "reset" && (

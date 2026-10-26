@@ -26,6 +26,7 @@ export default function Landing() {
         <Logo size={30} />
         <span className="chip violet tiny">BETA</span>
         <div className="grow" />
+        <Link className="btn sm ghost" to="/pricing">Pricing</Link>
         <Link className="btn sm ghost" to="/login">Sign in</Link>
         <Link className="btn sm primary" to="/signup">Start free</Link>
       </header>
@@ -76,7 +77,10 @@ export default function Landing() {
               <h2>Free during the beta</h2>
               <p className="muted">SEKT itself is free while we're in beta, within fair-use limits (about 15 minutes of raw footage a day). AI editing uses your own Anthropic API key, so you pay Anthropic directly for what you use, typically a few cents per edit, and you can set a daily cap. Simple commands work without a key.</p>
             </div>
-            <Link className="btn primary lg" to="/signup">Start free</Link>
+            <div className="col" style={{ gap: 8, alignItems: "stretch" }}>
+              <Link className="btn primary lg" to="/signup">Start free</Link>
+              <Link className="btn" to="/pricing">See paid plans (coming soon)</Link>
+            </div>
           </div>
         </section>
 

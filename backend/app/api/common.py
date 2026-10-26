@@ -12,6 +12,7 @@ from .. import services
 from ..config import settings
 from ..crypto import sign
 from ..plan.schema import EditPlan
+from ..plans import limits_for
 from ..store import ASSETS, EXPORTS, JOBS, PROJECTS, USAGE, db, now_iso
 from ..storage import storage
 
@@ -106,8 +107,9 @@ def check_job_limits(user: dict, kind: str) -> None:
         done = [j for j in db().query(JOBS, uid=user["id"], kind=kind)
                 if (j.get("finished_at") or "").startswith(day) and j.get("status") == "done"]
         minutes = sum(float((j.get("result") or {}).get("duration", 0)) for j in done) / 60
-        if minutes >= settings.max_render_minutes_per_day:
-            raise HTTPException(429, f"Daily beta render limit reached ({settings.max_render_minutes_per_day:.0f} "
+        cap = limits_for(user).render_minutes_per_day
+        if minutes >= cap:
+            raise HTTPException(429, f"Daily render limit reached ({cap:.0f} "
                                      "minutes). It resets at midnight UTC.")
 
 
