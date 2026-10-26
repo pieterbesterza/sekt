@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Start mission-007 on http://127.0.0.1:5077 (bound to localhost only).
+set -euo pipefail
+cd "$(dirname "$0")"
+
+if [ ! -x .venv/bin/python ]; then
+  echo "Setting up Python environment…"
+  python3 -m venv .venv
+  .venv/bin/pip install -q --upgrade pip
+  .venv/bin/pip install -q -r backend/requirements.txt
+fi
+
+if ! command -v ffmpeg >/dev/null && [ ! -x .tools/ffmpeg/ffmpeg ]; then
+  echo "⚠  ffmpeg not found. Install it with:  sudo apt install -y ffmpeg"
+fi
+
+# Rebuild the frontend if any source file is newer than the build.
+if [ ! -f frontend/dist/index.html ] || [ -n "$(find frontend/src frontend/index.html -newer frontend/dist/index.html -print -quit)" ]; then
+  echo "Building frontend…"
+  (cd frontend && { [ -d node_modules ] || npm install --no-audit --no-fund; } && npm run build >/dev/null)
+fi
+
+if [ ! -f assets/music/sunny_drive.wav ]; then
+  echo "Generating demo music…"
+  .venv/bin/python scripts/make_demo_music.py
+  (cd backend && ../.venv/bin/python -m app.music >/dev/null) || true
+fi
+
+export M007_HOST="${M007_HOST:-127.0.0.1}"
+export M007_PORT="${M007_PORT:-5077}"
+echo "▶ Cutline (mission-007) on http://${M007_HOST}:${M007_PORT}"
+cd backend
+exec ../.venv/bin/python -m uvicorn app.main:app --host "$M007_HOST" --port "$M007_PORT" --no-access-log "$@"

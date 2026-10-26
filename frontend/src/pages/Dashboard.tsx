@@ -1,0 +1,225 @@
+import { useCallback, useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { api, fmtBytes, fmtDur, timeAgo } from "../api";
+import { useApp } from "../App";
+import { Icon } from "../components/Icon";
+import Modal from "../components/Modal";
+
+type Card = {
+  id: string; name: string; thumb: string | null; clips: number; ready: number; analyzing: number; versions: number;
+  current_version: number; duration: number; exports: number; updated_at: string; raw_seconds: number;
+};
+export type ExportItem = {
+  id: string; project_id: string; project_name: string; version: number; preset: string; preset_label: string;
+  status: string; duration: number; width: number; height: number; size_bytes: number; render_seconds: number;
+  created_at: string; file: string | null; thumb: string | null; job_id: string;
+};
+type Dash = {
+  stats: { projects: number; clips: number; raw_minutes: number; exports: number; exported_minutes: number;
+    storage_bytes: number; storage_limit: number; avg_render_seconds: number };
+  projects: Card[]; exports: ExportItem[]; jobs: any[];
+  system: { ffmpeg: boolean; planner: string; music_tracks: number };
+};
+
+export default function Dashboard({ view }: { view: "home" | "exports" }) {
+  const { user, toast } = useApp();
+  const nav = useNavigate();
+  const [d, setD] = useState<Dash | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [name, setName] = useState("");
+  const [watch, setWatch] = useState<ExportItem | null>(null);
+
+  const load = useCallback(() => api<Dash>("/api/dashboard").then(setD).catch((e) => toast(e.message, "error")), [toast]);
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 4000);
+    return () => clearInterval(t);
+  }, [load]);
+
+  const create = async () => {
+    try {
+      const p = await api<Card>("/api/projects", { body: { name: name.trim() || "Untitled project" } });
+      nav(`/p/${p.id}`);
+    } catch (e: any) {
+      toast(e.message, "error");
+    }
+  };
+
+  const del = async (p: Card) => {
+    if (!window.confirm(`Delete “${p.name}” and all its files? This can't be undone.`)) return;
+    await api(`/api/projects/${p.id}`, { method: "DELETE" });
+    toast("Project deleted");
+    load();
+  };
+
+  const hour = new Date().getHours();
+  const greet = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+  const s = d?.stats;
+
+  return (
+    <>
+      <div className="topbar">
+        <div className="grow">
+          <h1>{view === "exports" ? "Your exports" : <>{greet}{user?.name ? `, ${user.name}` : ""}</>}</h1>
+          <div className="muted" style={{ marginTop: 2 }}>
+            {view === "exports" ? "Every finished video, ready to upload to YouTube, TikTok or Instagram." : "Turn raw footage into finished videos by describing what you want."}
+          </div>
+        </div>
+        <button className="btn primary" onClick={() => setCreating(true)}><Icon name="plus" /> New project</button>
+      </div>
+
+      {d && !d.system.ffmpeg && (
+        <div className="err" style={{ marginBottom: 16 }}>
+          ffmpeg isn't installed, so uploads can't be analysed or rendered. Run <span className="mono">sudo apt install -y ffmpeg</span> and restart.
+        </div>
+      )}
+
+      {view === "home" && (
+        <div className="stats">
+          <Stat icon="layers" label="Projects" value={s ? String(s.projects) : "–"} sub={s ? `${s.clips} clips uploaded` : ""} glow="rgba(139,92,246,.35)" />
+          <Stat icon="clock" label="Raw footage" value={s ? `${s.raw_minutes}m` : "–"} sub="analysed and indexed" glow="rgba(34,211,238,.3)" />
+          <Stat icon="film" label="Videos exported" value={s ? String(s.exports) : "–"} sub={s ? `${s.exported_minutes} min of finished video` : ""} glow="rgba(244,114,182,.3)" />
+          <div className="glass stat" style={{ ["--glow" as any]: "rgba(52,211,153,.25)" }}>
+            <div className="label"><Icon name="database" size={15} /> Storage</div>
+            <div className="value">{s ? fmtBytes(s.storage_bytes) : "–"}</div>
+            {s && <div className="progress storage-bar" style={{ marginTop: 8 }}><i style={{ width: `${Math.min(100, (s.storage_bytes / s.storage_limit) * 100)}%` }} /></div>}
+            <div className="sub" style={{ marginTop: 6 }}>{s ? `of ${fmtBytes(s.storage_limit)}` : ""}</div>
+          </div>
+        </div>
+      )}
+
+      <div className={view === "home" ? "dash-grid" : ""}>
+        {view === "home" && (
+          <section>
+            <div className="section-head"><h2>Projects</h2><span className="muted small">{d?.projects.length ?? 0} total</span></div>
+            <div className="projects">
+              <div className="glass new-card" onClick={() => setCreating(true)}>
+                <div className="col" style={{ alignItems: "center" }}><Icon name="plus" size={26} /><div style={{ fontWeight: 600 }}>New project</div><div className="small faint">Upload clips and describe your edit</div></div>
+              </div>
+              {d?.projects.map((p) => (
+                <div key={p.id} className="glass pcard" onClick={() => nav(`/p/${p.id}`)}>
+                  <div className="thumb">
+                    {p.thumb ? <img src={p.thumb} alt="" loading="lazy" /> : <Icon name="film" size={30} />}
+                    <span className="badge">
+                      {p.analyzing ? <span className="chip amber"><span className="spinner" style={{ width: 10, height: 10 }} /> Analysing {p.analyzing}</span>
+                        : p.exports ? <span className="chip green"><Icon name="check" size={12} /> {p.exports} export{p.exports > 1 ? "s" : ""}</span>
+                          : p.versions ? <span className="chip violet">v{p.current_version}</span> : <span className="chip">Draft</span>}
+                    </span>
+                    {p.duration > 0 && <span className="dur">{fmtDur(p.duration)}</span>}
+                  </div>
+                  <div className="body">
+                    <div className="row">
+                      <div className="grow">
+                        <div className="ellipsis" style={{ fontWeight: 650 }}>{p.name}</div>
+                        <div className="small faint">{p.clips} clip{p.clips === 1 ? "" : "s"} · {fmtDur(p.raw_seconds)} raw · {timeAgo(p.updated_at)}</div>
+                      </div>
+                      <button className="btn sm icon ghost danger" title="Delete project" onClick={(e) => { e.stopPropagation(); del(p); }}><Icon name="trash" size={15} /></button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        <aside className="col" style={{ gap: 18 }}>
+          {view === "home" && d && d.jobs.length > 0 && (
+            <div className="glass pad">
+              <div className="section-head"><h3>Working on it</h3><span className="spinner" /></div>
+              <div className="col">
+                {d.jobs.slice(0, 5).map((j) => (
+                  <div key={j.id}>
+                    <div className="row small"><span className="grow ellipsis">{j.message || j.kind}</span><span className="faint">{Math.round(j.progress * 100)}%</span></div>
+                    <div className={`progress ${j.status === "queued" ? "indeterminate" : ""}`} style={{ marginTop: 5 }}><i style={{ width: `${j.progress * 100}%` }} /></div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          <div className="glass pad">
+            <div className="section-head"><h3>{view === "home" ? "Latest exports" : "All exports"}</h3><Icon name="yt" /></div>
+            {!d?.exports.length ? (
+              <div className="empty small">No exports yet. Open a project and say “export for YouTube”.</div>
+            ) : (
+              <div className="exports-list">
+                {(view === "home" ? d.exports.slice(0, 6) : d.exports).map((e) => <ExportRow key={e.id} e={e} onWatch={setWatch} />)}
+              </div>
+            )}
+          </div>
+          {view === "home" && d && (
+            <div className="glass pad small">
+              <div className="section-head"><h3>System</h3><Icon name="cpu" /></div>
+              <div className="col" style={{ gap: 8 }}>
+                <div className="row"><span className={`dot ${d.system.ffmpeg ? "green" : "red"}`} /> Video engine (ffmpeg) <span className="grow" /> <span className="faint">{d.system.ffmpeg ? "ready" : "missing"}</span></div>
+                <div className="row"><span className={`dot ${d.system.planner === "claude_cli" ? "green" : "amber"}`} /> AI planner <span className="grow" /><span className="faint">{d.system.planner === "claude_cli" ? "Claude (dev)" : "rules only"}</span></div>
+                <div className="row"><span className={`dot ${d.system.music_tracks ? "green" : "amber"}`} /> Music library <span className="grow" /><span className="faint">{d.system.music_tracks} tracks</span></div>
+                {s && s.avg_render_seconds > 0 && <div className="row"><span className="dot green" /> Avg export time <span className="grow" /><span className="faint">{fmtDur(s.avg_render_seconds)}</span></div>}
+              </div>
+            </div>
+          )}
+        </aside>
+      </div>
+
+      {creating && (
+        <Modal onClose={() => setCreating(false)}>
+          <h2>New project</h2>
+          <div className="muted small" style={{ margin: "4px 0 16px" }}>Give it a name. You'll upload clips on the next screen.</div>
+          <input className="input" autoFocus placeholder="e.g. Cape Town trip, Product launch, Sarah's wedding" value={name}
+            onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && create()} />
+          <div className="row" style={{ justifyContent: "flex-end", marginTop: 16 }}>
+            <button className="btn ghost" onClick={() => setCreating(false)}>Cancel</button>
+            <button className="btn primary" onClick={create}>Create project</button>
+          </div>
+        </Modal>
+      )}
+      {watch && <WatchModal e={watch} onClose={() => setWatch(null)} />}
+    </>
+  );
+}
+
+function Stat({ icon, label, value, sub, glow }: { icon: string; label: string; value: string; sub: string; glow: string }) {
+  return (
+    <div className="glass stat" style={{ ["--glow" as any]: glow }}>
+      <div className="label"><Icon name={icon} size={15} /> {label}</div>
+      <div className="value">{value}</div>
+      <div className="sub">{sub}</div>
+    </div>
+  );
+}
+
+export function ExportRow({ e, onWatch }: { e: ExportItem; onWatch: (e: ExportItem) => void }) {
+  const vertical = e.height > e.width;
+  return (
+    <div className="xrow">
+      {e.thumb ? <img className={`xthumb ${vertical ? "v" : ""}`} src={e.thumb} alt="" onClick={() => onWatch(e)} />
+        : <div className="xthumb" style={{ display: "grid", placeItems: "center" }}>{e.status === "failed" ? <Icon name="alert" /> : <span className="spinner" />}</div>}
+      <div className="grow">
+        <div className="ellipsis" style={{ fontWeight: 600 }}>{e.project_name || "Project"} <span className="faint">v{e.version}</span></div>
+        <div className="small faint">
+          {e.status === "done" ? `${e.preset_label} · ${fmtDur(e.duration)} · ${fmtBytes(e.size_bytes)}`
+            : e.status === "failed" ? "Export failed" : e.status === "canceled" ? "Canceled" : `${e.preset_label} · rendering…`}
+        </div>
+      </div>
+      {e.file && (
+        <>
+          <button className="btn sm icon" title="Watch" onClick={() => onWatch(e)}><Icon name="play" size={14} /></button>
+          <a className="btn sm icon primary" title="Download MP4" href={e.file}><Icon name="download" size={15} /></a>
+        </>
+      )}
+    </div>
+  );
+}
+
+export function WatchModal({ e, onClose }: { e: ExportItem; onClose: () => void }) {
+  const vertical = e.height > e.width;
+  return (
+    <Modal onClose={onClose} wide={!vertical}>
+      <div className="row" style={{ marginBottom: 12 }}>
+        <div className="grow"><h2>{e.project_name} · v{e.version}</h2><div className="small muted">{e.preset_label} · {e.width}×{e.height} · {fmtDur(e.duration)} · rendered in {fmtDur(e.render_seconds)}</div></div>
+        {e.file && <a className="btn primary sm" href={e.file}><Icon name="download" size={15} /> Download</a>}
+        <button className="btn sm icon ghost" onClick={onClose}><Icon name="x" /></button>
+      </div>
+      <video src={`/api/exports/${e.id}/watch`} controls autoPlay style={{ width: "100%", maxHeight: "72vh", borderRadius: 12, background: "#000" }} />
+    </Modal>
+  );
+}

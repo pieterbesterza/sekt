@@ -1,0 +1,36 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from ..plan.footage import FootageIndex
+from ..plan.schema import EditPlan
+
+
+@dataclass
+class PlannerRequest:
+    message: str
+    plan: EditPlan
+    index: FootageIndex
+    version: int
+    versions: list[dict[str, Any]]
+    tracks: list[dict[str, Any]]
+    history: list[dict[str, str]] = field(default_factory=list)
+    scope_asset: str | None = None
+    error: str | None = None  # set on the retry after invalid output
+
+
+@dataclass
+class PlannerResult:
+    reply: str = ""
+    ops: list[dict[str, Any]] = field(default_factory=list)
+    action: dict[str, Any] | None = None  # {"type": "undo"|"redo"|"revert"|"export", ...}
+    question: dict[str, Any] | None = None  # {"text": str, "options": [str, ...]}
+    source: str = "llm"
+    seconds: float = 0.0
+
+
+class Planner(Protocol):
+    name: str
+
+    def plan(self, req: PlannerRequest) -> PlannerResult: ...

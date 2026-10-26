@@ -1,0 +1,247 @@
+"""Plan -> ffmpeg argument list. Pure function: no I/O, no shell strings, fully testable."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from statistics import median
+
+from ..plan.footage import FootageIndex
+from ..plan.schema import EditPlan, Segment, output_size
+
+XFADE = {"crossfade": "fade", "dip_black": "fadeblack", "dip_white": "fadewhite", "slide": "slideleft",
+         "wipe": "wipeleft", "zoom": "zoomin"}
+FMT_A = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
+
+
+@dataclass
+class Source:
+    path: Path
+    kind: str  # video | image | audio
+    width: int
+    height: int
+    has_audio: bool
+
+
+@dataclass
+class RenderSpec:
+    short_side: int = 540
+    fps: int = 30
+    quality: str = "preview"  # preview | export
+    music_path: Path | None = None
+    ass_path: Path | None = None
+    stab_paths: dict[str, Path] = field(default_factory=dict)  # segment id -> vidstab transforms
+    aspect_override: str | None = None
+
+
+@dataclass
+class BuiltCommand:
+    args: list[str]
+    duration: float
+    width: int
+    height: int
+
+
+def output_dims(plan: EditPlan, index: FootageIndex, short_side: int, aspect_override: str | None = None) -> tuple[int, int]:
+    first = index.assets.get(plan.segments[0].asset_id) if plan.segments else None
+    src_aspect = first.aspect if first else 16 / 9
+    p = plan
+    if aspect_override:
+        p = plan.model_copy(deep=True)
+        p.reframe.aspect = aspect_override  # type: ignore[assignment]
+    return output_size(p.output_aspect(src_aspect), short_side)
+
+
+def subject_center(index: FootageIndex, seg: Segment) -> tuple[float, float]:
+    """Where the subject is (0..1) in this segment: median face position, else frame centre."""
+    a = index.assets.get(seg.asset_id)
+    if not a:
+        return 0.5, 0.5
+    xs = [sh.face_x for sh in a.shots_in(seg.start, seg.end) if sh.face_x is not None and sh.faces > 0.2]
+    ys = [sh.face_y for sh in a.shots_in(seg.start, seg.end) if sh.face_y is not None and sh.faces > 0.2]
+    return (median(xs) if xs else 0.5), (median(ys) if ys else 0.45)
+
+
+def _atempo(speed: float) -> list[str]:
+    out, s = [], speed
+    while s > 2.0:
+        out.append("atempo=2.0")
+        s /= 2.0
+    while s < 0.5:
+        out.append("atempo=0.5")
+        s /= 0.5
+    if abs(s - 1.0) > 1e-3:
+        out.append(f"atempo={s:.4f}")
+    return out
+
+
+def _frame(src: Source, W: int, H: int, mode: str, fx: float, fy: float, tag: str = "0") -> str:
+    """Filter chain that turns a source frame into exactly WxH."""
+    R = W / H
+    sa = src.width / src.height if src.width and src.height else R
+    if abs(sa - R) < 0.02:
+        return f"scale={W}:{H}:flags=lanczos"
+    if mode == "fit":
+        return (f"split=2[bgs{tag}][fgs{tag}];[bgs{tag}]scale={W}:{H}:force_original_aspect_ratio=increase,"
+                f"crop={W}:{H},boxblur=24:2,eq=brightness=-0.06[bg{tag}];[fgs{tag}]scale={W}:{H}:"
+                f"force_original_aspect_ratio=decrease[fg{tag}];[bg{tag}][fg{tag}]overlay=(W-w)/2:(H-h)/2")
+    if mode == "center":
+        fx, fy = 0.5, 0.5
+    if sa > R:  # source is wider: crop the sides, follow the subject horizontally
+        crop = (f"crop=w='trunc(ih*{R:.6f}/2)*2':h='trunc(ih/2)*2':"
+                f"x='max(0,min(iw-ow,{fx:.4f}*iw-ow/2))':y=0")
+    else:  # source is taller: crop top/bottom, keep faces in the upper part of the frame
+        crop = (f"crop=w='trunc(iw/2)*2':h='trunc(iw/{R:.6f}/2)*2':x=0:"
+                f"y='max(0,min(ih-oh,{fy:.4f}*ih-oh*0.42))'")
+    return f"{crop},scale={W}:{H}:flags=lanczos"
+
+
+def color_filter(plan: EditPlan) -> str:
+    c = plan.color
+    parts: list[str] = []
+    presets = {
+        "natural": ["eq=contrast=1.04:saturation=1.06"],
+        "warm": ["colorbalance=rs=0.06:gs=0.01:bs=-0.07:rm=0.05:gm=0.0:bm=-0.06:rh=0.03:bh=-0.04",
+                 "eq=saturation=1.08"],
+        "cool": ["colorbalance=rs=-0.06:bs=0.07:rm=-0.04:bm=0.06:rh=-0.02:bh=0.03", "eq=saturation=1.02"],
+        "bw": ["hue=s=0", "eq=contrast=1.12"],
+        "film": ["colorbalance=rs=-0.03:gs=0.0:bs=0.05:rh=0.05:gh=0.01:bh=-0.04",
+                 "eq=contrast=1.06:saturation=0.85:gamma=1.02", "vignette=PI/5"],
+        "punchy": ["eq=contrast=1.14:saturation=1.32", "unsharp=5:5:0.4"],
+        "golden": ["colorbalance=rs=0.09:gs=0.03:bs=-0.1:rm=0.07:gm=0.02:bm=-0.08:rh=0.05:bh=-0.05",
+                   "eq=brightness=0.02:saturation=1.12"],
+        "moody": ["colorbalance=rs=-0.02:bs=0.06:rm=0.02:bm=-0.02", "eq=brightness=-0.04:contrast=1.14:saturation=0.8",
+                  "vignette=PI/4"],
+    }
+    parts.extend(presets.get(c.preset, []))
+    if abs(c.warmth) > 1e-3:
+        w = c.warmth * 0.12
+        parts.append(f"colorbalance=rs={w:.3f}:bs={-w:.3f}:rm={w * 0.8:.3f}:bm={-w * 0.8:.3f}")
+    if abs(c.brightness) > 1e-3 or abs(c.contrast - 1) > 1e-3 or abs(c.saturation - 1) > 1e-3:
+        parts.append(f"eq=brightness={c.brightness * 0.5:.3f}:contrast={c.contrast:.3f}:saturation={c.saturation:.3f}")
+    return ",".join(parts)
+
+
+def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec: RenderSpec,
+          out_path: Path) -> BuiltCommand:
+    if not plan.segments:
+        raise ValueError("the edit is empty")
+    W, H = output_dims(plan, index, spec.short_side, spec.aspect_override)
+    fps = spec.fps
+    args: list[str] = []
+    graph: list[str] = []
+    n = len(plan.segments)
+
+    for i, seg in enumerate(plan.segments):
+        src = sources[seg.asset_id]
+        if src.kind == "image":
+            args += ["-loop", "1", "-framerate", str(fps), "-t", f"{seg.duration:.3f}", "-i", str(src.path)]
+        else:
+            args += ["-ss", f"{seg.start:.3f}", "-t", f"{seg.src_duration:.3f}", "-i", str(src.path)]
+
+    for i, seg in enumerate(plan.segments):
+        src = sources[seg.asset_id]
+        dur = seg.duration
+        fx, fy = subject_center(index, seg)
+        chain: list[str] = []
+        if seg.id in spec.stab_paths:
+            chain.append(f"vidstabtransform=input='{spec.stab_paths[seg.id]}':smoothing=18:zoom=4:optzoom=0")
+        chain.append("setpts=PTS-STARTPTS")
+        if src.kind == "image":
+            frames = max(1, int(round(dur * fps)))
+            R = W / H
+            sa = src.width / src.height if src.width and src.height else R
+            crop = (f"crop=w='trunc(ih*{R:.6f}/2)*2':h=ih" if sa > R else f"crop=w=iw:h='trunc(iw/{R:.6f}/2)*2'")
+            # slow Ken Burns push-in
+            chain += [crop, f"scale={W * 2}:{H * 2}", f"zoompan=z='1+0.08*on/{frames}':x='iw/2-(iw/zoom/2)':"
+                      f"y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={fps}"]
+        else:
+            if abs(seg.speed - 1.0) > 1e-3:
+                chain.append(f"setpts=PTS/{seg.speed:.4f}")
+            chain.append(_frame(src, W, H, plan.reframe.mode, fx, fy, str(i)))
+        chain += [f"fps={fps}", "setsar=1", "format=yuv420p", f"trim=duration={dur:.3f}", "setpts=PTS-STARTPTS"]
+        graph.append(f"[{i}:v]" + ",".join(chain) + f"[v{i}]")
+
+        if src.kind == "video" and src.has_audio and not seg.muted and seg.volume > 0:
+            achain = ["asetpts=PTS-STARTPTS", *_atempo(seg.speed)]
+            if abs(seg.volume - 1.0) > 1e-3:
+                achain.append(f"volume={seg.volume:.3f}")
+            achain += [FMT_A, "apad", f"atrim=duration={dur:.3f}", "asetpts=PTS-STARTPTS"]
+            # 15ms fades at each cut so jump cuts don't click
+            achain += ["afade=t=in:d=0.015", f"afade=t=out:st={max(0.0, dur - 0.015):.3f}:d=0.015"]
+            graph.append(f"[{i}:a]" + ",".join(achain) + f"[a{i}]")
+        else:
+            graph.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={dur:.3f},{FMT_A}[a{i}]")
+
+    td = plan.effective_transition()
+    total = plan.total_duration()
+    if n == 1:
+        graph.append("[v0]null[vj]")
+        graph.append("[a0]anull[aj]")
+    elif td <= 0:
+        graph.append("".join(f"[v{i}][a{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=1[vj][aj]")
+    else:
+        kind = XFADE[plan.transition.type]
+        prev_v, prev_a, offset = "v0", "a0", 0.0
+        for i in range(1, n):
+            offset += plan.segments[i - 1].duration - td
+            out_v, out_a = ("vj", "aj") if i == n - 1 else (f"xv{i}", f"xa{i}")
+            graph.append(f"[{prev_v}][v{i}]xfade=transition={kind}:duration={td:.3f}:offset={offset:.3f}[{out_v}]")
+            graph.append(f"[{prev_a}][a{i}]acrossfade=d={td:.3f}:c1=tri:c2=tri[{out_a}]")
+            prev_v, prev_a = out_v, out_a
+
+    # ---- video finishing: colour, captions/titles, gentle fade out
+    post = []
+    cf = color_filter(plan)
+    if cf:
+        post.append(cf)
+    if spec.ass_path:
+        post.append(f"ass=filename='{spec.ass_path}'")
+    post.append(f"fade=t=out:st={max(0.0, total - 0.4):.3f}:d=0.4")
+    post.append("format=yuv420p")
+    graph.append("[vj]" + ",".join(post) + "[vout]")
+
+    # ---- audio finishing: cleanup, music with ducking, loudness
+    speech = ["highpass=f=70"]
+    if plan.audio.denoise:
+        speech.append("afftdn=nr=14:nf=-32:tn=1")
+    if plan.audio.voice_boost:
+        speech += ["equalizer=f=3200:t=q:w=1.2:g=3", "acompressor=threshold=0.12:ratio=3:attack=8:release=180"]
+    graph.append("[aj]" + ",".join(speech) + "[sp]")
+    final_a = "sp"
+    if spec.music_path is not None:
+        mi = n
+        args += ["-stream_loop", "-1", "-i", str(spec.music_path)]
+        fo = min(plan.music.fade_out, total / 3)
+        graph.append(f"[{mi}:a]atrim=duration={total:.3f},asetpts=PTS-STARTPTS,{FMT_A},"
+                     f"volume={plan.music.volume:.3f},afade=t=in:d=0.3,"
+                     f"afade=t=out:st={max(0.0, total - fo):.3f}:d={fo:.3f}[mus]")
+        if plan.music.duck:
+            graph.append("[sp]asplit=2[sp1][sc]")
+            graph.append("[mus][sc]sidechaincompress=threshold=0.025:ratio=9:attack=20:release=400:makeup=1[mduck]")
+            graph.append("[sp1][mduck]amix=inputs=2:duration=first:normalize=0[mix]")
+        else:
+            graph.append("[sp][mus]amix=inputs=2:duration=first:normalize=0[mix]")
+        final_a = "mix"
+    tail = []
+    if plan.audio.normalize:
+        tail.append(f"loudnorm=I={plan.audio.target_lufs:.1f}:TP=-1.5:LRA=11")
+    tail += [FMT_A, f"afade=t=out:st={max(0.0, total - 0.4):.3f}:d=0.4", f"atrim=duration={total:.3f}"]
+    graph.append(f"[{final_a}]" + ",".join(tail) + "[aout]")
+
+    if spec.quality == "export":
+        # CRF 19 with a cap: YouTube recommends ~8-12 Mbps for 1080p30 uploads and re-encodes anyway
+        venc = ["-c:v", "libx264", "-preset", "medium", "-crf", "19", "-maxrate", "12M", "-bufsize", "24M",
+                "-profile:v", "high", "-g", str(fps * 2), "-bf", "2"]
+        aenc = ["-c:a", "aac", "-b:a", "192k"]
+    else:
+        venc = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "27", "-g", str(fps)]
+        aenc = ["-c:a", "aac", "-b:a", "128k"]
+    args += ["-filter_complex", ";".join(graph), "-map", "[vout]", "-map", "[aout]", *venc,
+             "-pix_fmt", "yuv420p", "-r", str(fps), *aenc, "-ar", "48000", "-t", f"{total:.3f}",
+             "-movflags", "+faststart", str(out_path)]
+    return BuiltCommand(args=args, duration=total, width=W, height=H)
+
+
+def stab_detect_args(src: Source, seg: Segment, trf: Path) -> list[str]:
+    return ["-ss", f"{seg.start:.3f}", "-t", f"{seg.src_duration:.3f}", "-i", str(src.path),
+            "-vf", f"vidstabdetect=shakiness=6:accuracy=9:result='{trf}'", "-f", "null", "-"]

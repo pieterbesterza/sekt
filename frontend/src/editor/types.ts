@@ -1,0 +1,23 @@
+export type Asset = {
+  id: string; filename: string; kind: string; status: string; error: string; duration: number; width: number;
+  height: number; fps: number; has_audio: boolean; flags: string[]; size_bytes: number; position: number;
+  thumb: string | null; proxy: string | null;
+};
+export type Version = {
+  number: number; parent: number; prompt: string; summary: string[]; duration: number; segments: number;
+  aspect: string; preview: string | null; created_at: string;
+};
+export type Seg = {
+  id: string; asset_id: string; clip: string; start: number; end: number; speed: number; muted: boolean; note: string;
+  out_start: number; duration: number; thumb: string;
+};
+export type Msg = { id: string; role: string; text: string; data: any; created_at: string };
+export type Job = {
+  id: string; kind: string; status: string; progress: number; message: string; error: string; payload: any; result: any;
+};
+export type ProjectState = {
+  project: { id: string; name: string; clips: number; analyzing: number };
+  assets: Asset[]; versions: Version[]; current_version: number; plan: any; timeline: Seg[]; total_duration: number;
+  messages: Msg[]; jobs: Job[]; exports: any[]; presets: { id: string; label: string; aspect: string; short: number }[];
+  music: { id: string; title: string; moods: string[]; bpm: number }[];
+};

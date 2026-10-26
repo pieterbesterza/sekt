@@ -1,0 +1,1 @@
+{"root":["./src/App.tsx","./src/api.ts","./src/main.tsx","./src/components/Icon.tsx","./src/components/Modal.tsx","./src/editor/Bin.tsx","./src/editor/Chat.tsx","./src/editor/ExportModal.tsx","./src/editor/Stage.tsx","./src/editor/Timeline.tsx","./src/editor/types.ts","./src/pages/Auth.tsx","./src/pages/Dashboard.tsx","./src/pages/Editor.tsx"],"version":"5.6.3"}
