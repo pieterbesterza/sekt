@@ -14,7 +14,7 @@ router = APIRouter(prefix="/api/legal", tags=["legal"])
 @router.get("/versions")
 def versions() -> dict:
     return {"terms_version": TERMS_VERSION, "privacy_version": PRIVACY_VERSION,
-            "operator": "Techlinx Business Solutions (Pty) Ltd", "brand": "SEKT",
+            "operator": "SEKT", "brand": "SEKT",
             "contacts": {"support": "support@sektvideo.com", "privacy": "privacy@sektvideo.com",
                          "legal": "legal@sektvideo.com", "copyright": "copyright@sektvideo.com"}}
 

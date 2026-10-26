@@ -51,7 +51,7 @@ def verification_email(code: str) -> tuple[str, str, str]:
     text = (f"Your SEKT verification code is {code}\n\n"
             "Enter it on the SEKT page that asked for it. It expires in 15 minutes.\n\n"
             "If you didn't create a SEKT account, you can ignore this email.\n\n"
-            "SEKT, a brand of Techlinx Business Solutions (Pty) Ltd - sektvideo.com")
+            "SEKT - sektvideo.com")
     html = f"""<!doctype html><html><body style="margin:0;background:#0b0d17;font-family:Segoe UI,Helvetica,Arial,sans-serif">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:32px 16px">
 <table role="presentation" width="100%" style="max-width:460px;background:#151a2e;border-radius:16px;color:#e8ebf7">
@@ -61,7 +61,6 @@ def verification_email(code: str) -> tuple[str, str, str]:
 font-family:Consolas,Menlo,monospace">{code}</div></td></tr>
 <tr><td style="padding:12px 28px 24px;font-size:14px;line-height:1.5;color:#b9c0dc">Enter it on the SEKT page that asked
 for it. It expires in 15 minutes. If you didn't create a SEKT account, you can ignore this email.</td></tr>
-<tr><td style="padding:16px 28px 24px;border-top:1px solid #262c48;font-size:12px;color:#7c84a6">SEKT, a brand of
-Techlinx Business Solutions (Pty) Ltd · <a href="https://sektvideo.com" style="color:#9aa6ff">sektvideo.com</a></td></tr>
+<tr><td style="padding:16px 28px 24px;border-top:1px solid #262c48;font-size:12px;color:#7c84a6">SEKT · <a href="https://sektvideo.com" style="color:#9aa6ff">sektvideo.com</a></td></tr>
 </table></td></tr></table></body></html>"""
     return subject, text, html

@@ -119,7 +119,7 @@ export function Footer() {
   return (
     <footer className="site-footer">
       <div className="row wrap" style={{ gap: 18 }}>
-        <span className="faint">© {new Date().getFullYear()} {BRAND.name} · a brand of {BRAND.company}</span>
+        <span className="faint">© {new Date().getFullYear()} {BRAND.name}</span>
         <div className="grow" />
         <Link to="/legal/terms">Terms</Link>
         <Link to="/legal/privacy">Privacy</Link>

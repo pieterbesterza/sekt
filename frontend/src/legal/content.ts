@@ -5,7 +5,7 @@ import { BRAND } from "../config";
 export type Section = { h: string; p: string[] };
 export type Doc = { title: string; version: string; intro: string; sections: Section[] };
 
-const OP = `${BRAND.company} (a private company registered in South Africa), trading as ${BRAND.name}`;
+const OP = `${BRAND.name}, operated by a private company registered in South Africa`;
 
 export const terms: Doc = {
   title: "Terms of Use",
@@ -56,7 +56,7 @@ export const terms: Doc = {
     ] },
     { h: "13. Law and contact", p: [
       "These terms are governed by the law of the Republic of South Africa, and South African courts have jurisdiction, without taking away any rights you have as a consumer where you live.",
-      `Operator: ${BRAND.company}, trading as ${BRAND.name}. Website: ${BRAND.domain}. Email: ${BRAND.legal}. Our registration details and address for service of legal documents are available on request from ${BRAND.legal}.`,
+      `Operator: ${BRAND.name}, operated by a private company registered in South Africa. Website: ${BRAND.domain}. Email: ${BRAND.legal}. Our registration details and address for service of legal documents are available on request from ${BRAND.legal}.`,
     ] },
   ],
 };

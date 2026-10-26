@@ -141,7 +141,7 @@ def export_my_data(request: Request, u: dict = Depends(signed_in)) -> JSONRespon
     uid = u["id"]
     projects = db().query(PROJECTS, uid=uid)
     data = {
-        "generated_at": now_iso(), "service": "SEKT (sektvideo.com), operated by Techlinx Business Solutions (Pty) Ltd",
+        "generated_at": now_iso(), "service": "SEKT (sektvideo.com)",
         "account": {k: v for k, v in u.items() if k not in ("api_key", "is_admin", "code_verified_email")} | {
             "api_key": "saved (encrypted; never exported)" if u.get("api_key") else None},
         "projects": [], "ai_usage": db().query(USAGE, uid=uid),

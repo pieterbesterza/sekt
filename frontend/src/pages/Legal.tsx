@@ -19,7 +19,7 @@ export function LegalPage({ doc }: { doc: keyof typeof DOCS }) {
         </section>
       ))}
       <hr />
-      <p className="small faint">{BRAND.name} is a brand of {BRAND.company}. Questions: <a href={`mailto:${BRAND.legal}`}>{BRAND.legal}</a>.</p>
+      <p className="small faint">Questions: <a href={`mailto:${BRAND.legal}`}>{BRAND.legal}</a>.</p>
     </article>
   );
 }

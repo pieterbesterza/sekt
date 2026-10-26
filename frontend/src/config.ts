@@ -14,7 +14,6 @@ export const API_BASE: string = (import.meta.env.VITE_API_BASE as string | undef
 
 export const BRAND = {
   name: "SEKT",
-  company: "Techlinx Business Solutions (Pty) Ltd",
   domain: "sektvideo.com",
   support: "support@sektvideo.com",
   privacy: "privacy@sektvideo.com",
