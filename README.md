@@ -23,9 +23,9 @@ SEKT_AUTH=test ./run     # test sign-in for scripts/e2e.py and scripts/screensho
 Locally, data lives in `data/` (SQLite + files) and jobs run in-process. Secrets are generated into `.private/`
 (git-ignored). Without an Anthropic key, local development falls back to the developer's `claude` CLI.
 
-Tests: `cd backend && ../.venv/bin/python -m pytest -q` (77 tests: plan operations, validation, the ffmpeg command
-builder, captions, the Claude planner (with a fake client), access control, consent gate, uploads, encryption, legal
-forms, account deletion).
+Tests: `cd backend && ../.venv/bin/python -m pytest -q` (81 tests: plan operations, validation, the ffmpeg command
+builder, captions, the Claude planner (with a fake client), access control, consent gate, email codes, plans, uploads,
+encryption, legal forms, account deletion).
 
 End-to-end runs on real CC0/public-domain footage (`samples/SOURCES.md`):
 ```bash
@@ -46,6 +46,15 @@ gcloud run revisions list --service sekt-api --region us-central1
 gcloud run services update-traffic sekt-api --region us-central1 --to-revisions=REVISION=100
 npx firebase-tools hosting:rollback     # or Firebase console → Hosting → release history
 ```
+
+## Email verification
+New email accounts must enter a 6-digit code before they can continue (`backend/app/api/verify.py`). Codes go out over
+SMTP (Resend's free tier by default; Google Cloud has no mail service). Until the secret `sekt-smtp-password` exists,
+the site falls back to Firebase's verification link. Locally, codes are printed in the server log.
+
+## Pricing
+Free beta plus Creator ($15/month) and Pro ($29/month), listed on `/pricing` with "Coming soon" buttons. Maths and the
+launch checklist are in `PRICING.md`; limits in `backend/app/plans.py`; buying switches on with `SEKT_BILLING=1`.
 
 ## Free-tier guard rails (beta)
 Cloud Run: scales to zero, at most 2 instances each. 15 min of raw footage per user per day, 1 GB of storage per user,
