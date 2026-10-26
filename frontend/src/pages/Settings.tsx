@@ -88,7 +88,7 @@ export default function Settings() {
             </label>
             <label className="field"><span>Thinking effort</span>
               <select className="input" value={me.settings.effort} onChange={(e) => patch({ effort: e.target.value })}>
-                <option value="low">Low (fastest, cheapest)</option><option value="medium">Medium (recommended)</option><option value="high">High (most careful)</option>
+                <option value="low">Low · fastest</option><option value="medium">Medium · recommended</option><option value="high">High · most careful</option>
               </select>
             </label>
           </div>

@@ -20,9 +20,9 @@ log = logging.getLogger(__name__)
 
 MODELS = {
     # id: (label, input $/MTok, output $/MTok, cache-read $/MTok) - Anthropic list prices, cached 2026-10-06
-    "claude-opus-5-5": ("Claude Opus 5.5 (best)", 4.00, 20.00, 0.20),
-    "claude-sonnet-5-5": ("Claude Sonnet 5.5 (balanced)", 2.00, 10.00, 0.20),
-    "claude-haiku-5-5": ("Claude Haiku 5.5 (fastest, cheapest)", 0.10, 0.50, 0.01),
+    "claude-opus-5-5": ("Opus 5.5 · best", 4.00, 20.00, 0.20),
+    "claude-sonnet-5-5": ("Sonnet 5.5 · balanced", 2.00, 10.00, 0.20),
+    "claude-haiku-5-5": ("Haiku 5.5 · cheapest", 0.10, 0.50, 0.01),
 }
 FALLBACK_MODELS = {"claude-opus-5-5", "claude-sonnet-5-5"}
 

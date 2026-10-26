@@ -42,7 +42,7 @@ gcloud run services add-iam-policy-binding sekt-worker --project $P --region $R 
 # API: public, light, scales to zero
 gcloud run deploy sekt-api "${COMMON[@]}" --allow-unauthenticated \
   --cpu 1 --memory 2Gi --concurrency 20 --timeout 300 --cpu-boost \
-  --set-env-vars "^@^SEKT_ROLE=api@SEKT_SERVICE_ACCOUNT=$SA@SEKT_WORKER_URL=$WORKER_URL@SEKT_BUCKET=$BUCKET@SEKT_ORIGINS=$ORIGINS" \
+  --set-env-vars "^|^SEKT_ROLE=api|SEKT_SERVICE_ACCOUNT=$SA|SEKT_WORKER_URL=$WORKER_URL|SEKT_BUCKET=$BUCKET|SEKT_ORIGINS=$ORIGINS" \
   --quiet
 
 # Website
