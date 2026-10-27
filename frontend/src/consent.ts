@@ -77,7 +77,9 @@ export function initConsent() {
 export function trackSignup() {
   if (cookieChoice() !== "ads" || !window.gtag) return;
   window.gtag("event", "sign_up", { method: "sekt" });
-  if (GADS_SIGNUP_LABEL) window.gtag("event", "conversion", { send_to: `${GADS_ID}/${GADS_SIGNUP_LABEL}` });
+  if (GADS_SIGNUP_LABEL) {
+    window.gtag("event", "conversion", { send_to: `${GADS_ID}/${GADS_SIGNUP_LABEL}`, value: 1.0, currency: "ZAR" });
+  }
 }
 
 const REPORTED = "sekt-reported-payments";

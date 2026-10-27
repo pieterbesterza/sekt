@@ -21,7 +21,7 @@ export const API_BASE: string = (import.meta.env.VITE_API_BASE as string | undef
 // Google Ads (loaded only after cookie consent, see consent.ts). The sign-up label comes from the "Sign-up"
 // conversion action in Google Ads (Goals → Conversions → the action → Tag setup: send_to "AW-…/<label>").
 export const GADS_ID = "AW-18519248545";
-export const GADS_SIGNUP_LABEL: string = (import.meta.env.VITE_GADS_SIGNUP_LABEL as string | undefined) ?? "";
+export const GADS_SIGNUP_LABEL: string = (import.meta.env.VITE_GADS_SIGNUP_LABEL as string | undefined) || "qn7jCPSv0KsdEKGd1f5E"; // "Sign-up" conversion action
 export const GADS_PURCHASE_LABEL = "8qJzCKv9mqAdEKGd1f5E"; // "Purchase" conversion action
 
 export const BRAND = {
