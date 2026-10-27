@@ -1,20 +1,22 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { abs, api, fmtBytes, fmtDur, timeAgo } from "../api";
 import { useApp } from "../App";
 import { Icon } from "../components/Icon";
 import { DashboardUpsell } from "../components/Upsell";
-import { StyleGrid } from "../editor/Styles";
+import { StyleGrid, useStyles } from "../editor/Styles";
+import { useConfirm } from "../components/Confirm";
 import Modal from "../components/Modal";
 
 type Card = {
   id: string; name: string; thumb: string | null; clips: number; ready: number; analyzing: number; versions: number;
-  current_version: number; duration: number; exports: number; updated_at: string; raw_seconds: number;
+  current_version: number; duration: number; exports: number; updated_at: string; raw_seconds: number; style?: string | null;
 };
 export type ExportItem = {
   id: string; project_id: string; project_name: string; version: number; preset: string; preset_label: string;
   status: string; duration: number; width: number; height: number; size_bytes: number; render_seconds: number;
   created_at: string; file: string | null; watch: string | null; thumb: string | null; job_id: string;
+  share_token?: string | null;
 };
 type Dash = {
   stats: { projects: number; clips: number; raw_minutes: number; exports: number; exported_minutes: number;
@@ -31,6 +33,18 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
   const [style, setStyle] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [watch, setWatch] = useState<ExportItem | null>(null);
+  const [share, setShare] = useState<ExportItem | null>(null);
+  const [q, setQ] = useState("");
+  const [sort, setSort] = useState<"recent" | "name" | "longest">(() => {
+    try { return (localStorage.getItem("sekt-dash-sort") as any) || "recent"; } catch { return "recent"; }
+  });
+  const [dialog, confirm] = useConfirm();
+  const styles = useStyles();
+  const styleName = (id?: string | null) => styles.find((x) => x.id === id)?.name;
+
+  useEffect(() => {
+    document.title = view === "exports" ? "Exports · SEKT" : "Dashboard · SEKT";
+  }, [view]);
 
   const load = useCallback(() => api<Dash>("/api/dashboard").then(setD).catch((e) => toast(e.message, "error")), [toast]);
   useEffect(() => {
@@ -49,10 +63,22 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
   };
 
   const del = async (p: Card) => {
-    if (!window.confirm(`Delete “${p.name}” and all its files? This can't be undone.`)) return;
+    if (!(await confirm({ title: `Delete “${p.name}”?`, body: "The project, its clips, versions and exports are deleted. This can't be undone.", confirm: "Delete project", danger: true }))) return;
     await api(`/api/projects/${p.id}`, { method: "DELETE" });
     toast("Project deleted");
     load();
+  };
+
+  const projects = useMemo(() => {
+    const term = q.trim().toLowerCase();
+    const list = (d?.projects ?? []).filter((p) => !term || p.name.toLowerCase().includes(term) || (styleName(p.style) ?? "").toLowerCase().includes(term));
+    if (sort === "name") list.sort((a, b) => a.name.localeCompare(b.name));
+    else if (sort === "longest") list.sort((a, b) => b.duration - a.duration);
+    return list;
+  }, [d, q, sort, styles]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pickSort = (v: typeof sort) => {
+    setSort(v);
+    try { localStorage.setItem("sekt-dash-sort", v); } catch { /* ignore */ }
   };
 
   const hour = new Date().getHours();
@@ -107,12 +133,21 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
       <div className={view === "home" ? "dash-grid" : ""}>
         {view === "home" && (
           <section>
-            <div className="section-head"><h2>Projects</h2><span className="muted small">{d?.projects.length ?? 0} total</span></div>
+            <div className="section-head"><h2>Projects</h2><span className="muted small">{q ? `${projects.length} of ` : ""}{d?.projects.length ?? 0} total</span></div>
+            {(d?.projects.length ?? 0) > 3 && (
+              <div className="dash-tools">
+                <input className="input" type="search" placeholder="Search projects" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search projects" />
+                <select className="input" value={sort} onChange={(e) => pickSort(e.target.value as any)} aria-label="Sort projects">
+                  <option value="recent">Recently edited</option><option value="name">Name A–Z</option><option value="longest">Longest video</option>
+                </select>
+              </div>
+            )}
+            {q && !projects.length && <div className="small faint" style={{ marginBottom: 12 }}>No projects match “{q}”.</div>}
             <div className="projects">
               <div className="glass new-card" onClick={() => setCreating(true)}>
                 <div className="col" style={{ alignItems: "center" }}><Icon name="plus" size={26} /><div style={{ fontWeight: 600 }}>New project</div><div className="small faint">Upload clips and describe your edit</div></div>
               </div>
-              {d?.projects.map((p) => (
+              {projects.map((p) => (
                 <div key={p.id} className="glass pcard" onClick={() => nav(`/p/${p.id}`)}>
                   <div className="thumb">
                     {p.thumb ? <img src={abs(p.thumb)} alt="" loading="lazy" /> : <Icon name="film" size={30} />}
@@ -127,7 +162,12 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
                     <div className="row">
                       <div className="grow">
                         <div className="ellipsis" style={{ fontWeight: 650 }}>{p.name}</div>
-                        <div className="small faint">{p.clips} clip{p.clips === 1 ? "" : "s"} · {fmtDur(p.raw_seconds)} raw · {timeAgo(p.updated_at)}</div>
+                        <div className="small faint">{p.clips} clip{p.clips === 1 ? "" : "s"} · {fmtDur(p.raw_seconds)} raw</div>
+                        <div className="pc-meta">
+                          {styleName(p.style) && <span className="chip tiny violet">{styleName(p.style)}</span>}
+                          {p.duration > 0 && <span className="chip tiny">{fmtDur(p.duration)} edit</span>}
+                          <span className="tiny faint">edited {timeAgo(p.updated_at)}</span>
+                        </div>
                       </div>
                       <button className="btn sm icon ghost danger" title="Delete project" onClick={(e) => { e.stopPropagation(); del(p); }}><Icon name="trash" size={15} /></button>
                     </div>
@@ -158,7 +198,7 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
               <div className="empty small">No exports yet. Open a project and say “export for YouTube”.</div>
             ) : (
               <div className="exports-list">
-                {(view === "home" ? d.exports.slice(0, 6) : d.exports).map((e) => <ExportRow key={e.id} e={e} onWatch={setWatch} />)}
+                {(view === "home" ? d.exports.slice(0, 6) : d.exports).map((e) => <ExportRow key={e.id} e={e} onWatch={setWatch} onShare={setShare} />)}
               </div>
             )}
           </div>
@@ -191,6 +231,8 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
         </Modal>
       )}
       {watch && <WatchModal e={watch} onClose={() => setWatch(null)} />}
+      {share && <ShareModal e={share} onClose={() => { setShare(null); load(); }} />}
+      {dialog}
     </>
   );
 }
@@ -217,7 +259,7 @@ function Stat({ icon, label, value, sub, glow }: { icon: string; label: string; 
   );
 }
 
-export function ExportRow({ e, onWatch }: { e: ExportItem; onWatch: (e: ExportItem) => void }) {
+export function ExportRow({ e, onWatch, onShare }: { e: ExportItem; onWatch: (e: ExportItem) => void; onShare?: (e: ExportItem) => void }) {
   const vertical = e.height > e.width;
   return (
     <div className="xrow">
@@ -233,6 +275,7 @@ export function ExportRow({ e, onWatch }: { e: ExportItem; onWatch: (e: ExportIt
       {e.file && (
         <>
           <button className="btn sm icon" title="Watch" onClick={() => onWatch(e)}><Icon name="play" size={14} /></button>
+          {onShare && <button className={`btn sm icon ${e.share_token ? "violet-on" : ""}`} title={e.share_token ? "Shared: manage the link" : "Share a link for review"} onClick={() => onShare(e)}><Icon name="share" size={14} /></button>}
           <a className="btn sm icon primary" title="Download MP4" href={abs(e.file)}><Icon name="download" size={15} /></a>
         </>
       )}
@@ -250,6 +293,70 @@ export function WatchModal({ e, onClose }: { e: ExportItem; onClose: () => void 
         <button className="btn sm icon ghost" onClick={onClose}><Icon name="x" /></button>
       </div>
       <video src={abs(e.watch)} controls autoPlay playsInline style={{ width: "100%", maxHeight: "72vh", borderRadius: 12, background: "#000" }} />
+    </Modal>
+  );
+}
+
+/** A private watch link for clients or friends: no sign-in needed, expires after 30 days, can be turned off. */
+export function ShareModal({ e, onClose }: { e: ExportItem; onClose: () => void }) {
+  const { toast } = useApp();
+  const [token, setToken] = useState<string | null>(e.share_token ?? null);
+  const [expires, setExpires] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const url = token ? `${location.origin}/w/${token}` : "";
+  const make = async () => {
+    setBusy(true);
+    try {
+      const r = await api<{ token: string; expires_at: string }>(`/api/exports/${e.id}/share`, { method: "POST" });
+      setToken(r.token);
+      setExpires(r.expires_at);
+    } catch (err: any) {
+      toast(err.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const revoke = async () => {
+    setBusy(true);
+    try {
+      await api(`/api/exports/${e.id}/share`, { method: "DELETE" });
+      setToken(null);
+      toast("Link turned off", "ok");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(url);
+      toast("Link copied", "ok");
+    } catch {
+      toast("Select the link and copy it", "error");
+    }
+  };
+  return (
+    <Modal onClose={onClose}>
+      <div className="row"><h2 className="grow">Share for review</h2><button className="btn sm icon ghost" onClick={onClose} aria-label="Close"><Icon name="x" /></button></div>
+      <div className="muted small" style={{ marginTop: 6 }}>
+        Anyone with the link can watch <b>{e.project_name} v{e.version}</b> ({e.preset_label}) without signing in. It stops working after 30 days, or when you turn it off.
+      </div>
+      {token ? (
+        <>
+          <div className="share-box">
+            <input className="input" readOnly value={url} onFocus={(ev) => ev.target.select()} aria-label="Share link" />
+            <button className="btn primary" onClick={copy}>Copy</button>
+          </div>
+          <div className="row" style={{ marginTop: 14 }}>
+            <span className="tiny faint grow">{expires ? `Works until ${new Date(expires).toLocaleDateString()}` : "Link is on"}</span>
+            {typeof navigator.share === "function" && <button className="btn sm" onClick={() => navigator.share({ title: e.project_name, url }).catch(() => {})}>Send…</button>}
+            <button className="btn sm danger" disabled={busy} onClick={revoke}>Turn off link</button>
+          </div>
+        </>
+      ) : (
+        <div className="row" style={{ justifyContent: "flex-end", marginTop: 18 }}>
+          <button className="btn primary" disabled={busy || e.status !== "done"} onClick={make}>{busy ? <span className="spinner" /> : "Create link"}</button>
+        </div>
+      )}
     </Modal>
   );
 }

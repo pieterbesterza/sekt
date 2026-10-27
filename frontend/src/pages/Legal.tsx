@@ -4,9 +4,11 @@ import { api } from "../api";
 import { useApp } from "../App";
 import { BRAND } from "../config";
 import { DOCS } from "../legal/content";
+import { useTitle } from "../title";
 
 export function LegalPage({ doc }: { doc: keyof typeof DOCS }) {
   const d = DOCS[doc];
+  useTitle(d.title);
   return (
     <article className="glass legal">
       <div className="tiny faint">Version {d.version}</div>
@@ -30,6 +32,7 @@ const empty = {
 };
 
 export function TakedownPage() {
+  useTitle("Copyright takedown");
   const { toast } = useApp();
   const [f, setF] = useState(empty);
   const [goodFaith, setGoodFaith] = useState(false);
@@ -75,6 +78,7 @@ export function TakedownPage() {
 }
 
 export function ReportPage() {
+  useTitle("Report abuse");
   const { toast } = useApp();
   const [reason, setReason] = useState("other");
   const [details, setDetails] = useState("");

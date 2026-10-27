@@ -4,8 +4,10 @@ import { Footer, useApp } from "../App";
 import { Icon } from "../components/Icon";
 import Logo from "../components/Logo";
 import { authError, emailSignIn, emailSignUp, googleSignIn, inAppBrowser, redirectResult, resetPassword } from "../firebase";
+import { useTitle } from "../title";
 
 export default function AuthPage({ mode }: { mode: "login" | "signup" | "reset" }) {
+  useTitle(mode === "signup" ? "Start free" : mode === "reset" ? "Reset password" : "Sign in");
   const { toast } = useApp();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");

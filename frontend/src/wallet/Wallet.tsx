@@ -5,6 +5,7 @@ import { useApp } from "../App";
 import { startTopup, type Pack } from "../billing";
 import { Icon } from "../components/Icon";
 import BillingSection from "../pages/BillingSection";
+import { useTitle } from "../title";
 
 type Credits = { plan: number; free: number; topup: number; total: number; allowance: number; capacity: number; plan_refilled_at?: string | null };
 type Entry = { id: string; delta: number; reason: string; bucket: string; balance_after: number; model?: string; created_at: string };
@@ -63,6 +64,7 @@ export function PackButtons({ packs, canBuy, label = "credits" }: { packs: Pack[
 }
 
 export default function WalletPage() {
+  useTitle("Wallet");
   const { me, reloadMe, toast } = useApp();
   const [w, setW] = useState<WalletData | null>(null);
 

@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { api, downloadJson, fmtBytes } from "../api";
+import { useEffect, useRef, useState } from "react";
+import { abs, api, downloadJson, fmtBytes } from "../api";
 import { useApp, type Me } from "../App";
 import { Icon } from "../components/Icon";
 import Modal from "../components/Modal";
@@ -25,6 +25,7 @@ export default function Settings() {
 
   useEffect(() => {
     api<Usage>("/api/usage").then(setUsage).catch(() => {});
+    document.title = "Settings · SEKT";
   }, []);
   if (!me) return null;
 
@@ -78,6 +79,8 @@ export default function Settings() {
 
         <BillingSection />
 
+        <BrandKit />
+
         <CookieSettings />
 
         <section className="glass pad col" style={{ gap: 12 }}>
@@ -117,6 +120,69 @@ function CookieSettings() {
       <div className="row wrap" style={{ gap: 8 }}>
         <button className={`btn sm ${choice === "essential" || !choice ? "primary" : ""}`} onClick={() => pick("essential")}>Essential only</button>
         <button className={`btn sm ${choice === "ads" ? "primary" : ""}`} onClick={() => pick("ads")}>Allow advertising cookies</button>
+      </div>
+    </section>
+  );
+}
+
+type Brand = { color: string | null; logo: string | null };
+const SUGGESTED = ["#88C5EC", "#FFE14D", "#F472B6", "#34D399", "#A78BFA", "#FB923C"];
+
+/** Logo + brand colour: one click in the editor puts the logo in a corner and the colour on the captions. */
+function BrandKit() {
+  const { toast } = useApp();
+  const [b, setB] = useState<Brand | null>(null);
+  const [busy, setBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    api<Brand>("/api/brand").then(setB).catch(() => setB({ color: null, logo: null }));
+  }, []);
+  const upload = async (f: File | undefined) => {
+    if (!f) return;
+    if (f.size > 3 * 1024 * 1024) return toast("Logos can be up to 3 MB.", "error");
+    const form = new FormData();
+    form.append("file", f);
+    setBusy(true);
+    try {
+      setB(await api<Brand>("/api/brand/logo", { body: form }));
+      toast("Logo saved", "ok");
+    } catch (e: any) {
+      toast(e.message, "error");
+    } finally {
+      setBusy(false);
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  };
+  const removeLogo = async () => setB(await api<Brand>("/api/brand/logo", { method: "DELETE" }));
+  const setColor = async (color: string | null) => {
+    try {
+      setB(await api<Brand>("/api/brand", { method: "PUT", body: { color } }));
+    } catch (e: any) {
+      toast(e.message, "error");
+    }
+  };
+  return (
+    <section className="glass pad col" style={{ gap: 12 }}>
+      <div className="row"><Icon name="sparkles" /><h2 className="grow">Brand kit</h2></div>
+      <p className="muted small">Add your logo and colour once. In the editor, “Add my logo” puts it in a corner of the video and “Use my brand colour” colours the captions. You can also type “add my logo”.</p>
+      <div className="brand-logo">{b?.logo ? <img src={abs(b.logo)} alt="Your logo" /> : <span className="small faint" style={{ padding: 12, textAlign: "center" }}>No logo yet · PNG with a transparent background works best</span>}</div>
+      <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(e) => upload(e.target.files?.[0])} />
+      <div className="row wrap" style={{ gap: 8 }}>
+        <button className="btn sm" disabled={busy} onClick={() => fileRef.current?.click()}>{busy ? <span className="spinner" /> : <Icon name="upload" size={15} />} {b?.logo ? "Replace logo" : "Upload logo"}</button>
+        {b?.logo && <button className="btn sm ghost danger" onClick={removeLogo}>Remove</button>}
+      </div>
+      <div className="small" style={{ fontWeight: 600, marginTop: 4 }}>Brand colour</div>
+      <div className="row wrap" style={{ gap: 8 }}>
+        {SUGGESTED.map((c) => (
+          <button key={c} className="swatch" title={c} aria-label={`Use ${c}`} onClick={() => setColor(c)}
+            style={{ background: c, outline: b?.color === c ? "2px solid #fff" : "none", outlineOffset: 2 }} />
+        ))}
+        <label className="swatch" title="Pick any colour" style={{ display: "grid", placeItems: "center", overflow: "hidden", position: "relative" }}>
+          <Icon name="plus" size={16} />
+          <input type="color" value={b?.color ?? "#88C5EC"} onChange={(e) => setColor(e.target.value)} style={{ position: "absolute", inset: 0, opacity: 0, cursor: "pointer" }} aria-label="Pick a brand colour" />
+        </label>
+        {b?.color && <span className="chip tiny" style={{ borderColor: b.color }}>{b.color}</span>}
+        {b?.color && <button className="btn sm ghost" onClick={() => setColor(null)}>Clear</button>}
       </div>
     </section>
   );

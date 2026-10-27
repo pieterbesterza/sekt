@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 import { Footer } from "../App";
 import { Icon } from "../components/Icon";
 import Logo from "../components/Logo";
+import { useTitle } from "../title";
 
 const STEPS = [
   ["upload", "1. Drop in your raw clips", "Phone videos, vlogs, talking heads, events. SEKT watches everything: it finds the sharp, steady, well-lit shots, transcribes the speech and spots the faces."],
@@ -20,6 +21,7 @@ const FEATURES = [
 ];
 
 export default function Landing() {
+  useTitle("");
   return (
     <div className="public">
       <header className="public-nav">

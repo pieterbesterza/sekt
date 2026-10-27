@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { useTitle } from "../title";
 
 type Check = { name: string; ok: boolean | null; detail: string };
 
 export default function Status() {
+  useTitle("Status");
   const [checks, setChecks] = useState<Check[]>([
     { name: "Website", ok: true, detail: "You're looking at it" },
     { name: "API", ok: null, detail: "Checking…" },

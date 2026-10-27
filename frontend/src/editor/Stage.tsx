@@ -6,9 +6,10 @@ import type { Asset, Job, ProjectState } from "./types";
 type Props = {
   st: ProjectState; previewJob?: Job; onActivate: (n: number) => void; seekRef: MutableRefObject<(t: number) => void>;
   onTime: (t: number) => void; scopeAsset: Asset | null; onFiles: (f: FileList) => void; onRender: (n: number) => void;
+  playRef?: MutableRefObject<() => void>;
 };
 
-export default function Stage({ st, previewJob, onActivate, seekRef, onTime, scopeAsset, onFiles, onRender }: Props) {
+export default function Stage({ st, previewJob, onActivate, seekRef, onTime, scopeAsset, onFiles, onRender, playRef }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [mode, setMode] = useState<"after" | "before">("after");
@@ -25,7 +26,11 @@ export default function Stage({ st, previewJob, onActivate, seekRef, onTime, sco
         v.play().catch(() => {});
       }
     };
-  }, [seekRef]);
+    if (playRef) playRef.current = () => {
+      const v = videoRef.current;
+      if (v) (v.paused ? v.play().catch(() => {}) : v.pause());
+    };
+  }, [seekRef, playRef]);
 
   let src: string | null = null;
   let label = "";

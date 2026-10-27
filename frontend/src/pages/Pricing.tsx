@@ -5,6 +5,7 @@ import { useApp } from "../App";
 import { Icon } from "../components/Icon";
 import { startCheckout, type Pack } from "../billing";
 import { PackButtons } from "../wallet/Wallet";
+import { useTitle } from "../title";
 
 type Plan = {
   id: string; name: string; tagline: string; price_month: number; price_year: number; price_zar_month: number;
@@ -12,6 +13,7 @@ type Plan = {
 };
 
 export default function Pricing() {
+  useTitle("Pricing");
   const { me, signedIn, toast } = useApp();
   const [plans, setPlans] = useState<Plan[]>([]);
   const [billing, setBilling] = useState(false);

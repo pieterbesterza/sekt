@@ -1,6 +1,8 @@
 import { Link } from "react-router-dom";
+import { useTitle } from "../title";
 
 export default function NotFound() {
+  useTitle("Page not found");
   return (
     <div className="glass legal" style={{ textAlign: "center" }}>
       <div className="big-code gradient-text">404</div>

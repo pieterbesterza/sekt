@@ -20,6 +20,7 @@ import Pricing from "./pages/Pricing";
 import WalletPage, { WalletChip } from "./wallet/Wallet";
 import Settings from "./pages/Settings";
 import Status from "./pages/Status";
+import Watch from "./pages/Watch";
 import { VerifyEmail, Welcome } from "./pages/Onboarding";
 
 export type Me = {
@@ -118,6 +119,7 @@ export default function App() {
         <Route path="/legal/takedown" element={<Public><TakedownPage /></Public>} />
         <Route path="/report" element={<Public><ReportPage /></Public>} />
         <Route path="/status" element={<Public><Status /></Public>} />
+        <Route path="/w/:token" element={<Public><Watch /></Public>} />
         <Route path="*" element={<Public><NotFound /></Public>} />
       </Routes>
       <StorageNotice />

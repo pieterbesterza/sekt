@@ -539,3 +539,53 @@ select.input { appearance: auto; }
 .ed-top { flex-wrap: wrap; }
 .ed-top .activity-bar { flex-basis: 100%; padding: 8px 4px 2px; background: none; border: 0; box-shadow: none; border-top: 1px solid var(--stroke); border-radius: 0; }
 @media (max-width: 560px) { .storage-notice { flex-direction: column; align-items: stretch; } .storage-notice .row { justify-content: flex-end; } }
+
+/* ---- editing upgrade: hands-on timeline, transcript, shortcuts, drop overlay ---- */
+.tl-meta { flex-wrap: wrap; gap: 6px; }
+.tl-zoom { display: inline-flex; align-items: center; gap: 5px; color: var(--faint); }
+.tl-zoom input { width: 84px; accent-color: var(--violet); }
+.tl-scroll { overflow-x: auto; overflow-y: hidden; padding-bottom: 2px; }
+.tl-seg:focus-visible { outline: 2px solid var(--violet-2); outline-offset: -2px; }
+.tl-seg.sel { border: 2px solid var(--violet-2); box-shadow: inset 0 0 0 1px rgba(0,0,0,.5), 0 0 14px rgba(167,139,250,.6); filter: brightness(1.2); }
+.tl-tools { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 8px; min-height: 30px; }
+.tl-tools.hint { padding-left: 2px; }
+.tl-tools .btn.sm { height: 28px; padding: 0 9px; font-size: 12px; }
+.tl-tools .btn.icon { width: 28px; padding: 0; }
+.tl-sep { width: 1px; height: 18px; background: var(--stroke); margin: 0 3px; }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+.tx { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.tx-empty { flex: 1; display: grid; place-items: center; padding: 24px; text-align: center; }
+.tx-words { flex: 1; padding: 14px 16px; overflow-wrap: anywhere; line-height: 1.95; font-size: 14.5px; overflow-y: auto; user-select: none; }
+.tx-w { padding: 2px 3px; border-radius: 5px; cursor: pointer; margin-right: 1px; }
+.tx-w:hover { background: var(--glass-hover); }
+.tx-w.now { background: rgba(34,211,238,.18); color: #cffafe; }
+.tx-w.sel { background: rgba(139,92,246,.45); color: #fff; }
+.tx-w.fixed { text-decoration: underline dotted var(--amber); text-underline-offset: 4px; }
+.tx-w.hidden { color: var(--faint); text-decoration: line-through; }
+.tx-tools { display: flex; align-items: center; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--stroke); flex-wrap: wrap; min-height: 52px; }
+.input.sm { height: 30px; padding: 0 10px; font-size: 13px; min-width: 0; }
+.credit-nudge { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 11px; background: rgba(251,191,36,.08); border: 1px solid rgba(251,191,36,.3); color: #fde68a; }
+.drop-overlay { position: fixed; inset: 0; z-index: 60; pointer-events: none; display: grid; place-items: center; background: rgba(10, 6, 30, .72); backdrop-filter: blur(4px); animation: fade .12s ease; }
+.drop-overlay > div { display: grid; justify-items: center; gap: 8px; padding: 42px 60px; border-radius: 22px; border: 2px dashed var(--violet-2); background: rgba(139,92,246,.12); color: var(--text); font-size: 18px; }
+.keys { display: grid; gap: 8px; }
+.keys > div { display: flex; align-items: center; gap: 12px; font-size: 14px; }
+kbd { display: inline-block; min-width: 118px; padding: 3px 8px; border-radius: 7px; background: rgba(0,0,0,.35); border: 1px solid var(--stroke-strong); font: 600 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); text-align: center; }
+@media (max-width: 760px) { .hide-sm { display: none !important; } .tl-zoom input { width: 60px; } }
+
+/* dashboard search, share, brand kit, public watch page */
+.dash-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+.dash-tools .input { height: 36px; max-width: 280px; }
+.dash-tools select.input { width: auto; padding-right: 28px; }
+.pc-meta { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; margin-top: 5px; }
+.share-box { display: flex; gap: 8px; margin-top: 14px; }
+.share-box .input { flex: 1; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+.brand-logo { width: 100%; height: 96px; border-radius: 12px; border: 1px dashed var(--stroke-strong); display: grid; place-items: center; background: repeating-conic-gradient(rgba(255,255,255,.06) 0 25%, transparent 0 50%) 0 0 / 16px 16px; overflow: hidden; }
+.brand-logo img { max-width: 80%; max-height: 76px; object-fit: contain; }
+.swatch { width: 38px; height: 38px; border-radius: 10px; border: 1px solid var(--stroke-strong); padding: 0; background: none; cursor: pointer; }
+.watch-page { max-width: 980px; margin: 0 auto; padding: 28px 16px 60px; }
+.watch-page video { width: 100%; max-height: 72vh; border-radius: 16px; background: #000; display: block; }
+.watch-cta { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 18px; padding: 16px 18px; }
+.preset.last { border-color: rgba(167,139,250,.6); }
+.preset .last-tag { font-size: 10px; font-weight: 700; color: var(--violet-2); text-transform: uppercase; letter-spacing: .06em; }
+.preset.all { background: rgba(139,92,246,.12); border-color: rgba(167,139,250,.45); }
+.btn.violet-on { border-color: rgba(167,139,250,.6); color: var(--violet-2); }

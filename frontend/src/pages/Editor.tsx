@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { api, uploadFile } from "../api";
 import { useApp } from "../App";
+import { useConfirm } from "../components/Confirm";
 import { Icon } from "../components/Icon";
+import Modal from "../components/Modal";
 import { WalletChip } from "../wallet/Wallet";
 import ActivityBar from "../editor/ActivityBar";
 import Bin from "../editor/Bin";
@@ -30,6 +32,18 @@ export default function Editor() {
   const [name, setName] = useState("");
   const [playhead, setPlayhead] = useState(0);
   const seekRef = useRef<(t: number) => void>(() => {});
+  const playRef = useRef<() => void>(() => {});
+  const [selected, setSelected] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const dragDepth = useRef(0);
+  const [showKeys, setShowKeys] = useState(false);
+  const [brand, setBrand] = useState<{ color: string | null; logo: string | null } | null>(null);
+  const [dialog, confirm] = useConfirm();
+
+  useEffect(() => {
+    api("/api/brand").then(setBrand).catch(() => {});
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -88,6 +102,20 @@ export default function Editor() {
     } finally {
       setPending([]);
       setThinking(false);
+    }
+  };
+
+  /** Hands-on edits from the timeline, transcript and quick actions: no AI, no credits, one version each. */
+  const edit = async (ops: object[], label: string) => {
+    if (editing || thinking) return;
+    setEditing(true);
+    try {
+      await api(`/api/projects/${id}/edit`, { body: { ops, label } });
+      await load();
+    } catch (e: any) {
+      toast(e.message, "error");
+    } finally {
+      setEditing(false);
     }
   };
 
@@ -155,6 +183,51 @@ export default function Editor() {
     load();
   };
 
+  useEffect(() => {
+    if (st) document.title = `${st.project.name} · SEKT editor`;
+    return () => { document.title = "SEKT · AI video editor"; };
+  }, [st?.project.name]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // keyboard shortcuts (ignored while typing in a field)
+  const keys = useRef<(e: KeyboardEvent) => void>(() => {});
+  keys.current = (e: KeyboardEvent) => {
+    if (!st) return;
+    const el = e.target instanceof HTMLElement ? e.target : document.body;
+    if (el.closest("input, textarea, select, [contenteditable=true]") || document.querySelector(".overlay")) return;
+    const mod = e.metaKey || e.ctrlKey;
+    const cur = st.versions.find((v) => v.number === st.current_version);
+    if (mod && e.key.toLowerCase() === "z") {
+      e.preventDefault();
+      if (e.shiftKey) {
+        const next = st.versions.filter((v) => v.parent === st.current_version).sort((a, b) => b.number - a.number)[0];
+        if (next) activate(next.number);
+      } else if (cur?.parent) activate(cur.parent);
+    } else if (mod) {
+      return;
+    } else if (e.key === " " && !el.closest("button, video")) {
+      e.preventDefault();
+      playRef.current();
+    } else if (e.key === "/") {
+      e.preventDefault();
+      document.getElementById("chat-input")?.focus();
+    } else if (e.key.toLowerCase() === "e" && st.current_version) {
+      setShowExport(true);
+    } else if ((e.key === "Delete" || e.key === "Backspace") && selected && st.timeline.length > 1) {
+      e.preventDefault();
+      const n = st.timeline.findIndex((x) => x.id === selected) + 1;
+      edit([{ op: "delete", segments: [selected] }], `Deleted clip ${n}`);
+    } else if (e.key === "Escape") {
+      setSelected(null);
+    } else if (e.key === "?") {
+      setShowKeys(true);
+    }
+  };
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => keys.current(e);
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, []);
+
   const messages = useMemo(() => [...(st?.messages ?? []), ...pending], [st, pending]);
   const previewJob = jobs.find((j) => j.kind === "preview");
   const exportJobs = jobs.filter((j) => j.kind === "export");
@@ -163,8 +236,10 @@ export default function Editor() {
 
   return (
     <div className="editor"
+      onDragEnter={(e) => { if (e.dataTransfer.types.includes("Files")) { dragDepth.current++; setDragging(true); } }}
+      onDragLeave={() => { dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragging(false); }}
       onDragOver={(e) => { e.preventDefault(); }}
-      onDrop={(e) => { e.preventDefault(); if (e.dataTransfer.files?.length) addFiles(e.dataTransfer.files); }}>
+      onDrop={(e) => { e.preventDefault(); dragDepth.current = 0; setDragging(false); if (e.dataTransfer.files?.length) addFiles(e.dataTransfer.files); }}>
       <div className="glass ed-top">
         <button className="btn sm icon ghost" onClick={() => nav("/")} title="Back to dashboard"><Icon name="back" /></button>
         <img src="/favicon.svg" alt="" width={24} height={24} />
@@ -175,30 +250,54 @@ export default function Editor() {
         <WalletChip compact />
         <div className="grow" />
         {exportJobs.length > 0 && <span className="chip cyan"><span className="spinner" style={{ width: 11, height: 11 }} /> Exporting {Math.round(exportJobs[0].progress * 100)}%</span>}
+        <button className="btn sm icon ghost hide-sm" onClick={() => setShowKeys(true)} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
         <button className="btn sm" onClick={() => setBinOpen((b) => !b)} title="Toggle media bin"><Icon name="panel" size={16} /> Media</button>
-        <button className="btn sm primary" onClick={() => setShowExport(true)} disabled={!st.current_version}><Icon name="download" size={15} /> Export</button>
+        <button className="btn sm primary" onClick={() => setShowExport(true)} disabled={!st.current_version} title="Export (E)"><Icon name="download" size={15} /> Export</button>
         <ActivityBar uploads={uploads} jobs={jobs} />
       </div>
 
       <div className={`ed-body ${binOpen ? "bin-open-sm" : "bin-closed"}`}>
         <Chat messages={messages} thinking={thinking} onSend={send} onStyle={applyStyle} st={st} scope={scope} setScope={setScope}
-          onActivate={activate} jobs={jobs} />
+          onActivate={activate} jobs={jobs} playhead={playhead} onSeek={(t) => seekRef.current(t)} onEdit={edit} brand={brand} />
         <div className="stage">
           <Stage st={st} previewJob={previewJob} onActivate={activate} seekRef={seekRef} onTime={setPlayhead}
-            scopeAsset={scope ? st.assets.find((a) => a.id === scope) ?? null : null} onFiles={addFiles}
+            scopeAsset={scope ? st.assets.find((a) => a.id === scope) ?? null : null} onFiles={addFiles} playRef={playRef}
             onRender={async (n) => { await api(`/api/projects/${id}/versions/${n}/render`, { method: "POST" }); load(); }} />
-          <Timeline st={st} playhead={playhead} onSeek={(t) => seekRef.current(t)} />
+          <Timeline st={st} playhead={playhead} onSeek={(t) => seekRef.current(t)} selected={selected} onSelect={setSelected}
+            onEdit={edit} busy={editing || thinking} />
         </div>
         <Bin st={st} jobs={jobs} uploads={uploads} scope={scope} setScope={setScope} onFiles={addFiles}
           onDelete={async (aid) => {
-            if (!window.confirm("Remove this clip from the project?")) return;
+            const a = st.assets.find((x) => x.id === aid);
+            if (!(await confirm({ title: "Remove this clip?", body: `${a?.filename ?? "The clip"} leaves the project. Edits that use it skip it.`, confirm: "Remove", danger: true }))) return;
             await api(`/api/assets/${aid}`, { method: "DELETE" });
             if (scope === aid) setScope(null);
             load();
           }} />
       </div>
       {pendingFiles && <RightsModal files={pendingFiles} limits={st.limits} onCancel={() => setPendingFiles(null)} onConfirm={() => startUploads(pendingFiles)} />}
+      {dragging && <div className="drop-overlay"><div><Icon name="upload" size={34} /><b>Drop clips to upload</b><span className="small muted">Video, photos or music</span></div></div>}
+      {showKeys && <KeysModal onClose={() => setShowKeys(false)} />}
+      {dialog}
       {showExport && <ExportModal st={st} jobs={exportJobs} onClose={() => setShowExport(false)} onChange={load} />}
     </div>
+  );
+}
+
+const KEYS: [string, string][] = [
+  ["Space", "Play / pause"], ["Ctrl/⌘ Z", "Undo (previous version)"], ["Ctrl/⌘ Shift Z", "Redo"],
+  ["/", "Type in the chat"], ["↑ / ↓", "Earlier prompts (in the chat box)"], ["Click a clip", "Select it on the timeline"],
+  ["Delete", "Remove the selected clip"], ["Esc", "Deselect / leave the chat box"], ["E", "Export"], ["?", "This list"],
+];
+
+function KeysModal({ onClose }: { onClose: () => void }) {
+  return (
+    <Modal onClose={onClose}>
+      <div className="row" style={{ marginBottom: 12 }}>
+        <h2 className="grow">Keyboard shortcuts</h2>
+        <button className="btn sm icon ghost" onClick={onClose} aria-label="Close"><Icon name="x" /></button>
+      </div>
+      <div className="keys">{KEYS.map(([k, d]) => <div key={k}><kbd>{k}</kbd><span>{d}</span></div>)}</div>
+    </Modal>
   );
 }

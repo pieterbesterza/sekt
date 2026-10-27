@@ -15,10 +15,11 @@ export const abs = (path: string | null | undefined) => (path ? (path.startsWith
 
 export async function api<T = any>(path: string, opts: { method?: string; body?: unknown; raw?: boolean } = {}): Promise<T> {
   const token = await idToken();
+  const form = opts.body instanceof FormData; // multipart (e.g. a logo): the browser sets the boundary
   const res = await fetch(abs(path), {
     method: opts.method ?? (opts.body !== undefined ? "POST" : "GET"),
-    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    headers: { ...(form ? {} : { "Content-Type": "application/json" }), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: form ? (opts.body as FormData) : opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
   });
   if (opts.raw && res.ok) return res as unknown as T;
   const text = await res.text();
