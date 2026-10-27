@@ -45,8 +45,10 @@ API_SECRETS=$SECRETS
 if gcloud secrets describe sekt-smtp-password --project $P >/dev/null 2>&1; then
   API_SECRETS="$API_SECRETS,SEKT_SMTP_PASSWORD=sekt-smtp-password:latest"
 fi
-if [[ $PAYFAST_MODE == live ]]; then
-  API_SECRETS="$API_SECRETS,SEKT_PAYFAST_MERCHANT_ID=payfast-merchant-id:latest,SEKT_PAYFAST_MERCHANT_KEY=payfast-merchant-key:latest,SEKT_PAYFAST_PASSPHRASE=payfast-passphrase:latest"
+# PayFast details: payfast-* secrets for live, payfast-sandbox-* for the sandbox (your own free sandbox account)
+PF=payfast; [[ $PAYFAST_MODE == sandbox ]] && PF=payfast-sandbox
+if gcloud secrets describe $PF-passphrase --project $P >/dev/null 2>&1; then
+  API_SECRETS="$API_SECRETS,SEKT_PAYFAST_MERCHANT_ID=$PF-merchant-id:latest,SEKT_PAYFAST_MERCHANT_KEY=$PF-merchant-key:latest,SEKT_PAYFAST_PASSPHRASE=$PF-passphrase:latest"
 fi
 
 # API: public, light, scales to zero
