@@ -130,3 +130,11 @@ def test_account_deletion_cancels_the_subscription(client, monkeypatch):
     assert client.post("/api/account/delete", headers=h, json={"confirm": "DELETE"}).status_code == 200
     assert calls and db().get(SUBSCRIPTIONS, sid)["status"] == "cancelled"
     assert db().query(PAYMENTS, uid="boss")  # payment records are kept (tax law)
+
+
+def test_billing_testers_can_check_out_before_launch(client):
+    h = user(client, "piet", settings.billing_testers[0])
+    assert client.get("/api/me", headers=h).json()["user"]["can_checkout"] is True
+    assert client.post("/api/billing/checkout", headers=h, json={"plan": "creator"}).status_code == 200
+    other = user(client, "olga")
+    assert client.get("/api/me", headers=other).json()["user"]["can_checkout"] is False

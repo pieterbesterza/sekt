@@ -31,7 +31,8 @@ def user_out(u: dict) -> dict:
         "suspended": u.get("suspended", False), "consent_ok": consent_ok(u),
         "terms_version": TERMS_VERSION, "privacy_version": PRIVACY_VERSION,
         "require_verified": settings.require_verified_email, "verify_mode": settings.verify_mode,
-        "plan": plan_for(u).id,
+        "plan": plan_for(u).id, "can_checkout": settings.billing_enabled or u.get("is_admin", False) or (
+            bool(u.get("email_verified")) and u.get("email", "").lower() in settings.billing_testers),
         "api_key": {"set": True, "last4": key.get("last4"), "added_at": key.get("added_at")} if key else {"set": False},
         "settings": {"model": s.get("model", settings.default_model), "effort": s.get("effort", "medium"),
                      "daily_cap_usd": s.get("daily_cap_usd", settings.default_daily_cap_usd)},

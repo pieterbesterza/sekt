@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { api } from "../api";
 import { useApp } from "../App";
 import { Icon } from "../components/Icon";
-import { rand, startCheckout } from "../billing";
+import { startCheckout } from "../billing";
 
 type Plan = {
   id: string; name: string; tagline: string; price_month: number; price_year: number; price_zar_month: number;
@@ -23,7 +23,7 @@ export default function Pricing() {
       .catch(() => {});
   }, []);
   const current = me?.plan ?? "free";
-  const canBuy = billing || !!me?.is_admin; // admins can test before launch
+  const canBuy = billing || !!me?.can_checkout; // admins and testers can try it before launch
   const testing = !billing && canBuy;
   const buy = async (plan: string) => {
     setBusy(plan);
@@ -52,8 +52,7 @@ export default function Pricing() {
       <div className="plan-grid">
         {plans.map((p) => {
           const free = p.price_month === 0;
-          const perMonth = yearly ? p.price_zar_year / 12 : p.price_zar_month;
-          const usd = yearly ? p.price_year / 12 : p.price_month;
+          const perMonth = yearly ? p.price_year / 12 : p.price_month;
           const isCurrent = signedIn && current === p.id;
           return (
             <section key={p.id} className={`glass plan-card ${p.highlight ? "highlight" : ""}`} aria-label={`${p.name} plan`}>
@@ -61,10 +60,10 @@ export default function Pricing() {
               <h2>{p.name}</h2>
               <p className="muted small">{p.tagline}</p>
               <div className="plan-price">
-                <span className="amount">{rand(perMonth)}</span>
-                <span className="muted small">{free ? "forever, during the beta" : `/ month · about $${usd}`}</span>
+                <span className="amount">${Number.isInteger(perMonth) ? perMonth : perMonth.toFixed(2)}</span>
+                <span className="muted small">{free ? "forever, during the beta" : "/ month"}</span>
               </div>
-              <div className="tiny faint plan-billed">{free ? "No card needed" : yearly ? `${rand(p.price_zar_year)} billed yearly` : "Billed monthly · cancel any time"}</div>
+              <div className="tiny faint plan-billed">{free ? "No card needed" : yearly ? `$${p.price_year} billed yearly` : "Billed monthly · cancel any time"}</div>
               {isCurrent ? <button className="btn" disabled>Your plan</button>
                 : free ? (signedIn ? <button className="btn" disabled>Included</button> : <Link className="btn" to="/signup">Start free</Link>)
                 : !signedIn && billing ? <Link className={`btn ${p.highlight ? "primary" : ""}`} to="/signup">Get {p.name}</Link>
@@ -81,7 +80,7 @@ export default function Pricing() {
       <div className="pricing-notes muted small">
         <p><b>What's an AI edit?</b> One request the AI plans for you, such as "make a 30-second highlight with music". Simple commands like "make it vertical", "add captions" or "undo" don't use any. Failed renders never count.</p>
         <p><b>Bring your own key on any plan.</b> If you add your own Anthropic key, AI edits run on your key and don't use your plan's allowance.</p>
-        <p>Prices are in South African rand; dollar amounts are approximate. Payments are processed securely by PayFast. We never see your card number. Cancel any time in Settings: your plan stays active until the end of the period you've paid for.</p>
+        <p>Prices are in US dollars. Checkout is processed securely by PayFast and charged in South African rand at the equivalent amount (Creator R279 a month, Pro R549), so your bank may show a small conversion. We never see your card number. Cancel any time in Settings: your plan stays active until the end of the period you've paid for.</p>
       </div>
     </div>
   );

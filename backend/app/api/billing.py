@@ -27,7 +27,8 @@ GRACE = timedelta(days=3)  # a renewal can arrive a little late without the plan
 
 
 def can_checkout(u: dict) -> bool:
-    return settings.billing_enabled or bool(u.get("is_admin"))
+    return settings.billing_enabled or bool(u.get("is_admin")) or (
+        u.get("email_verified") and u.get("email", "").lower() in settings.billing_testers)
 
 
 @router.get("/plans")

@@ -104,6 +104,8 @@ class Settings:
     # Paid plans are listed on /pricing but can't be bought until this is switched on (admins can always test in
     # the PayFast sandbox)
     billing_enabled: bool = _env("SEKT_BILLING", "0") == "1"
+    billing_testers: list[str] = field(default_factory=lambda: [e.strip().lower() for e in _env(
+        "SEKT_BILLING_TESTERS", "tester@example.com").split(",") if e.strip()])  # may check out before launch
     public_api: str = _env("SEKT_PUBLIC_API", "http://127.0.0.1:5077")  # where PayFast posts payment notifications
     payfast_mode: str = _env("SEKT_PAYFAST", "sandbox")  # sandbox | live
     # Live values come from Secret Manager; the defaults are PayFast's public sandbox merchant

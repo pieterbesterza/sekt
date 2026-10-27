@@ -20,7 +20,7 @@ import { VerifyEmail, Welcome } from "./pages/Onboarding";
 export type Me = {
   id: string; email: string; name: string; email_verified: boolean; is_admin: boolean; suspended: boolean;
   consent_ok: boolean; terms_version: string; privacy_version: string; require_verified: boolean;
-  verify_mode: "code" | "link"; plan: string;
+  verify_mode: "code" | "link"; plan: string; can_checkout: boolean;
   api_key: { set: boolean; last4?: string; added_at?: string };
   settings: { model: string; effort: string; daily_cap_usd: number };
   planner_available: boolean;
