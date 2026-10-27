@@ -58,7 +58,8 @@ gcloud run deploy sekt-api "${COMMON[@]}" --set-secrets "$API_SECRETS" --allow-u
   --quiet
 
 # Website
-(cd frontend && VITE_API_BASE=$API_URL npm run build)
+# OWN_AUTH_DOMAIN=1 once https://sektvideo.com/__/auth/handler is on the Google OAuth client's redirect URIs
+(cd frontend && VITE_API_BASE=$API_URL VITE_OWN_AUTH_DOMAIN=${OWN_AUTH_DOMAIN:-0} npm run build)
 CSP="default-src 'self'; script-src 'self' https://apis.google.com https://www.gstatic.com; \
 style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; \
 img-src 'self' data: blob: $API_URL https://storage.googleapis.com https://*.googleusercontent.com; \

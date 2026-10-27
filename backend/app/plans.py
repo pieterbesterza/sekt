@@ -56,14 +56,14 @@ PLANS: dict[str, Plan] = {
                ai_credits_per_month=150),
         ["AI editing included, no API key needed", "150 AI edits a month (simple edits are free)",
          "400 min of footage a month · clips up to 1 hour", "25 GB storage · originals kept 30 days",
-         "Faster processing queue"], highlight=True),
+         "Top up with extra AI edits any time"], highlight=True),
     "pro": Plan(
         "pro", "Pro", "For channels, agencies and businesses.", 29, 288, 549, 5269,
         Limits(max_upload_bytes=10 * GB, max_asset_seconds=3 * 60 * 60, storage_bytes=100 * GB,
                raw_minutes_per_day=300, raw_minutes_per_month=1000, render_minutes_per_day=300,
                original_retention_days=30, ai_credits_per_month=300),
         ["Everything in Creator", "300 AI edits a month, including Opus (counts as 2)",
-         "1,000 min of footage a month · clips up to 3 hours", "100 GB storage", "Priority processing and support"]),
+         "1,000 min of footage a month · clips up to 3 hours", "100 GB storage", "Priority support"]),
 }
 
 

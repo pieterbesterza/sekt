@@ -1,8 +1,14 @@
 // Public client configuration. Firebase web config values are identifiers, not secrets (access is enforced by
 // Firebase Auth + our API), so they live in the bundle.
+// On sektvideo.com the Google sign-in step runs on our own domain (faster popup, shows "sektvideo.com" on Google's
+// screen, works in browsers that block third-party storage). Needs .../__/auth/handler on the OAuth client's
+// redirect URIs, so it is switched on at build time with VITE_OWN_AUTH_DOMAIN=1.
+const OWN_DOMAINS = ["sektvideo.com", "www.sektvideo.com"];
+const ownAuth = import.meta.env.VITE_OWN_AUTH_DOMAIN === "1" && OWN_DOMAINS.includes(window.location.hostname);
+
 export const firebaseConfig = {
   apiKey: "AIzaSyB_8iaoDSlVwNRya52mJNx5O2I6IMu_u10",
-  authDomain: "sekt-ai.firebaseapp.com",
+  authDomain: ownAuth ? window.location.hostname : "sekt-ai.firebaseapp.com",
   projectId: "sekt-ai",
   storageBucket: "sekt-ai.firebasestorage.app",
   messagingSenderId: "210932987987",

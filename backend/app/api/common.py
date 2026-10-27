@@ -14,7 +14,7 @@ from ..crypto import sign
 from ..plan.schema import EditPlan
 from ..plans import limits_for
 from ..store import ASSETS, EXPORTS, JOBS, PROJECTS, USAGE, db, now_iso
-from ..storage import storage
+from ..storage import ORIGINAL_PREFIXES, storage
 
 MEDIA_TTL = 3600
 
@@ -128,4 +128,4 @@ def record_usage(uid: str, project_id: str, usage: dict) -> None:
 
 
 def user_storage_bytes(uid: str) -> int:
-    return storage.usage(f"users/{uid}") + storage.usage(f"originals/{uid}")
+    return storage.usage(f"users/{uid}") + sum(storage.usage(f"{p}/{uid}") for p in ORIGINAL_PREFIXES)

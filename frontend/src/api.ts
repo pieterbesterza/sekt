@@ -1,3 +1,4 @@
+import { LIMIT_EVENT, isPlanLimit } from "./limits";
 // API client: Firebase ID token on every call, uploads straight to storage, media link helper.
 import { API_BASE } from "./config";
 import { idToken } from "./firebase";
@@ -25,6 +26,7 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   if (!res.ok) {
     const detail = data?.detail;
     const msg = typeof detail === "string" ? detail : Array.isArray(detail) ? detail.map((d: any) => d.msg).join("; ") : res.statusText;
+    if (isPlanLimit(res.status, msg || "")) window.dispatchEvent(new CustomEvent(LIMIT_EVENT, { detail: msg }));
     throw new ApiError(res.status, msg || "Request failed");
   }
   return data as T;

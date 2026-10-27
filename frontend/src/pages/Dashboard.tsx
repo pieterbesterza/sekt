@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { abs, api, fmtBytes, fmtDur, timeAgo } from "../api";
 import { useApp } from "../App";
 import { Icon } from "../components/Icon";
+import { DashboardUpsell } from "../components/Upsell";
 import Modal from "../components/Modal";
 
 type Card = {
@@ -67,6 +68,8 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
         </div>
         <button className="btn primary" onClick={() => setCreating(true)}><Icon name="plus" /> New project</button>
       </div>
+
+      {view === "home" && <DashboardUpsell />}
 
       {d && !d.system.ffmpeg && (
         <div className="err" style={{ marginBottom: 16 }}>

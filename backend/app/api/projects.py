@@ -178,7 +178,7 @@ def upload_init(pid: str, body: UploadInit, request: Request, u: dict = Depends(
         "uid": u["id"], "project_id": pid, "position": len(existing), "filename": name, "kind": "video",
         "size_bytes": body.size, "content_type": ctype, "status": "uploading", "error": "", "duration": 0,
         "width": 0, "height": 0, "fps": 0, "has_audio": False, "flags": [], "created_at": now_iso(),
-        "original_key": original_key(u["id"], aid, Path(name).suffix),
+        "original_key": original_key(u["id"], aid, Path(name).suffix, lim.original_retention_days),
         "rights": {"confirmed": True, "at": now_iso(), "ip": client_ip(request), "terms_version": TERMS_VERSION},
     })
     db().update(PROJECTS, pid, {"updated_at": now_iso()})

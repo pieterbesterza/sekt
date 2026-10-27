@@ -38,14 +38,14 @@ def admin(c: TestClient) -> dict:
 
 
 def itn(c: TestClient, sub_id: str, amount: str, status: str = "COMPLETE", pf_id: str = "1089250",
-        passphrase: str | None = None, **extra) -> int:
+        passphrase: str | None = None, token: str = "dc0521d3-55fe-269b-fa00-b647310d760f", **extra) -> int:
     """Post a notification shaped like PayFast's, signed the way PayFast signs it."""
     pairs = [("m_payment_id", sub_id), ("pf_payment_id", pf_id), ("payment_status", status),
              ("item_name", "SEKT Creator (monthly)"), ("item_description", ""), ("amount_gross", amount),
              ("amount_fee", "-9.50"), ("amount_net", str(round(float(amount) - 9.5, 2))),
              ("custom_str1", "boss"), ("name_first", "Pieter"), ("email_address", settings.admin_emails[0]),
              ("merchant_id", extra.get("merchant_id", settings.payfast_merchant_id)),
-             ("token", "dc0521d3-55fe-269b-fa00-b647310d760f"), ("billing_date", "2026-10-27")]
+             ("token", token), ("billing_date", "2026-10-27")]
     s = "&".join(f"{k}={payfast.enc(v)}" for k, v in pairs)
     pp = settings.payfast_passphrase if passphrase is None else passphrase
     sig = hashlib.md5((s + "&passphrase=" + payfast.enc(pp)).encode()).hexdigest()
@@ -88,8 +88,8 @@ def test_payment_notification_activates_and_renews_the_plan(client):
     assert db().get(USERS, "boss")["plan_until"] > until1
     b = client.get("/api/billing", headers=h).json()
     assert b["subscription"]["status"] == "active" and len(b["payments"]) == 2
-    # a second subscription isn't allowed while one is active
-    assert client.post("/api/billing/checkout", headers=h, json={"plan": "pro"}).status_code == 409
+    # buying the same plan twice isn't allowed
+    assert client.post("/api/billing/checkout", headers=h, json={"plan": "creator"}).status_code == 409
 
 
 def test_forged_or_wrong_notifications_are_rejected(client, monkeypatch):
@@ -138,3 +138,46 @@ def test_billing_testers_can_check_out_before_launch(client):
     assert client.post("/api/billing/checkout", headers=h, json={"plan": "creator"}).status_code == 200
     other = user(client, "olga")
     assert client.get("/api/me", headers=other).json()["user"]["can_checkout"] is False
+
+
+def test_renewals_add_exactly_one_period_each(client):
+    from app.api.billing import add_period
+    h = admin(client)
+    sid = client.post("/api/billing/checkout", headers=h, json={"plan": "creator"}).json()["fields"]["m_payment_id"]
+    itn(client, sid, "279.00", pf_id="p1")
+    first = datetime.fromisoformat(db().get(SUBSCRIPTIONS, sid)["paid_until"])
+    itn(client, sid, "279.00", pf_id="p2")  # renewal arrives early
+    itn(client, sid, "279.00", pf_id="p3")
+    third = datetime.fromisoformat(db().get(SUBSCRIPTIONS, sid)["paid_until"])
+    assert third == add_period(add_period(first, "month"), "month")  # no grace days creeping in
+    plan_until = datetime.fromisoformat(db().get(USERS, "boss")["plan_until"])
+    assert (plan_until - third).days == 3  # grace only on top of the paid period
+    assert add_period(datetime(2026, 1, 31, tzinfo=timezone.utc), "month").day == 28
+    assert add_period(datetime(2028, 2, 29, tzinfo=timezone.utc), "year").day == 28
+
+
+def test_renewal_found_by_token_when_payment_id_missing(client):
+    h = admin(client)
+    sid = client.post("/api/billing/checkout", headers=h, json={"plan": "creator"}).json()["fields"]["m_payment_id"]
+    itn(client, sid, "279.00", pf_id="p1", token="tok-1")
+    assert itn(client, "", "279.00", pf_id="p2", token="tok-1") == 200
+    assert len(db().query(PAYMENTS, uid="boss")) == 2
+
+
+def test_switching_plans_cancels_the_old_subscription_once_paid(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(payfast, "cancel_subscription", lambda token: calls.append(token) or {})
+    h = admin(client)
+    old = client.post("/api/billing/checkout", headers=h, json={"plan": "creator"}).json()["fields"]["m_payment_id"]
+    itn(client, old, "279.00", pf_id="p1", token="tok-old")
+    new = client.post("/api/billing/checkout", headers=h, json={"plan": "pro"}).json()["fields"]["m_payment_id"]
+    assert db().get(SUBSCRIPTIONS, old)["status"] == "active" and not calls  # nothing changes until paid
+    itn(client, new, "549.00", pf_id="p2", token="tok-new")
+    assert calls == ["tok-old"] and db().get(SUBSCRIPTIONS, old)["status"] == "cancelled"
+    assert client.get("/api/me", headers=h).json()["user"]["plan"] == "pro"
+
+
+def test_paid_plans_keep_originals_longer_and_count_them_in_storage():
+    from app.storage import original_key
+    assert original_key("u", "a", ".mp4", 7).startswith("originals/u/")
+    assert original_key("u", "a", ".mp4", 30).startswith("originals-30d/u/")

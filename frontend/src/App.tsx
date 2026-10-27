@@ -3,6 +3,7 @@ import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-r
 import { api } from "./api";
 import { Icon } from "./components/Icon";
 import Logo from "./components/Logo";
+import { LimitUpsell, SidebarUpsell } from "./components/Upsell";
 import { BRAND } from "./config";
 import { logOut, onAuth } from "./firebase";
 import Admin from "./pages/Admin";
@@ -97,6 +98,7 @@ export default function App() {
         <Route path="*" element={<Public><NotFound /></Public>} />
       </Routes>
       <StorageNotice />
+      {gate === "in" && <LimitUpsell />}
       <div className="toast-wrap" role="status" aria-live="polite">
         {toasts.map((t) => (
           <div key={t.id} className={`glass strong toast ${t.kind === "error" ? "msg error" : ""}`}>
@@ -193,11 +195,9 @@ function Shell({ children }: { children: ReactNode }) {
         {item("/pricing", "sparkles", "Plans")}
         {me?.is_admin && item("/admin", "layers", "Admin")}
         <div className="spacer" />
-        {!me?.api_key.set && (
-          <Link to="/settings" className="beta-card small">
-            <div style={{ fontWeight: 650, marginBottom: 4 }}>Turn on AI editing</div>
-            <div className="muted">Add your Anthropic API key. It's encrypted and only used for your edits.</div>
-          </Link>
+        <SidebarUpsell />
+        {!me?.api_key.set && me?.plan === "free" && (
+          <Link to="/settings" className="nav-item small"><Icon name="cpu" size={15} /> Or add your own API key</Link>
         )}
         <div className="nav-item" role="button" tabIndex={0} onClick={out} onKeyDown={(e) => e.key === "Enter" && out()} title={me?.email}>
           <Icon name="logout" /> <span className="ellipsis">Sign out · {me?.name}</span>

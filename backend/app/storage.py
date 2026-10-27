@@ -169,10 +169,14 @@ def asset_prefix(uid: str, asset_id: str) -> str:
     return f"users/{uid}/assets/{asset_id}"
 
 
-def original_key(uid: str, asset_id: str, ext: str) -> str:
-    """Originals live under one prefix so a bucket lifecycle rule can expire them after N days."""
+ORIGINAL_PREFIXES = ("originals", "originals-30d")  # bucket lifecycle rules delete these after 7 and 30 days
+
+
+def original_key(uid: str, asset_id: str, ext: str, retention_days: int = 7) -> str:
+    """Originals live under a prefix per retention period so bucket lifecycle rules can expire them."""
     safe = "".join(c for c in ext.lower()[:8] if c.isalnum() or c == ".") or ".bin"
-    return f"originals/{uid}/{asset_id}{safe}"
+    prefix = "originals-30d" if retention_days >= 30 else "originals"
+    return f"{prefix}/{uid}/{asset_id}{safe}"
 
 
 def project_prefix(uid: str, project_id: str) -> str:

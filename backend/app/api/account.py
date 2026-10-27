@@ -12,9 +12,9 @@ from ..ai.anthropic_planner import MODELS, PlannerKeyError, validate_key
 from ..config import PRIVACY_VERSION, TERMS_VERSION, settings
 from ..jobs import request_cancel
 from ..security import audit, client_ip, consent_ok, current_user, limiter, signed_in
-from ..store import (ASSETS, EMAIL_CODES, EXPORTS, JOBS, MESSAGES, PROJECTS, SUBSCRIPTIONS, USAGE, USERS, VERSIONS,
-                     db, newest, now_iso)
-from ..storage import storage
+from ..store import (ASSETS, EMAIL_CODES, EXPORTS, JOBS, MESSAGES, PAYMENTS, PROJECTS, SUBSCRIPTIONS, USAGE, USERS,
+                     VERSIONS, db, newest, now_iso)
+from ..storage import ORIGINAL_PREFIXES, storage
 from ..plans import plan_for
 from .common import export_out, spend_today, today, user_storage_bytes
 
@@ -146,6 +146,8 @@ def export_my_data(request: Request, u: dict = Depends(signed_in)) -> JSONRespon
         "account": {k: v for k, v in u.items() if k not in ("api_key", "is_admin", "code_verified_email")} | {
             "api_key": "saved (encrypted; never exported)" if u.get("api_key") else None},
         "projects": [], "ai_usage": db().query(USAGE, uid=uid),
+        "subscriptions": [{k: v for k, v in s.items() if k != "token"} for s in db().query(SUBSCRIPTIONS, uid=uid)],
+        "payments": db().query(PAYMENTS, uid=uid),
     }
     for p in projects:
         data["projects"].append({
@@ -194,7 +196,8 @@ def delete_account(body: DeleteIn, request: Request, u: dict = Depends(signed_in
         for d in db().query(coll, uid=uid):
             db().delete(coll, d["id"])
     storage.delete_prefix(f"users/{uid}")
-    storage.delete_prefix(f"originals/{uid}")
+    for prefix in ORIGINAL_PREFIXES:
+        storage.delete_prefix(f"{prefix}/{uid}")
     db().delete(EMAIL_CODES, uid)
     db().delete(USERS, uid)
     audit(uid, "account.deleted", {}, client_ip(request))

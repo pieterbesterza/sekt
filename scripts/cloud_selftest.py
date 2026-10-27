@@ -70,7 +70,7 @@ def main() -> None:
                               "current_version": 0})
         key = f"originals/{uid}/{aid}{clip.suffix}"
         t0 = time.time()
-        bucket.blob(key).upload_from_filename(str(clip))
+        bucket.blob(key, chunk_size=16 * 1024 * 1024).upload_from_filename(str(clip), timeout=1800)
         print(f"uploaded {clip.name} ({clip.stat().st_size / 1e6:.1f} MB) in {time.time() - t0:.1f}s")
         put("assets", aid, {"uid": uid, "project_id": pid, "position": 0, "filename": clip.name, "kind": "video",
                             "status": "uploaded", "original_key": key, "created_at": now(), "width": 0, "height": 0,

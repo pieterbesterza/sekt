@@ -58,14 +58,17 @@ def checkout(body: CheckoutIn, request: Request, u: dict = Depends(current_user)
     if settings.payfast_mode == "live" and settings.payfast_merchant_id == "10000100":
         raise HTTPException(503, "Payments aren't configured yet.")  # never take live payments on sandbox details
     limiter.hit(f"checkout:{u['id']}", 10, 3600)
-    if any(s.get("status") == "active" for s in db().query(SUBSCRIPTIONS, uid=u["id"])):
-        raise HTTPException(409, "You already have a subscription. Cancel it in Settings before choosing another plan.")
+    active = [s for s in db().query(SUBSCRIPTIONS, uid=u["id"]) if s.get("status") == "active"]
+    if any(s["plan"] == body.plan and s["period"] == body.period for s in active):
+        raise HTTPException(409, "You're already on this plan.")
     plan = PLANS[body.plan]
     amount = plan.price_zar_month if body.period == "month" else plan.price_zar_year
     sid = new_id()
     db().put(SUBSCRIPTIONS, sid, {"uid": u["id"], "plan": plan.id, "period": body.period, "amount": amount,
                                   "currency": "ZAR", "status": "pending", "mode": settings.payfast_mode,
-                                  "token": None, "created_at": now_iso()})
+                                  "token": None, "created_at": now_iso(),
+                                  # switching plans: the old subscription is cancelled once this one is paid
+                                  "replaces": [s["id"] for s in active]})
     site = _site_origin(request)
     fields = payfast.checkout_fields(
         m_payment_id=sid, amount=amount, email=u["email"], name=u.get("name") or "",
@@ -87,6 +90,8 @@ async def payfast_itn(request: Request) -> PlainTextResponse:
     pairs = parse_qsl((await request.body()).decode("utf-8", "replace"), keep_blank_values=True)
     data = dict(pairs)
     sub = db().get(SUBSCRIPTIONS, data.get("m_payment_id", "")) if data.get("m_payment_id") else None
+    if not sub and data.get("token"):  # renewals are matched by the subscription token as a fallback
+        sub = next(iter(db().query(SUBSCRIPTIONS, token=data["token"])), None)
     problems = []
     if not payfast.itn_signature_ok(pairs):
         problems.append("signature")
@@ -119,19 +124,47 @@ def _apply(sub: dict, data: dict) -> None:
                                  "amount_net": float(data.get("amount_net") or 0), "currency": "ZAR",
                                  "mode": sub.get("mode"), "item_name": data.get("item_name", ""),
                                  "created_at": now_iso()})
-        u = db().get(USERS, uid) or {}
-        start = max(now, datetime.fromisoformat(u["plan_until"])) if (
-            u.get("plan") == sub["plan"] and u.get("plan_until")) else now
-        until = start + (timedelta(days=31) if sub["period"] == "month" else timedelta(days=366)) + GRACE
+        # each payment buys one period, counted from the end of the period already paid (never from the grace)
+        paid_to = datetime.fromisoformat(sub["paid_until"]) if sub.get("paid_until") else now
+        period_end = add_period(max(now, paid_to), sub["period"])
+        until = period_end + GRACE
+        first = sub.get("status") != "active"
         db().update(SUBSCRIPTIONS, sub["id"], {"status": "active", "token": data.get("token") or sub.get("token"),
-                                               "last_payment_at": now_iso(), "paid_until": until.isoformat()})
-        if u:
+                                               "last_payment_at": now_iso(), "paid_until": period_end.isoformat()})
+        if first:
+            for old_id in sub.get("replaces") or []:  # plan switch: stop billing the old plan
+                old = db().get(SUBSCRIPTIONS, old_id)
+                if old and old.get("status") == "active":
+                    try:
+                        cancel_at_payfast(old)
+                    except HTTPException:
+                        log.exception("could not cancel replaced subscription %s", old_id)
+                        db().update(SUBSCRIPTIONS, old_id, {"status": "cancel_failed"})
+        if db().get(USERS, uid):
             db().update(USERS, uid, {"plan": sub["plan"], "plan_until": until.isoformat(),
                                      "subscription_id": sub["id"]})
         audit(uid, "billing.payment", {"plan": sub["plan"], "amount": data.get("amount_gross"), "pf": pid})
     elif status == "CANCELLED":
         db().update(SUBSCRIPTIONS, sub["id"], {"status": "cancelled", "cancelled_at": now_iso()})
         audit(uid, "billing.cancelled", {"plan": sub["plan"], "by": "payfast"})
+    else:
+        log.warning("payfast itn for %s with status %s (no change)", sub["id"], status)
+
+
+def add_period(start: datetime, period: str) -> datetime:
+    """One calendar month (clamped to the month's last day) or one year later."""
+    if period == "year":
+        try:
+            return start.replace(year=start.year + 1)
+        except ValueError:  # 29 February
+            return start.replace(year=start.year + 1, day=28)
+    y, m = (start.year + 1, 1) if start.month == 12 else (start.year, start.month + 1)
+    for day in (start.day, 30, 29, 28):
+        try:
+            return start.replace(year=y, month=m, day=day)
+        except ValueError:
+            continue
+    raise ValueError("unreachable")
 
 
 def subscription_out(s: dict) -> dict:
