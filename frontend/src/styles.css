@@ -521,3 +521,20 @@ select.input { appearance: auto; }
 /* reCAPTCHA runs invisibly; Google's notice is shown on the sign-in forms instead of the floating badge */
 .grecaptcha-badge { visibility: hidden !important; }
 .recaptcha-note { margin: 0; }
+
+/* Activity bar (uploads, analysis, rendering) */
+.activity-bar { padding: 10px 14px; border-radius: 14px; }
+/* Phones and tablets */
+@media (pointer: coarse) {
+  .input, textarea.input, select.input { font-size: 16px; } /* iOS zooms into anything smaller */
+  .vpill { height: 36px; min-width: 40px; }
+  .seg-toggle button { padding: 8px 14px; }
+  .btn.sm { min-height: 36px; }
+  .chip.click { padding-top: 6px; padding-bottom: 6px; }
+}
+@supports (padding: env(safe-area-inset-bottom)) {
+  .main, .editor { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  .storage-notice { margin-bottom: env(safe-area-inset-bottom); }
+}
+.ed-top { flex-wrap: wrap; }
+.ed-top .activity-bar { flex-basis: 100%; padding: 8px 4px 2px; background: none; border: 0; box-shadow: none; border-top: 1px solid var(--stroke); border-radius: 0; }

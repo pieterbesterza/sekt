@@ -249,7 +249,7 @@ export function WatchModal({ e, onClose }: { e: ExportItem; onClose: () => void 
         {e.file && <a className="btn primary sm" href={abs(e.file)}><Icon name="download" size={15} /> Download</a>}
         <button className="btn sm icon ghost" onClick={onClose}><Icon name="x" /></button>
       </div>
-      <video src={abs(e.watch)} controls autoPlay style={{ width: "100%", maxHeight: "72vh", borderRadius: 12, background: "#000" }} />
+      <video src={abs(e.watch)} controls autoPlay playsInline style={{ width: "100%", maxHeight: "72vh", borderRadius: 12, background: "#000" }} />
     </Modal>
   );
 }

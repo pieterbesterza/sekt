@@ -4,6 +4,7 @@ import { api, uploadFile } from "../api";
 import { useApp } from "../App";
 import { Icon } from "../components/Icon";
 import { WalletChip } from "../wallet/Wallet";
+import ActivityBar from "../editor/ActivityBar";
 import Bin from "../editor/Bin";
 import Chat from "../editor/Chat";
 import ExportModal from "../editor/ExportModal";
@@ -176,6 +177,7 @@ export default function Editor() {
         {exportJobs.length > 0 && <span className="chip cyan"><span className="spinner" style={{ width: 11, height: 11 }} /> Exporting {Math.round(exportJobs[0].progress * 100)}%</span>}
         <button className="btn sm" onClick={() => setBinOpen((b) => !b)} title="Toggle media bin"><Icon name="panel" size={16} /> Media</button>
         <button className="btn sm primary" onClick={() => setShowExport(true)} disabled={!st.current_version}><Icon name="download" size={15} /> Export</button>
+        <ActivityBar uploads={uploads} jobs={jobs} />
       </div>
 
       <div className={`ed-body ${binOpen ? "bin-open-sm" : "bin-closed"}`}>
