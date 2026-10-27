@@ -48,7 +48,18 @@ export default function App() {
   const [meError, setMeError] = useState("");
   const reloadMe = useCallback(async () => {
     try {
-      const r = await api<{ user: Me; models: Model[] }>("/api/me");
+      // network blips and servers waking up are retried quietly before we show an error
+      let r: { user: Me; models: Model[] } | null = null;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          r = await api<{ user: Me; models: Model[] }>("/api/me");
+          break;
+        } catch (e: any) {
+          const transient = !e?.status || e.status >= 500;
+          if (!transient || attempt >= 3) throw e;
+          await new Promise((ok) => setTimeout(ok, 800 * 2 ** attempt));
+        }
+      }
       setMe(r.user);
       setModels(r.models);
       setMeError("");
