@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
 import { api, downloadJson, fmtBytes } from "../api";
 import { useApp, type Me } from "../App";
 import { Icon } from "../components/Icon";
 import Modal from "../components/Modal";
+import BillingSection from "./BillingSection";
 import { logOut } from "../firebase";
 
 type Usage = { spent_today: number; cap: number; days: { day: string; requests: number; cost_usd: number; input_tokens: number; output_tokens: number }[]; storage_bytes: number; storage_limit: number };
@@ -115,11 +115,7 @@ export default function Settings() {
           <p className="tiny faint">Estimates use Anthropic's list prices. Your Anthropic console shows what you're actually billed.</p>
         </section>
 
-        <section className="glass pad col" style={{ gap: 12 }}>
-          <div className="row"><Icon name="sparkles" /><h2 className="grow">Plan</h2><span className="chip violet">{me.plan === "free" ? "Free beta" : me.plan}</span></div>
-          <p className="muted small">You're on the free beta: AI editing uses your own Anthropic key. Creator and Pro plans with AI editing included are coming soon.</p>
-          <div className="row"><Link className="btn" to="/pricing">See plans</Link></div>
-        </section>
+        <BillingSection />
 
         <section className="glass pad col" style={{ gap: 12 }}>
           <div className="row"><Icon name="database" /><h2 className="grow">Your data</h2></div>

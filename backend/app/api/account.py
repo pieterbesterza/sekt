@@ -12,8 +12,8 @@ from ..ai.anthropic_planner import MODELS, PlannerKeyError, validate_key
 from ..config import PRIVACY_VERSION, TERMS_VERSION, settings
 from ..jobs import request_cancel
 from ..security import audit, client_ip, consent_ok, current_user, limiter, signed_in
-from ..store import (ASSETS, EMAIL_CODES, EXPORTS, JOBS, MESSAGES, PROJECTS, USAGE, USERS, VERSIONS, db, newest,
-                     now_iso)
+from ..store import (ASSETS, EMAIL_CODES, EXPORTS, JOBS, MESSAGES, PROJECTS, SUBSCRIPTIONS, USAGE, USERS, VERSIONS,
+                     db, newest, now_iso)
 from ..storage import storage
 from ..plans import plan_for
 from .common import export_out, spend_today, today, user_storage_bytes
@@ -183,6 +183,10 @@ def delete_account(body: DeleteIn, request: Request, u: dict = Depends(signed_in
     if body.confirm.strip().upper() != "DELETE":
         raise HTTPException(400, 'Type DELETE to confirm.')
     uid = u["id"]
+    from .billing import cancel_at_payfast  # stop future charges first; payment records are kept for tax law
+    for s in db().query(SUBSCRIPTIONS, uid=uid):
+        if s.get("status") == "active":
+            cancel_at_payfast(s)
     for p in db().query(PROJECTS, uid=uid):
         delete_project_data(uid, p["id"])
     for coll in (USAGE, JOBS):

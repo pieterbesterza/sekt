@@ -3,22 +3,40 @@ import { Link } from "react-router-dom";
 import { api } from "../api";
 import { useApp } from "../App";
 import { Icon } from "../components/Icon";
+import { rand, startCheckout } from "../billing";
 
 type Plan = {
-  id: string; name: string; tagline: string; price_month: number; price_year: number; features: string[]; highlight: boolean;
+  id: string; name: string; tagline: string; price_month: number; price_year: number; price_zar_month: number;
+  price_zar_year: number; features: string[]; highlight: boolean;
 };
 
 export default function Pricing() {
-  const { me, signedIn } = useApp();
+  const { me, signedIn, toast } = useApp();
   const [plans, setPlans] = useState<Plan[]>([]);
   const [billing, setBilling] = useState(false);
   const [yearly, setYearly] = useState(true);
+  const [mode, setMode] = useState("sandbox");
+  const [busy, setBusy] = useState("");
   useEffect(() => {
-    api<{ plans: Plan[]; billing_enabled: boolean }>("/api/plans")
-      .then((r) => { setPlans(r.plans); setBilling(r.billing_enabled); })
+    api<{ plans: Plan[]; billing_enabled: boolean; payfast_mode: string }>("/api/plans")
+      .then((r) => { setPlans(r.plans); setBilling(r.billing_enabled); setMode(r.payfast_mode); })
       .catch(() => {});
   }, []);
   const current = me?.plan ?? "free";
+  const canBuy = billing || !!me?.is_admin; // admins can test before launch
+  const testing = !billing && canBuy;
+  const buy = async (plan: string) => {
+    setBusy(plan);
+    try {
+      await startCheckout(plan, yearly ? "year" : "month");
+    } catch (e: any) {
+      toast(e.message, "error");
+      setBusy("");
+    }
+  };
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("billing") === "cancelled") toast("Checkout cancelled. You haven't been charged.");
+  }, [toast]);
 
   return (
     <div className="pricing-page">
@@ -34,7 +52,8 @@ export default function Pricing() {
       <div className="plan-grid">
         {plans.map((p) => {
           const free = p.price_month === 0;
-          const perMonth = yearly ? p.price_year / 12 : p.price_month;
+          const perMonth = yearly ? p.price_zar_year / 12 : p.price_zar_month;
+          const usd = yearly ? p.price_year / 12 : p.price_month;
           const isCurrent = signedIn && current === p.id;
           return (
             <section key={p.id} className={`glass plan-card ${p.highlight ? "highlight" : ""}`} aria-label={`${p.name} plan`}>
@@ -42,14 +61,15 @@ export default function Pricing() {
               <h2>{p.name}</h2>
               <p className="muted small">{p.tagline}</p>
               <div className="plan-price">
-                <span className="amount">${Number.isInteger(perMonth) ? perMonth : perMonth.toFixed(2)}</span>
-                <span className="muted small">{free ? "forever, during the beta" : "/ month"}</span>
+                <span className="amount">{rand(perMonth)}</span>
+                <span className="muted small">{free ? "forever, during the beta" : `/ month · about $${usd}`}</span>
               </div>
-              <div className="tiny faint plan-billed">{free ? "No card needed" : yearly ? `$${p.price_year} billed yearly` : "Billed monthly · cancel any time"}</div>
+              <div className="tiny faint plan-billed">{free ? "No card needed" : yearly ? `${rand(p.price_zar_year)} billed yearly` : "Billed monthly · cancel any time"}</div>
               {isCurrent ? <button className="btn" disabled>Your plan</button>
                 : free ? (signedIn ? <button className="btn" disabled>Included</button> : <Link className="btn" to="/signup">Start free</Link>)
-                : <button className={`btn ${p.highlight ? "primary" : ""}`} disabled={!billing} title={billing ? undefined : "Coming soon"}>
-                    {billing ? `Upgrade to ${p.name}` : "Coming soon"}
+                : !signedIn && billing ? <Link className={`btn ${p.highlight ? "primary" : ""}`} to="/signup">Get {p.name}</Link>
+                : <button className={`btn ${p.highlight ? "primary" : ""}`} disabled={!canBuy || !!busy} title={canBuy ? undefined : "Coming soon"} onClick={() => buy(p.id)}>
+                    {busy === p.id ? <span className="spinner" /> : !canBuy ? "Coming soon" : testing ? `Test checkout (${mode})` : `Upgrade to ${p.name}`}
                   </button>}
               <ul className="plan-features">
                 {p.features.map((f) => <li key={f}><Icon name="check" size={15} /> <span>{f}</span></li>)}
@@ -61,7 +81,7 @@ export default function Pricing() {
       <div className="pricing-notes muted small">
         <p><b>What's an AI edit?</b> One request the AI plans for you, such as "make a 30-second highlight with music". Simple commands like "make it vertical", "add captions" or "undo" don't use any. Failed renders never count.</p>
         <p><b>Bring your own key on any plan.</b> If you add your own Anthropic key, AI edits run on your key and don't use your plan's allowance.</p>
-        <p>Prices are in US dollars. Local taxes may apply at checkout.</p>
+        <p>Prices are in South African rand; dollar amounts are approximate. Payments are processed securely by PayFast. We never see your card number. Cancel any time in Settings: your plan stays active until the end of the period you've paid for.</p>
       </div>
     </div>
   );

@@ -101,8 +101,15 @@ class Settings:
     smtp_password: str = _env("SEKT_SMTP_PASSWORD")
     mail_from: str = _env("SEKT_MAIL_FROM", "SEKT <no-reply@sektvideo.com>")
 
-    # Paid plans are listed on /pricing but can't be bought until this is switched on
+    # Paid plans are listed on /pricing but can't be bought until this is switched on (admins can always test in
+    # the PayFast sandbox)
     billing_enabled: bool = _env("SEKT_BILLING", "0") == "1"
+    public_api: str = _env("SEKT_PUBLIC_API", "http://127.0.0.1:5077")  # where PayFast posts payment notifications
+    payfast_mode: str = _env("SEKT_PAYFAST", "sandbox")  # sandbox | live
+    # Live values come from Secret Manager; the defaults are PayFast's public sandbox merchant
+    payfast_merchant_id: str = _env("SEKT_PAYFAST_MERCHANT_ID", "10000100")
+    payfast_merchant_key: str = _env("SEKT_PAYFAST_MERCHANT_KEY", "46f0cd694581a")
+    payfast_passphrase: str = _env("SEKT_PAYFAST_PASSPHRASE", "jt7NOE43FZPn")
 
     ffmpeg_timeout: int = int(_env("SEKT_FFMPEG_TIMEOUT", "3000"))
     auth_mode: str = _env("SEKT_AUTH", "firebase")  # firebase | test

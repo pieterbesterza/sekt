@@ -14,6 +14,7 @@ BUCKET=sekt-ai.firebasestorage.app
 REPO=$R-docker.pkg.dev/$P/sekt/app
 WORKER_URL=https://sekt-worker-$NUM.$R.run.app
 API_URL=https://sekt-api-$NUM.$R.run.app
+PAYFAST_MODE=${PAYFAST_MODE:-sandbox}  # sandbox | live (live needs the payfast-* secrets)
 ORIGINS="https://sektvideo.com,https://www.sektvideo.com,https://sekt-ai.web.app,https://sekt-ai.firebaseapp.com"
 
 if [[ "${1:-}" != "--no-build" ]]; then
@@ -42,13 +43,16 @@ gcloud run services add-iam-policy-binding sekt-worker --project $P --region $R 
 # Email verification codes switch on once the SMTP password secret exists (until then: Firebase's link)
 API_SECRETS=$SECRETS
 if gcloud secrets describe sekt-smtp-password --project $P >/dev/null 2>&1; then
-  API_SECRETS="$SECRETS,SEKT_SMTP_PASSWORD=sekt-smtp-password:latest"
+  API_SECRETS="$API_SECRETS,SEKT_SMTP_PASSWORD=sekt-smtp-password:latest"
+fi
+if [[ $PAYFAST_MODE == live ]]; then
+  API_SECRETS="$API_SECRETS,SEKT_PAYFAST_MERCHANT_ID=payfast-merchant-id:latest,SEKT_PAYFAST_MERCHANT_KEY=payfast-merchant-key:latest,SEKT_PAYFAST_PASSPHRASE=payfast-passphrase:latest"
 fi
 
 # API: public, light, scales to zero
 gcloud run deploy sekt-api "${COMMON[@]}" --set-secrets "$API_SECRETS" --allow-unauthenticated \
   --cpu 1 --memory 2Gi --concurrency 20 --timeout 300 --cpu-boost \
-  --set-env-vars "^|^SEKT_ROLE=api|SEKT_SERVICE_ACCOUNT=$SA|SEKT_WORKER_URL=$WORKER_URL|SEKT_BUCKET=$BUCKET|SEKT_ORIGINS=$ORIGINS" \
+  --set-env-vars "^|^SEKT_ROLE=api|SEKT_SERVICE_ACCOUNT=$SA|SEKT_WORKER_URL=$WORKER_URL|SEKT_BUCKET=$BUCKET|SEKT_ORIGINS=$ORIGINS|SEKT_PUBLIC_API=$API_URL|SEKT_PAYFAST=$PAYFAST_MODE" \
   --quiet
 
 # Website
@@ -59,7 +63,7 @@ img-src 'self' data: blob: $API_URL https://storage.googleapis.com https://*.goo
 media-src 'self' blob: $API_URL https://storage.googleapis.com; \
 connect-src 'self' $API_URL https://storage.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com; \
 frame-src https://sekt-ai.firebaseapp.com https://accounts.google.com https://apis.google.com; \
-frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+frame-ancestors 'none'; base-uri 'self'; form-action 'self' https://sandbox.payfast.co.za https://www.payfast.co.za; object-src 'none'"
 cat > firebase.json <<EOF
 {
   "firestore": {"rules": "deploy/firestore.rules", "indexes": "deploy/firestore.indexes.json"},
