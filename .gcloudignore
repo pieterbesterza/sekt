@@ -1,13 +1,14 @@
 # Only what the image needs goes to Cloud Build. Never upload secrets or footage.
+# Folder patterns start with / so they only match at the top level (backend/app/data must be uploaded).
 .git
 .gitignore
-.private/
-.venv/
-.tools/
-data/
-samples/
-frontend/
-scripts/
+/.private/
+/.venv/
+/.tools/
+/data/
+/samples/
+/frontend/
+/scripts/
 **/__pycache__/
 **/.pytest_cache/
 backend/tests/

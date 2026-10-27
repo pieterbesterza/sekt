@@ -45,14 +45,18 @@ export default function App() {
   const [ready, setReady] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
 
+  const [meError, setMeError] = useState("");
   const reloadMe = useCallback(async () => {
     try {
       const r = await api<{ user: Me; models: Model[] }>("/api/me");
       setMe(r.user);
       setModels(r.models);
+      setMeError("");
       return r.user;
-    } catch {
+    } catch (e: any) {
       setMe(null);
+      // signed in with Google/email but our server couldn't load the account: say so, don't bounce to sign-in
+      setMeError(e?.status === 401 ? "" : e?.message || "Something went wrong.");
       return null;
     }
   }, []);
@@ -73,6 +77,7 @@ export default function App() {
   }, []);
 
   if (!ready) return <><Aurora /><div className="boot"><Logo size={40} /></div></>;
+  if (signedIn && !me && meError) return <><Aurora /><AccountError message={meError} retry={reloadMe} /></>;
   const gate = !signedIn || !me ? "out" : (me.require_verified && !me.email_verified) ? "verify" : !me.consent_ok ? "consent" : "in";
 
   const app = (el: ReactNode) => gate === "in" ? el : <Navigate to={gate === "out" ? "/login" : gate === "verify" ? "/verify" : "/welcome"} replace />;
@@ -114,6 +119,24 @@ export default function App() {
         ))}
       </div>
     </AppCtx.Provider>
+  );
+}
+
+function AccountError({ message, retry }: { message: string; retry: () => Promise<Me | null> }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="public center-page">
+      <div className="glass strong gate">
+        <Logo size={32} />
+        <h1 style={{ marginTop: 18 }}>We couldn't load your account</h1>
+        <p className="muted">You're signed in, but SEKT couldn't load your account just now. This is on our side. Please try again in a moment.</p>
+        <p className="tiny faint">Details: {message}</p>
+        <div className="row" style={{ marginTop: 18 }}>
+          <button className="btn primary" disabled={busy} onClick={async () => { setBusy(true); await retry(); setBusy(false); }}>{busy ? <span className="spinner" /> : "Try again"}</button>
+          <button className="btn ghost" onClick={() => logOut()}>Sign out</button>
+        </div>
+      </div>
+    </div>
   );
 }
 

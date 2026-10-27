@@ -55,9 +55,15 @@ def create_app(workers: bool = True, store=None) -> FastAPI:  # noqa: ANN001
         return resp
 
     @app.get("/api/health")
-    def health() -> dict:
+    def health() -> JSONResponse:
+        """Also checks the files the app ships with, so a deploy that left one out fails loudly (deploy.sh)."""
+        from . import credits
         from .media.ffmpeg import available
-        return {"ok": True, "ffmpeg": available(), "role": settings.role, "backend": settings.backend}
+        from .music import MANIFEST
+        missing = [p.name for p in (credits.DISPOSABLE_LIST, MANIFEST) if not p.exists()]
+        ok = not missing
+        return JSONResponse({"ok": ok, "ffmpeg": available(), "role": settings.role, "backend": settings.backend,
+                             "missing_files": missing}, status_code=200 if ok else 500)
 
     if settings.role in ("api", "all"):
         for r in (account.router, verify.router, billing.router, projects.router, editor.router, media.router,

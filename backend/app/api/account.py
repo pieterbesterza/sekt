@@ -36,10 +36,21 @@ def user_out(u: dict) -> dict:
     }
 
 
+def safe_balance(u: dict, ip: str) -> dict | None:
+    """Credits for the account response. A credits problem must never stop someone signing in."""
+    if not settings.anthropic_key:
+        return None
+    try:
+        return credits.balance(u, ip)
+    except Exception:  # noqa: BLE001
+        log.exception("credits balance failed for %s", u.get("id"))
+        return None
+
+
 @router.get("/me")
 def me(request: Request, u: dict = Depends(signed_in)) -> dict:
     out = user_out(u)
-    out["credits"] = credits.balance(u, client_ip(request)) if settings.anthropic_key and consent_ok(u) else None
+    out["credits"] = safe_balance(u, client_ip(request)) if consent_ok(u) else None
     return {"user": out, "models": [{"id": k, "label": MODELS[k][0], "credits": c}
                                     for k, c in credits.MODEL_COST.items()]}
 
@@ -63,7 +74,7 @@ def consent(body: ConsentIn, request: Request, u: dict = Depends(signed_in)) -> 
     audit(u["id"], "consent.accepted", {"terms": TERMS_VERSION, "privacy": PRIVACY_VERSION}, client_ip(request))
     u["consent"] = c
     out = user_out(u)
-    out["credits"] = credits.balance(u, client_ip(request)) if settings.anthropic_key else None
+    out["credits"] = safe_balance(u, client_ip(request))
     return {"user": out}
 
 

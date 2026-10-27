@@ -67,10 +67,17 @@ def canonical_email(email: str) -> str:
     return f"{local}@{domain}"
 
 
+DISPOSABLE_LIST = Path(__file__).parent / "data" / "disposable_domains.txt"
+
+
 @lru_cache(maxsize=1)
 def _disposable() -> frozenset[str]:
-    path = Path(__file__).parent / "data" / "disposable_domains.txt"
-    return frozenset(line.strip() for line in path.read_text().splitlines() if line.strip() and not line.startswith("#"))
+    try:
+        text = DISPOSABLE_LIST.read_text()
+    except OSError:  # never let a missing data file break sign-in; /api/health reports it
+        log.error("disposable email list missing at %s", DISPOSABLE_LIST)
+        return frozenset()
+    return frozenset(line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#"))
 
 
 def is_disposable(email: str) -> bool:

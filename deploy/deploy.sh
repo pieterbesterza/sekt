@@ -20,6 +20,11 @@ OWN_AUTH_DOMAIN=${OWN_AUTH_DOMAIN:-1}  # Google sign-in runs on sektvideo.com (r
 ORIGINS="https://sektvideo.com,https://www.sektvideo.com,https://sekt-ai.web.app,https://sekt-ai.firebaseapp.com"
 
 if [[ "${1:-}" != "--no-build" ]]; then
+  # every file the backend ships with must be in the upload (a missing data file once broke sign-in)
+  UPLOAD=$(gcloud meta list-files-for-upload .)
+  for f in $(git ls-files backend/app assets | grep -v '\.md$'); do
+    grep -qxF "$f" <<<"$UPLOAD" || { echo "✘ $f would be left out of the deploy (check .gcloudignore)"; exit 1; }
+  done
   TAG=$(git rev-parse --short HEAD)-$(date +%Y%m%d%H%M)
   gcloud builds submit --project $P --region $R --tag $REPO:$TAG --timeout=40m . < /dev/null
   IMG=$REPO:$TAG
@@ -106,4 +111,10 @@ EOF
 ADC=$HOME/.config/gcloud/application_default_credentials.json
 [[ -f $ADC && -z "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]] && export GOOGLE_APPLICATION_CREDENTIALS=$ADC
 npx --yes firebase-tools@14 deploy --project $P --only hosting,firestore:rules,storage --non-interactive
+# smoke test: the API must report healthy (it checks its bundled data files too)
+for i in 1 2 3; do
+  CODE=$(curl -s -o /tmp/sekt-health.json -w "%{http_code}" "$API_URL/api/health") && [[ $CODE == 200 ]] && break
+  sleep 5
+done
+if [[ $CODE != 200 ]]; then echo "✘ API health check failed ($CODE): $(cat /tmp/sekt-health.json)"; exit 1; fi
 echo "✔ Deployed. Website: https://$P.web.app  API: $API_URL"
