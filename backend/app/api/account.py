@@ -68,14 +68,15 @@ def consent(body: ConsentIn, request: Request, u: dict = Depends(signed_in)) -> 
         raise HTTPException(400, "You need to accept both documents to continue.")
     if body.terms_version != TERMS_VERSION or body.privacy_version != PRIVACY_VERSION:
         raise HTTPException(409, "The documents changed while you were reading. Reload and try again.")
+    first = not u.get("consent") and not u.get("first_consent_at")  # a brand-new account, not a re-acceptance
     c = {"terms_version": TERMS_VERSION, "privacy_version": PRIVACY_VERSION,
          "at": now_iso(), "ip": client_ip(request), "user_agent": request.headers.get("user-agent", "")[:200]}
-    db().update(USERS, u["id"], {"consent": c})
+    db().update(USERS, u["id"], {"consent": c, **({"first_consent_at": c["at"]} if first else {})})
     audit(u["id"], "consent.accepted", {"terms": TERMS_VERSION, "privacy": PRIVACY_VERSION}, client_ip(request))
     u["consent"] = c
     out = user_out(u)
     out["credits"] = safe_balance(u, client_ip(request))
-    return {"user": out}
+    return {"user": out, "new_account": first}  # the page reports a sign-up to Google Ads (with cookie consent)
 
 
 class SettingsIn(BaseModel):

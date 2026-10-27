@@ -234,3 +234,12 @@ def test_apply_style_creates_an_undoable_version(client, monkeypatch, index):
     assert r["current_version"] == 1 and r["messages"][-1]["data"]["style"] == "cinematic"
     r = client.post(f"/api/projects/{pid}/style", headers=h, json={"style": "talking"}).json()
     assert r["current_version"] == 2 and r["messages"][-1]["data"]["previous"] == 1
+
+
+def test_consent_reports_a_new_account_only_once(client):
+    h = {"Authorization": "Bearer test:nina:nina@example.com"}
+    client.get("/api/me", headers=h)
+    body = {"accept_terms": True, "accept_privacy": True, "terms_version": TERMS_VERSION,
+            "privacy_version": PRIVACY_VERSION}
+    assert client.post("/api/consent", headers=h, json=body).json()["new_account"] is True
+    assert client.post("/api/consent", headers=h, json=body).json()["new_account"] is False  # re-acceptance

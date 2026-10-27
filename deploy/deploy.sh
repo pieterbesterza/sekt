@@ -75,13 +75,14 @@ gcloud run deploy sekt-api "${COMMON[@]}" --set-secrets "$API_SECRETS" --allow-u
 
 # Website
 # OWN_AUTH_DOMAIN=1 once https://sektvideo.com/__/auth/handler is on the Google OAuth client's redirect URIs
-(cd frontend && VITE_API_BASE=$API_URL VITE_OWN_AUTH_DOMAIN=${OWN_AUTH_DOMAIN:-0} npm run build)
-CSP="default-src 'self'; script-src 'self' https://apis.google.com https://www.gstatic.com https://www.google.com https://www.recaptcha.net; \
+# GADS_SIGNUP_LABEL: the "Sign-up" conversion action's label from Google Ads (the part after "AW-…/")
+(cd frontend && VITE_API_BASE=$API_URL VITE_OWN_AUTH_DOMAIN=${OWN_AUTH_DOMAIN:-0} VITE_GADS_SIGNUP_LABEL=${GADS_SIGNUP_LABEL:-} npm run build)
+CSP="default-src 'self'; script-src 'self' https://apis.google.com https://www.gstatic.com https://www.google.com https://www.recaptcha.net https://www.googletagmanager.com https://www.googleadservices.com https://googleads.g.doubleclick.net; \
 style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; \
-img-src 'self' data: blob: $API_URL https://storage.googleapis.com https://*.googleusercontent.com; \
+img-src 'self' data: blob: $API_URL https://storage.googleapis.com https://*.googleusercontent.com https://www.googletagmanager.com https://googleads.g.doubleclick.net https://www.google.com https://www.google.co.za https://www.google.co.uk https://www.google.ie https://www.google.ca https://www.google.com.au https://www.google.co.nz; \
 media-src 'self' blob: $API_URL https://storage.googleapis.com; \
-connect-src 'self' $API_URL https://storage.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://www.google.com https://recaptchaenterprise.googleapis.com; \
-frame-src https://sekt-ai.firebaseapp.com https://sektvideo.com https://www.sektvideo.com https://accounts.google.com https://apis.google.com https://www.google.com https://recaptcha.google.com https://www.recaptcha.net; \
+connect-src 'self' $API_URL https://storage.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://www.google.com https://recaptchaenterprise.googleapis.com https://www.googletagmanager.com https://*.doubleclick.net https://www.googleadservices.com https://pagead2.googlesyndication.com; \
+frame-src https://sekt-ai.firebaseapp.com https://sektvideo.com https://www.sektvideo.com https://accounts.google.com https://apis.google.com https://www.google.com https://recaptcha.google.com https://www.recaptcha.net https://td.doubleclick.net https://www.googletagmanager.com; \
 frame-ancestors 'none'; base-uri 'self'; form-action 'self' https://sandbox.payfast.co.za https://www.payfast.co.za; object-src 'none'"
 cat > firebase.json <<EOF
 {

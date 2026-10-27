@@ -46,7 +46,7 @@ CURSOR_JS = r"""
     requestAnimationFrame(() => { r.style.transform = 'scale(1.8)'; r.style.opacity = '0'; });
     setTimeout(() => r.remove(), 600);
   };
-  try { localStorage.setItem('sekt-storage-notice', '1'); } catch (e) {}
+  try { localStorage.setItem('sekt-cookie-choice','essential'); } catch (e) {}
 })();
 """
 
@@ -184,7 +184,7 @@ async def run(out: Path) -> None:
             await b.call("Emulation.setDeviceMetricsOverride", width=W, height=H, deviceScaleFactor=1, mobile=False)
             await b.call("Page.addScriptToEvaluateOnNewDocument", source=CURSOR_JS)
             await b.goto(f"{BASE}/", 1)
-            await b.js("localStorage.clear(); localStorage.setItem('sekt-storage-notice','1')")
+            await b.js("localStorage.clear(); localStorage.setItem('sekt-cookie-choice','essential')")
             await b.goto(f"{BASE}/", 3)
             await b.call("Page.startScreencast", format="jpeg", quality=88, maxWidth=W, maxHeight=H, everyNthFrame=1)
             await asyncio.sleep(0.5)

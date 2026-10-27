@@ -4,6 +4,7 @@ import { useApp, type Me } from "../App";
 import { Icon } from "../components/Icon";
 import Modal from "../components/Modal";
 import BillingSection from "./BillingSection";
+import { cookieChoice, setCookieChoice } from "../consent";
 import { Link } from "react-router-dom";
 import { logOut } from "../firebase";
 
@@ -77,6 +78,8 @@ export default function Settings() {
 
         <BillingSection />
 
+        <CookieSettings />
+
         <section className="glass pad col" style={{ gap: 12 }}>
           <div className="row"><Icon name="database" /><h2 className="grow">Your data</h2></div>
           {usage && <div className="small muted">Storage used: {fmtBytes(usage.storage_bytes)} of {fmtBytes(usage.storage_limit)} (your plan's limit). Download your exports: original uploads are deleted after a while (7 days on Free, 30 on paid plans).</div>}
@@ -102,3 +105,19 @@ export default function Settings() {
   );
 }
 
+
+function CookieSettings() {
+  const { toast } = useApp();
+  const [choice, setChoice] = useState(cookieChoice());
+  const pick = (c: "ads" | "essential") => { setCookieChoice(c); setChoice(c); toast("Cookie choice saved", "ok"); };
+  return (
+    <section className="glass pad col" style={{ gap: 12 }}>
+      <div className="row"><Icon name="eye" /><h2 className="grow">Cookies</h2></div>
+      <p className="muted small">Essential storage keeps you signed in and is always on. Advertising cookies (Google Ads) only help us see which of our ads lead to sign-ups. <Link to="/legal/cookies">Details</Link></p>
+      <div className="row wrap" style={{ gap: 8 }}>
+        <button className={`btn sm ${choice === "essential" || !choice ? "primary" : ""}`} onClick={() => pick("essential")}>Essential only</button>
+        <button className={`btn sm ${choice === "ads" ? "primary" : ""}`} onClick={() => pick("ads")}>Allow advertising cookies</button>
+      </div>
+    </section>
+  );
+}

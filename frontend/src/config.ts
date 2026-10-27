@@ -18,6 +18,11 @@ export const firebaseConfig = {
 // Where the API lives. Empty = same origin (local development, where FastAPI serves the app).
 export const API_BASE: string = (import.meta.env.VITE_API_BASE as string | undefined) ?? "";
 
+// Google Ads (loaded only after cookie consent, see consent.ts). The sign-up label comes from the "Sign-up"
+// conversion action in Google Ads (Goals → Conversions → the action → Tag setup: send_to "AW-…/<label>").
+export const GADS_ID = "AW-18519248545";
+export const GADS_SIGNUP_LABEL: string = (import.meta.env.VITE_GADS_SIGNUP_LABEL as string | undefined) ?? "";
+
 export const BRAND = {
   name: "SEKT",
   domain: "sektvideo.com",

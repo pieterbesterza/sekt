@@ -6,6 +6,9 @@ import Logo from "./components/Logo";
 import { LimitUpsell, SidebarUpsell } from "./components/Upsell";
 import { BRAND } from "./config";
 import { auth, logOut, onAuth, redirectResult } from "./firebase";
+import { cookieChoice, initConsent, onCookieChoice, setCookieChoice } from "./consent";
+
+initConsent();
 import Admin from "./pages/Admin";
 import AuthPage from "./pages/Auth";
 import Dashboard from "./pages/Dashboard";
@@ -193,18 +196,16 @@ function Public({ children }: { children: ReactNode }) {
 }
 
 function StorageNotice() {
-  const [hidden, setHidden] = useState(() => {
-    try {
-      return localStorage.getItem("sekt-storage-notice") === "1";
-    } catch {
-      return false;
-    }
-  });
-  if (hidden) return null;
+  const [choice, setChoice] = useState(cookieChoice());
+  useEffect(() => onCookieChoice(setChoice), []);
+  if (choice) return null;
   return (
-    <div className="glass strong storage-notice" role="region" aria-label="Storage notice">
-      <span className="small">We only use essential storage to keep you signed in. No advertising or tracking cookies. <Link to="/legal/cookies">Details</Link></span>
-      <button className="btn sm" onClick={() => { try { localStorage.setItem("sekt-storage-notice", "1"); } catch { /* private mode */ } setHidden(true); }}>OK</button>
+    <div className="glass strong storage-notice" role="region" aria-label="Cookie notice">
+      <span className="small">We use essential storage to keep you signed in. With your OK, we also use Google Ads cookies to see which of our ads work. <Link to="/legal/cookies">Details</Link></span>
+      <div className="row" style={{ gap: 8, flex: "none" }}>
+        <button className="btn sm ghost" onClick={() => setCookieChoice("essential")}>Essential only</button>
+        <button className="btn sm primary" onClick={() => setCookieChoice("ads")}>Accept</button>
+      </div>
     </div>
   );
 }

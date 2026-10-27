@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Bump these when the legal text changes; users are asked to accept again.
 TERMS_VERSION = "2026-10-27"
-PRIVACY_VERSION = "2026-10-27"
+PRIVACY_VERSION = "2026-10-27b"
 
 
 def _env(name: str, default: str = "") -> str:

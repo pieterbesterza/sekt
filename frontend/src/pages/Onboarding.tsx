@@ -4,6 +4,7 @@ import { api } from "../api";
 import { Footer, useApp, type Me } from "../App";
 import { Icon } from "../components/Icon";
 import Logo from "../components/Logo";
+import { trackSignup } from "../consent";
 import { logOut, refreshUser, sendVerificationLink } from "../firebase";
 
 type SendResult = { sent: boolean; verified?: boolean; email?: string; retry_in?: number };
@@ -154,9 +155,10 @@ export function Welcome() {
   const accept = async () => {
     setBusy(true);
     try {
-      const r = await api<{ user: Me }>("/api/consent", {
+      const r = await api<{ user: Me; new_account?: boolean }>("/api/consent", {
         body: { accept_terms: terms, accept_privacy: privacy, terms_version: me.terms_version, privacy_version: me.privacy_version },
       });
+      if (r.new_account) trackSignup(); // Google Ads, only if cookies were accepted
       setMe(r.user);
       toast("Welcome to SEKT!", "ok");
     } catch (e: any) {

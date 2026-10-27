@@ -69,7 +69,7 @@ export const terms: Doc = {
 
 export const privacy: Doc = {
   title: "Privacy Policy",
-  version: "2026-10-27",
+  version: "2026-10-27b",
   intro: `This policy explains what personal information ${OP} collects through SEKT, why, who we share it with and your rights. We are the "responsible party" under the Protection of Personal Information Act 4 of 2013 (POPIA) and the "controller" under the GDPR where it applies.`,
   sections: [
     { h: "1. Contact", p: [
@@ -89,12 +89,14 @@ export const privacy: Doc = {
       "To provide the Service you asked for, such as analysing, editing, previewing and exporting your videos (performance of our contract with you).",
       "To keep SEKT safe and lawful: preventing abuse, enforcing limits, handling copyright notices and reports, and meeting legal duties such as reporting child sexual abuse material (legal obligation and legitimate interests).",
       "To communicate with you about your account and important changes (contract and legitimate interests).",
-      "We do not sell personal information, show ads, or use your content to train AI models.",
+      "Only if you allow it in the cookie notice: to measure which of our Google ads lead to sign-ups, so we stop paying for ads that don't work (your consent, which you can withdraw at any time in Settings).",
+      "We do not sell personal information, show ads inside SEKT, or use your content to train AI models.",
     ] },
     { h: "4. Who we share it with", p: [
       "Google (Google Cloud and Firebase) hosts the Service: website, sign-in, database, file storage and processing. Your data is stored in Google's United States (us-central1) region.",
       "Anthropic receives your edit requests, edit plans, transcripts and footage summaries (not video files) when you use AI editing, as our service provider under our agreement with them.",
       "PayFast (Network International) processes payments for paid plans and credit packs. It receives what you enter at checkout and your email address.",
+      "Google Ads, only if you accept advertising cookies: Google's tag records that you arrived from one of our ads and whether you then created an account. Google receives your IP address, browser details and an ad-click identifier, under Google's privacy policy. It never receives your videos, projects or email address from us.",
       "Authorities, when the law requires it, for example to report illegal content or respond to a valid legal order.",
       "Professional advisers (such as lawyers), under confidentiality, if needed to protect our rights.",
     ] },
@@ -115,7 +117,7 @@ export const privacy: Doc = {
       "We use encryption in transit (HTTPS) and at rest, encrypt sensitive values with a separate key, require verified email addresses, apply strict access checks so that only you can reach your projects, and limit internal access to what's necessary. No system is perfectly secure. If a breach affects you, we will notify you and the Information Regulator as POPIA requires.",
     ] },
     { h: "10. Cookies and similar storage", p: [
-      "We only use essential storage, to keep you signed in. See the Cookies notice for details.",
+      "We use essential storage to keep you signed in. With your permission we also use Google Ads cookies to measure our advertising; without it, they are never loaded. See the Cookies notice for details.",
     ] },
     { h: "11. Changes", p: [
       "If we change this policy materially, we'll ask you to review it before you continue.",
@@ -152,12 +154,17 @@ export const aup: Doc = {
 
 export const cookies: Doc = {
   title: "Cookies & storage notice",
-  version: "2026-10-27",
-  intro: "SEKT uses no advertising, tracking or analytics cookies.",
+  version: "2026-10-27b",
+  intro: "SEKT uses essential storage to work. Advertising cookies are only used if you say yes.",
   sections: [
-    { h: "What we store in your browser", p: [
-      "Sign-in session (Firebase Authentication, stored in your browser's local storage/IndexedDB). This is essential: it keeps you signed in.",
-      "A small note that you dismissed the storage notice, and similar interface preferences.",
+    { h: "Essential (always on)", p: [
+      "Sign-in session (Firebase Authentication, stored in your browser's local storage/IndexedDB). It keeps you signed in.",
+      "Your cookie choice, and small interface preferences such as a dismissed banner.",
+      "Bot protection on sign-up and sign-in (Google reCAPTCHA), which protects accounts from automated abuse.",
+    ] },
+    { h: "Advertising measurement (only with your consent)", p: [
+      "If you choose \"Accept\" in the cookie notice, we load Google's tag (Google Ads). It sets cookies such as _gcl_au and reads Google's ad-click identifier, so we can see which of our ads led to a new account. These cookies last up to 90 days.",
+      "If you choose \"Essential only\", Google's tag is never loaded. You can change your choice at any time under Settings → Cookies.",
     ] },
     { h: "Third parties", p: [
       "If you use \"Continue with Google\", Google's sign-in window may set its own cookies under Google's privacy policy.",
