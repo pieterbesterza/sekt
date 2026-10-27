@@ -98,5 +98,8 @@ cat > firebase.json <<EOF
   }
 }
 EOF
+# firebase-tools uses the gcloud application-default login (its own login token expires)
+ADC=$HOME/.config/gcloud/application_default_credentials.json
+[[ -f $ADC && -z "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]] && export GOOGLE_APPLICATION_CREDENTIALS=$ADC
 npx --yes firebase-tools@14 deploy --project $P --only hosting,firestore:rules,storage --non-interactive
 echo "✔ Deployed. Website: https://$P.web.app  API: $API_URL"
