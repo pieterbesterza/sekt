@@ -1,5 +1,5 @@
 """Hands-on editing and creator tools: direct edits from the timeline and transcript (free, each a version), the
-transcript of the current edit, the brand kit (logo + colour) and share links for client review.
+transcript of the current edit, the brand kit (logo + colour), share links for client review and storage clean-up.
 """
 from __future__ import annotations
 
@@ -20,8 +20,9 @@ from ..plan.ops import Context, OpError, apply_ops, parse_ops
 from ..plan.schema import EditPlan
 from ..render.captions import output_word_refs
 from ..security import audit, client_ip, current_user, limiter
-from ..store import EXPORTS, PROJECTS, SHARES, USERS, db, now_iso
-from ..storage import storage
+from ..plans import limits_for
+from ..store import ASSETS, EXPORTS, PROJECTS, SHARES, USERS, VERSIONS, db, now_iso
+from ..storage import ORIGINAL_PREFIXES, project_prefix, storage
 from .common import media_url, own_export, own_project
 from .editor import _msg_out, _new_version, _queue_preview, _say
 
@@ -31,7 +32,7 @@ router = APIRouter(prefix="/api", tags=["studio"])
 # ---------------------------------------------------------------- direct edits (timeline, transcript)
 
 MANUAL_OPS = {"trim", "move", "swap", "delete", "duplicate", "split", "cut_range", "fix_caption", "watermark",
-              "captions", "color", "transition", "speed", "reorder", "hook", "remove_text", "add_text", "update_text"}
+              "captions", "music", "color", "transition", "speed", "reorder", "hook", "remove_text", "add_text", "update_text"}
 
 
 class EditIn(BaseModel):
@@ -206,3 +207,83 @@ def view_share(token: str, request: Request) -> dict:
             "video": media_url("xwatch", e["id"], e["uid"], ttl=6 * 3600),
             "poster": media_url("xthumb", e["id"], e["uid"], ttl=6 * 3600) if e.get("thumb_key") else None,
             "expires_at": s["expires_at"]}
+
+
+# ---------------------------------------------------------------- storage: what's using space, and freeing it
+
+def _storage_breakdown(uid: str) -> dict:
+    """Bytes per project, split into uploads (originals + proxies), previews (re-made on demand) and exports.
+    Three listings in all, so it stays quick however many projects there are."""
+    projects = {p["id"]: p for p in db().query(PROJECTS, uid=uid)}
+    asset_project = {a["id"]: a["project_id"] for a in db().query(ASSETS, uid=uid)}
+    rows = {pid: {"uploads": 0, "previews": 0, "exports": 0} for pid in projects}
+    other = 0
+    files = storage.list_sizes(f"users/{uid}") + [f for pre in ORIGINAL_PREFIXES for f in storage.list_sizes(f"{pre}/{uid}")]
+    for key, size in files:
+        parts = key.split("/")
+        if parts[0] in ORIGINAL_PREFIXES:
+            pid, kind = asset_project.get(parts[2].split(".", 1)[0]), "uploads"
+        elif parts[2:3] == ["assets"]:
+            pid, kind = asset_project.get(parts[3]), "uploads"
+        elif parts[2:3] == ["projects"] and len(parts) > 4:
+            pid, kind = parts[3], "previews" if parts[4] == "previews" else "exports" if parts[4] == "exports" else ""
+        else:
+            pid, kind = None, ""
+        if pid in rows and kind:
+            rows[pid][kind] += size
+        else:
+            other += size
+    out = [{"id": pid, "name": projects[pid].get("name", "Project"), "updated_at": projects[pid].get("updated_at", ""),
+            "exports_count": projects[pid].get("export_count", 0), **r, "total": sum(r.values())}
+           for pid, r in rows.items()]
+    out.sort(key=lambda r: r["total"], reverse=True)
+    used = sum(r["total"] for r in out) + other
+    return {"used": used, "limit": limits_for(db().get(USERS, uid)).storage_bytes, "other": other,
+            "previews": sum(r["previews"] for r in out), "exports": sum(r["exports"] for r in out),
+            "uploads": sum(r["uploads"] for r in out), "projects": out}
+
+
+@router.get("/storage")
+def storage_usage(u: dict = Depends(current_user)) -> dict:
+    return _storage_breakdown(u["id"])
+
+
+@router.post("/storage/clear-previews")
+def clear_previews(u: dict = Depends(current_user)) -> dict:
+    """Delete preview renders except each project's current one. Safe: an older version's preview is rendered
+    again (free) if it's opened."""
+    limiter.hit(f"clearprev:{u['id']}", 20, 3600)
+    freed = 0
+    for p in db().query(PROJECTS, uid=u["id"]):
+        keep = ""
+        versions = db().query(VERSIONS, project_id=p["id"])
+        for v in versions:
+            if v.get("number") == p.get("current_version"):
+                keep = v.get("preview_key", "")
+        for key, size in storage.list_sizes(f"{project_prefix(u['id'], p['id'])}/previews"):
+            if key != keep:
+                storage.delete_prefix(key)
+                freed += size
+        for v in versions:
+            if v.get("preview_key") and v["preview_key"] != keep:
+                db().update(VERSIONS, v["id"], {"preview_key": "", "preview_hash": ""})
+    return {"freed": freed, **_storage_breakdown(u["id"])}
+
+
+@router.post("/projects/{pid}/clear-exports")
+def clear_exports(pid: str, u: dict = Depends(current_user)) -> dict:
+    """Delete every finished export of a project (and its share links). The edit itself stays."""
+    own_project(u, pid)
+    freed = 0
+    for e in db().query(EXPORTS, project_id=pid):
+        if e.get("status") not in ("done", "failed"):
+            continue
+        for k in (e.get("key"), e.get("thumb_key")):
+            if k:
+                freed += storage.size(k)
+                storage.delete_prefix(k)
+        if e.get("share_token"):
+            db().update(SHARES, e["share_token"], {"revoked": True})
+        db().delete(EXPORTS, e["id"])
+    db().update(PROJECTS, pid, {"export_count": len(db().query(EXPORTS, project_id=pid))})
+    return {"freed": freed, **_storage_breakdown(u["id"])}

@@ -1,7 +1,7 @@
 // SEKT wordmark: light-blue letters over a bar that fades in from the left and ends in a small square
 // (the "playhead" of a timeline). `word={false}` gives the compact square mark used where space is tight.
 export default function Logo({ size = 28, word = true }: { size?: number; word?: boolean }) {
-  if (!word) return <img src="/favicon.svg" alt="SEKT" width={size} height={size} style={{ display: "block" }} />;
+  if (!word) return <img src="/sekt-icon-192.png" alt="SEKT" width={size} height={size} style={{ display: "block" }} />;
   return (
     <span className="logo" aria-label="SEKT" style={{ display: "inline-flex", flexDirection: "column", gap: size * 0.12, lineHeight: 1 }}>
       <span style={{ fontWeight: 650, fontSize: size * 0.82, letterSpacing: "0.06em", color: "#88C5EC" }}>SEKT</span>

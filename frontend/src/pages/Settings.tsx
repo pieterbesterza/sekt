@@ -3,6 +3,7 @@ import { abs, api, downloadJson, fmtBytes } from "../api";
 import { useApp, type Me } from "../App";
 import { Icon } from "../components/Icon";
 import Modal from "../components/Modal";
+import StorageModal from "../components/StorageModal";
 import BillingSection from "./BillingSection";
 import { cookieChoice, setCookieChoice } from "../consent";
 import { Link } from "react-router-dom";
@@ -21,6 +22,7 @@ export default function Settings() {
   const { me, setMe, models, toast } = useApp();
   const [usage, setUsage] = useState<Usage | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [storageOpen, setStorageOpen] = useState(false);
   const [confirm, setConfirm] = useState("");
 
   useEffect(() => {
@@ -87,12 +89,14 @@ export default function Settings() {
           <div className="row"><Icon name="database" /><h2 className="grow">Your data</h2></div>
           {usage && <div className="small muted">Storage used: {fmtBytes(usage.storage_bytes)} of {fmtBytes(usage.storage_limit)} (your plan's limit). Download your exports: original uploads are deleted after a while (7 days on Free, 30 on paid plans).</div>}
           <div className="row wrap">
+            <button className="btn primary" onClick={() => setStorageOpen(true)}><Icon name="broom" size={15} /> Free up storage</button>
             <button className="btn" onClick={() => downloadJson("/api/account/export", "sekt-my-data.json").catch((e) => toast(e.message, "error"))}><Icon name="download" size={15} /> Download my data</button>
             <button className="btn danger" onClick={() => setDeleting(true)}><Icon name="trash" size={15} /> Delete my account</button>
           </div>
           <div className="small muted">Signed in as <b>{me.email}</b>.</div>
         </section>
       </div>
+      {storageOpen && <StorageModal onClose={() => setStorageOpen(false)} onChange={() => api<Usage>("/api/usage").then(setUsage).catch(() => {})} />}
       {deleting && (
         <Modal onClose={() => setDeleting(false)}>
           <h2>Delete your account?</h2>

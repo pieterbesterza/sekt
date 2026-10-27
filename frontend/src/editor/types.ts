@@ -19,6 +19,6 @@ export type ProjectState = {
   project: { id: string; name: string; clips: number; analyzing: number; style?: string | null };
   assets: Asset[]; versions: Version[]; current_version: number; plan: any; timeline: Seg[]; total_duration: number;
   messages: Msg[]; jobs: Job[]; exports: any[]; presets: { id: string; label: string; aspect: string; short: number }[];
-  music: { id: string; title: string; moods: string[]; bpm: number }[];
+  music: { id: string; title: string; moods: string[]; bpm: number; url: string }[];
   limits: { max_upload_mb: number; max_asset_minutes: number; raw_minutes_per_day: number; original_retention_days: number };
 };

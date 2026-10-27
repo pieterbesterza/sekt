@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from .. import credits
 from ..config import settings
 from ..security import admin_user, audit, client_ip
-from ..store import AUDIT, PAYMENTS, PROJECTS, REPORTS, SUBSCRIPTIONS, TAKEDOWNS, USERS, db, newest, now_iso
+from ..store import AUDIT, PAYMENTS, PROJECTS, REPORTS, SUBSCRIPTIONS, SUPPORT, TAKEDOWNS, USERS, db, newest, now_iso
 from .account import delete_project_data
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -21,6 +21,7 @@ def overview(_: dict = Depends(admin_user)) -> dict:
     return {
         "takedowns": newest(db().query(TAKEDOWNS), limit=100),
         "reports": newest(db().query(REPORTS), limit=100),
+        "support": newest(db().query(SUPPORT), limit=200),
         "users": [{k: u.get(k) for k in ("id", "email", "name", "created_at", "strikes", "suspended",
                                          "email_verified")} | {"plan": u.get("plan", "free")}
                   for u in newest(users, limit=300)],
@@ -46,7 +47,7 @@ class CaseUpdate(BaseModel):
 
 @router.post("/{kind}/{ref}")
 def update_case(kind: str, ref: str, body: CaseUpdate, request: Request, admin: dict = Depends(admin_user)) -> dict:
-    coll = {"takedowns": TAKEDOWNS, "reports": REPORTS}.get(kind)
+    coll = {"takedowns": TAKEDOWNS, "reports": REPORTS, "support": SUPPORT}.get(kind)
     case = db().get(coll, ref) if coll else None
     if not case:
         raise HTTPException(404, "Not found")

@@ -10,6 +10,7 @@ import ActivityBar from "../editor/ActivityBar";
 import Bin from "../editor/Bin";
 import Chat from "../editor/Chat";
 import ExportModal from "../editor/ExportModal";
+import MusicModal from "../editor/MusicModal";
 import RightsModal from "../editor/RightsModal";
 import Stage from "../editor/Stage";
 import Timeline from "../editor/Timeline";
@@ -28,6 +29,7 @@ export default function Editor() {
   const [scope, setScope] = useState<string | null>(null);
   const [uploads, setUploads] = useState<Uploading[]>([]);
   const [showExport, setShowExport] = useState(false);
+  const [showMusic, setShowMusic] = useState(false);
   const [binOpen, setBinOpen] = useState(true);
   const [name, setName] = useState("");
   const [playhead, setPlayhead] = useState(0);
@@ -212,6 +214,8 @@ export default function Editor() {
       document.getElementById("chat-input")?.focus();
     } else if (e.key.toLowerCase() === "e" && st.current_version) {
       setShowExport(true);
+    } else if (e.key.toLowerCase() === "m") {
+      setShowMusic(true);
     } else if ((e.key === "Delete" || e.key === "Backspace") && selected && st.timeline.length > 1) {
       e.preventDefault();
       const n = st.timeline.findIndex((x) => x.id === selected) + 1;
@@ -242,7 +246,7 @@ export default function Editor() {
       onDrop={(e) => { e.preventDefault(); dragDepth.current = 0; setDragging(false); if (e.dataTransfer.files?.length) addFiles(e.dataTransfer.files); }}>
       <div className="glass ed-top">
         <button className="btn sm icon ghost" onClick={() => nav("/")} title="Back to dashboard"><Icon name="back" /></button>
-        <img src="/favicon.svg" alt="" width={24} height={24} />
+        <img src="/sekt-icon-192.png" alt="" width={24} height={24} />
         <input className="name" value={name} onChange={(e) => setName(e.target.value)} onBlur={rename}
           onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()} aria-label="Project name" />
         <span className="chip">{st.assets.length} clip{st.assets.length === 1 ? "" : "s"}</span>
@@ -251,6 +255,7 @@ export default function Editor() {
         <div className="grow" />
         {exportJobs.length > 0 && <span className="chip cyan"><span className="spinner" style={{ width: 11, height: 11 }} /> Exporting {Math.round(exportJobs[0].progress * 100)}%</span>}
         <button className="btn sm icon ghost hide-sm" onClick={() => setShowKeys(true)} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
+        <button className="btn sm" onClick={() => setShowMusic(true)} title="Music: your own tracks or the library"><Icon name="music" size={15} /><span className="hide-sm"> Music</span></button>
         <button className="btn sm" onClick={() => setBinOpen((b) => !b)} title="Toggle media bin"><Icon name="panel" size={16} /> Media</button>
         <button className="btn sm primary" onClick={() => setShowExport(true)} disabled={!st.current_version} title="Export (E)"><Icon name="download" size={15} /> Export</button>
         <ActivityBar uploads={uploads} jobs={jobs} />
@@ -279,6 +284,7 @@ export default function Editor() {
       {dragging && <div className="drop-overlay"><div><Icon name="upload" size={34} /><b>Drop clips to upload</b><span className="small muted">Video, photos or music</span></div></div>}
       {showKeys && <KeysModal onClose={() => setShowKeys(false)} />}
       {dialog}
+      {showMusic && <MusicModal st={st} busy={editing || thinking} onClose={() => setShowMusic(false)} onEdit={edit} onFiles={addFiles} />}
       {showExport && <ExportModal st={st} jobs={exportJobs} onClose={() => setShowExport(false)} onChange={load} />}
     </div>
   );
@@ -287,7 +293,7 @@ export default function Editor() {
 const KEYS: [string, string][] = [
   ["Space", "Play / pause"], ["Ctrl/⌘ Z", "Undo (previous version)"], ["Ctrl/⌘ Shift Z", "Redo"],
   ["/", "Type in the chat"], ["↑ / ↓", "Earlier prompts (in the chat box)"], ["Click a clip", "Select it on the timeline"],
-  ["Delete", "Remove the selected clip"], ["Esc", "Deselect / leave the chat box"], ["E", "Export"], ["?", "This list"],
+  ["Delete", "Remove the selected clip"], ["Esc", "Deselect / leave the chat box"], ["E", "Export"], ["M", "Music"], ["?", "This list"],
 ];
 
 function KeysModal({ onClose }: { onClose: () => void }) {

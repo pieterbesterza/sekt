@@ -18,6 +18,7 @@ import { LegalPage, ReportPage, TakedownPage } from "./pages/Legal";
 import NotFound from "./pages/NotFound";
 import Pricing from "./pages/Pricing";
 import WalletPage, { WalletChip } from "./wallet/Wallet";
+import Support from "./pages/Support";
 import Settings from "./pages/Settings";
 import Status from "./pages/Status";
 import Watch from "./pages/Watch";
@@ -110,6 +111,7 @@ export default function App() {
         <Route path="/exports" element={app(<Shell><Dashboard view="exports" /></Shell>)} />
         <Route path="/settings" element={app(<Shell><Settings /></Shell>)} />
         <Route path="/wallet" element={app(<Shell><WalletPage /></Shell>)} />
+        <Route path="/support" element={app(<Shell><Support /></Shell>)} />
         <Route path="/admin" element={app(me?.is_admin ? <Shell><Admin /></Shell> : <NotFound />)} />
         <Route path="/pricing" element={gate === "in" ? <Shell><Pricing /></Shell> : <Public><Pricing /></Public>} />
         <Route path="/legal/terms" element={<Public><LegalPage doc="terms" /></Public>} />
@@ -234,7 +236,7 @@ function Shell({ children }: { children: ReactNode }) {
         {item("/exports", "film", "Exports")}
         {item("/settings", "cpu", "Settings")}
         {item("/pricing", "sparkles", "Plans")}
-        {me?.credits && item("/wallet", "wand", `Wallet · ${me.credits.total}`)}
+        {item("/support", "help", "Support")}
         {me?.is_admin && item("/admin", "layers", "Admin")}
         <div className="spacer" />
         <SidebarUpsell />
@@ -248,7 +250,7 @@ function Shell({ children }: { children: ReactNode }) {
           <Link to="/" className="brand"><Logo size={24} /></Link>
           <div className="grow" />
           <WalletChip compact />
-          {[["/", "home", "Dashboard"], ["/exports", "film", "Exports"], ["/pricing", "sparkles", "Plans"], ["/settings", "cpu", "Settings"]].map(([path, icon, label]) => (
+          {[["/", "home", "Dashboard"], ["/exports", "film", "Exports"], ["/pricing", "sparkles", "Plans"], ["/settings", "cpu", "Settings"], ["/support", "help", "Support"]].map(([path, icon, label]) => (
             <Link key={path} to={path} className={`btn sm icon ghost ${loc.pathname === path ? "active" : ""}`} aria-label={label} title={label}><Icon name={icon} size={17} /></Link>
           ))}
           <button className="btn sm icon ghost" onClick={out} aria-label="Sign out" title="Sign out"><Icon name="logout" size={17} /></button>

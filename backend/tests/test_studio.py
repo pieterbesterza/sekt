@@ -104,3 +104,41 @@ def test_share_links_can_be_watched_and_revoked(client):
     client.delete("/api/exports/e1/share", headers=h)
     assert client.get(f"/api/share/{token}").status_code == 404
     assert client.get("/api/share/nonsense-token").status_code == 404
+
+
+def test_storage_breakdown_and_clearing(client, index):
+    h = user(client, "st")
+    pid = edited_project(client, h, "st", index)
+    from app.storage import project_prefix, storage
+    pre = project_prefix("st", pid)
+    storage.local_path(f"{pre}/previews/old.mp4").write_bytes(b"x" * 1000)
+    storage.local_path(f"{pre}/exports/e9.mp4").write_bytes(b"y" * 500)
+    storage.local_path("originals/st/a1.mp4").write_bytes(b"z" * 200)
+    db().put(EXPORTS, "e9", {"uid": "st", "project_id": pid, "version": 1, "preset": "tiktok", "status": "done",
+                             "key": f"{pre}/exports/e9.mp4", "created_at": now_iso(), "job_id": ""})
+    s = client.get("/api/storage", headers=h).json()
+    row = next(r for r in s["projects"] if r["id"] == pid)
+    assert row["previews"] >= 1000 and row["exports"] == 500 and s["used"] >= 1700
+    r = client.post("/api/storage/clear-previews", headers=h).json()
+    assert r["freed"] >= 1000 and not storage.exists(f"{pre}/previews/old.mp4")
+    r = client.post(f"/api/projects/{pid}/clear-exports", headers=h).json()
+    assert r["freed"] == 500 and db().get(EXPORTS, "e9") is None
+    assert client.post(f"/api/projects/{pid}/clear-exports", headers=user(client, "other2")).status_code == 404
+
+
+def test_music_can_be_picked_by_hand(client, index):
+    h = user(client, "mu")
+    pid = edited_project(client, h, "mu", index)
+    r = client.post(f"/api/projects/{pid}/edit", headers=h, json={"ops": [{"op": "music", "track": "none"}]})
+    assert r.status_code == 200, r.text
+    assert client.get(f"/api/projects/{pid}", headers=h).json()["plan"]["music"]["track"] is None
+
+
+def test_support_requests_are_stored(client):
+    h = user(client, "sp")
+    r = client.post("/api/support", headers=h, json={"kind": "suggestion", "subject": "Dark mode toggle",
+                                                     "message": "Would love a lighter theme for daytime."})
+    assert r.status_code == 200 and r.json()["reference"]
+    assert client.get("/api/support", headers=h).json()[0]["subject"] == "Dark mode toggle"
+    assert client.post("/api/support", headers=h, json={"kind": "spam", "subject": "x", "message": "y"}).status_code == 422
+    assert client.post("/api/support", json={"kind": "support", "subject": "Help me", "message": "a long message"}).status_code == 401

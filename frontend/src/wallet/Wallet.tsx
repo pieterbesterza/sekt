@@ -24,18 +24,37 @@ export function creditsLeft(c: { total: number; capacity?: number } | null | und
   return c.total / cap;
 }
 
-/** The wallet button in the top right: balance plus a bar that runs down as credits are used. */
+/** A ring that empties as credits are used. */
+export function CreditRing({ left, size = 22, stroke = 3, tone = "" }: { left: number; size?: number; stroke?: number; tone?: string }) {
+  const r = (size - stroke) / 2;
+  const c = 2 * Math.PI * r;
+  return (
+    <svg className={`credit-ring ${tone}`} width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
+      <defs>
+        <linearGradient id={`cr-${size}`} x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#a78bfa" /><stop offset="1" stopColor="#22d3ee" /></linearGradient>
+      </defs>
+      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="rgba(255,255,255,.12)" strokeWidth={stroke} />
+      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={tone ? "currentColor" : `url(#cr-${size})`} strokeWidth={stroke}
+        strokeLinecap="round" strokeDasharray={c} strokeDashoffset={c * (1 - Math.max(0, Math.min(1, left)))}
+        transform={`rotate(-90 ${size / 2} ${size / 2})`} style={{ transition: "stroke-dashoffset .5s ease" }} />
+    </svg>
+  );
+}
+
+const toneOf = (c: { total: number; capacity?: number }) => (c.total === 0 ? "empty" : creditsLeft(c) < 0.2 ? "low" : "");
+
+/** The wallet button in the top right: a ring that empties as credits are used, the balance, and a top-up "+". */
 export function WalletChip({ compact = false }: { compact?: boolean }) {
   const { me } = useApp();
   if (!me?.credits) return null;
-  const left = creditsLeft(me.credits);
-  const low = me.credits.total === 0 ? "empty" : left < 0.2 ? "low" : "";
+  const tone = toneOf(me.credits);
+  const n = me.credits.total;
   return (
-    <Link to="/wallet" className={`wallet-chip ${low} ${compact ? "compact" : ""}`} title="Your wallet: AI credits">
-      <Icon name="wand" size={15} />
-      <span className="wallet-amount"><b>{me.credits.total}</b>{!compact && <> credit{me.credits.total === 1 ? "" : "s"}</>}</span>
-      <span className="wallet-bar" aria-hidden="true"><i style={{ width: `${Math.round(left * 100)}%` }} /></span>
-      {!compact && <span className="wallet-cta">{me.credits.total === 0 ? "Top up" : "Wallet"}</span>}
+    <Link to="/wallet" className={`wallet-chip ${tone} ${compact ? "compact" : ""}`}
+      title={`${n} AI credit${n === 1 ? "" : "s"} left · open your wallet`} aria-label={`Wallet: ${n} credits left`}>
+      <CreditRing left={creditsLeft(me.credits)} size={compact ? 20 : 24} tone={tone} />
+      <span className="wallet-amount"><b>{n}</b>{!compact && <span className="wallet-unit">credit{n === 1 ? "" : "s"}</span>}</span>
+      <span className="wallet-plus" aria-hidden="true"><Icon name="plus" size={compact ? 12 : 13} /></span>
     </Link>
   );
 }
@@ -52,11 +71,15 @@ export function PackButtons({ packs, canBuy, label = "credits" }: { packs: Pack[
       setBusy("");
     }
   };
+  const best = packs.length > 1 ? packs.reduce((a, b) => (b.usd / b.credits < a.usd / a.credits ? b : a)) : null;
   return (
     <div className="pack-row">
       {packs.map((p) => (
-        <button key={p.id} className="pack" disabled={!canBuy || !!busy} onClick={() => buy(p.id)} title={canBuy ? `Charged as R${p.zar}` : "Coming soon"}>
-          <b>{p.credits}</b><span>{label}</span><em>{busy === p.id ? <span className="spinner" /> : canBuy ? `$${p.usd}` : "Soon"}</em>
+        <button key={p.id} className={`pack ${best?.id === p.id ? "best" : ""}`} disabled={!canBuy || !!busy} onClick={() => buy(p.id)} title={canBuy ? `Charged as R${p.zar}` : "Coming soon"}>
+          {best?.id === p.id && <span className="pack-tag">Best value</span>}
+          <b>{p.credits}</b><span>{label}</span>
+          <em>{busy === p.id ? <span className="spinner" /> : canBuy ? `$${p.usd}` : "Soon"}</em>
+          <small>{(p.usd / p.credits * 100).toFixed(1)}¢ each</small>
         </button>
       ))}
     </div>
@@ -82,50 +105,76 @@ export default function WalletPage() {
 
   const c: Credits | null = w?.credits ?? (me?.credits as Credits | null) ?? null;
   const left = creditsLeft(c);
+  const tone = c ? toneOf(c) : "";
+  const cap = Math.max(c?.capacity ?? c?.total ?? 0, c?.total ?? 0, 1);
+  const month = new Date().toISOString().slice(0, 7);
+  const usedMonth = (w?.history ?? []).filter((h) => h.delta < 0 && h.created_at.startsWith(month)).reduce((n, h) => n - h.delta, 0);
+  const pools = c ? [
+    { k: "plan", n: c.plan, label: "Monthly plan", note: c.allowance > 0 && c.plan_refilled_at ? `refills ${day(nextRefill(c.plan_refilled_at))}` : "with Creator or Pro", cls: "wp-plan" },
+    { k: "topup", n: c.topup, label: "Bought", note: "never expire", cls: "wp-top" },
+    { k: "free", n: c.free, label: "Welcome", note: "free with sign-up", cls: "wp-free" },
+  ] : [];
   return (
     <>
       <div className="topbar"><div className="grow"><h1>Wallet</h1><div className="muted">Your AI credits, credit packs and plan.</div></div></div>
-      <div className="wallet-grid">
-        <section className="glass pad col wallet-balance" style={{ gap: 14 }}>
-          <div className="row"><Icon name="wand" /><h2 className="grow">AI credits</h2>{c && c.total === 0 && <span className="chip amber">Empty</span>}</div>
-          <div className="wallet-big"><b>{c?.total ?? "–"}</b><span>credits left</span></div>
-          <div className={`wallet-progress ${c && (c.total === 0 ? "empty" : left < 0.2 ? "low" : "")}`}><i style={{ width: `${Math.round(left * 100)}%` }} /></div>
-          {c && <div className="small muted">{c.total} of {c.capacity ?? c.total} left{c.allowance > 0 && c.plan_refilled_at ? ` · monthly credits refill on ${day(nextRefill(c.plan_refilled_at))}` : ""}</div>}
+
+      <section className={`glass wallet-hero ${tone}`}>
+        <div className="wallet-gauge">
+          <CreditRing left={left} size={168} stroke={12} tone={tone} />
+          <div className="wallet-gauge-num"><b>{c?.total ?? "–"}</b><span>credits left</span></div>
+        </div>
+        <div className="wallet-hero-body">
+          <div className="row" style={{ gap: 8 }}>
+            <span className="chip violet">{me?.plan === "free" || !me?.plan ? "Free plan" : `${me.plan[0].toUpperCase()}${me.plan.slice(1)} plan`}</span>
+            {tone === "empty" && <span className="chip amber">Empty</span>}
+            {tone === "low" && <span className="chip amber">Running low</span>}
+          </div>
+          <div className="wallet-pools">
+            {pools.map((p) => (
+              <div key={p.k} className="wallet-pool">
+                <span className={`wp-dot ${p.cls}`} />
+                <div><b>{p.n}</b><span>{p.label}</span><em>{p.note}</em></div>
+              </div>
+            ))}
+          </div>
           {c && (
-            <div className="credit-buckets">
-              {c.allowance > 0 && <div><b>{c.plan}</b><span>monthly plan credits</span></div>}
-              <div><b>{c.topup}</b><span>bought credits (never expire)</span></div>
-              <div><b>{c.free}</b><span>welcome credits</span></div>
+            <div className="wallet-stack" aria-hidden="true">
+              {pools.map((p) => <i key={p.k} className={p.cls} style={{ width: `${(p.n / cap) * 100}%` }} />)}
             </div>
           )}
-          <p className="tiny faint">One credit per AI edit, two with Opus. Instant edits and styles are free, and failed edits never cost credits. Plan credits are used first, then bought credits, then welcome credits.</p>
-        </section>
+          <div className="wallet-facts small muted">
+            <span><Icon name="wand" size={14} /> {usedMonth} used this month</span>
+            <span><Icon name="sparkles" size={14} /> Instant edits and styles are free</span>
+            <span><Icon name="check" size={14} /> Failed edits never cost credits</span>
+          </div>
+        </div>
+      </section>
 
+      <div className="wallet-grid">
         <section className="glass pad col" style={{ gap: 12 }}>
-          <div className="row"><Icon name="plus" /><h2 className="grow">Buy credits</h2></div>
-          <p className="muted small">One-off packs, on any plan. They're added as soon as PayFast confirms the payment and don't expire.</p>
-          {w && <PackButtons packs={w.packs} canBuy={w.can_checkout} />}
+          <div className="row"><Icon name="plus" /><h2 className="grow">Top up</h2></div>
+          <p className="muted small">One-off credit packs on any plan. They're added as soon as PayFast confirms the payment, and they never expire.</p>
+          {w ? <PackButtons packs={w.packs} canBuy={w.can_checkout} /> : <span className="spinner" />}
           <span className="tiny faint">Prices in US dollars, charged in rand through PayFast. We never see your card number.</span>
-          {me?.plan === "free" && <Link className="btn" to="/pricing">Or get 150 credits every month with Creator</Link>}
+          {me?.plan === "free" && <Link className="btn wallet-upgrade" to="/pricing"><Icon name="sparkles" size={15} /> Get 150 credits every month with Creator</Link>}
         </section>
 
         <BillingSection />
 
         <section className="glass pad col wallet-history" style={{ gap: 10 }}>
-          <div className="row"><Icon name="clock" /><h2 className="grow">History</h2></div>
-          {!w?.history.length ? <div className="small faint">Nothing yet.</div> : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead><tr><th>Date</th><th>What</th><th style={{ textAlign: "right" }}>Credits</th><th style={{ textAlign: "right" }}>Balance</th></tr></thead>
-                <tbody>{w.history.map((h) => (
-                  <tr key={h.id}>
-                    <td className="nowrap">{day(h.created_at)}</td>
-                    <td>{REASONS[h.reason] ?? h.reason}{h.reason === "ai_edit" && h.model ? ` · ${h.model.includes("opus") ? "Opus" : "Sonnet"}` : ""}</td>
-                    <td style={{ textAlign: "right" }} className={h.delta > 0 ? "pos" : "neg"}>{h.delta > 0 ? `+${h.delta}` : h.delta}</td>
-                    <td style={{ textAlign: "right" }}>{h.balance_after}</td>
-                  </tr>
-                ))}</tbody>
-              </table>
+          <div className="row"><Icon name="clock" /><h2 className="grow">Activity</h2><span className="tiny faint">1 credit per AI edit, 2 with Opus</span></div>
+          {!w?.history.length ? <div className="small faint">Nothing yet. Your credit activity shows up here.</div> : (
+            <div className="wallet-feed">
+              {w.history.map((h) => (
+                <div key={h.id} className="wallet-item">
+                  <span className={`wi-ico ${h.delta > 0 ? "pos" : "neg"}`}><Icon name={h.delta > 0 ? "plus" : "wand"} size={14} /></span>
+                  <div className="grow" style={{ minWidth: 0 }}>
+                    <div className="ellipsis">{REASONS[h.reason] ?? h.reason}{h.reason === "ai_edit" && h.model ? ` · ${h.model.includes("opus") ? "Opus" : "Sonnet"}` : ""}</div>
+                    <div className="tiny faint">{day(h.created_at)} · balance {h.balance_after}</div>
+                  </div>
+                  <b className={h.delta > 0 ? "pos" : "neg"}>{h.delta > 0 ? `+${h.delta}` : h.delta}</b>
+                </div>
+              ))}
             </div>
           )}
         </section>

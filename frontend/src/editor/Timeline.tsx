@@ -43,7 +43,7 @@ export default function Timeline({ st, playhead, onSeek, selected, onSelect, onE
         <span className="faint nowrap">{segs.length} clips · {fmtTime(total)}</span>
         <div className="grow" />
         {st.plan?.captions?.enabled && <span className="chip tiny">captions: {st.plan.captions.style}</span>}
-        {st.plan?.music?.track && <span className="chip cyan tiny">♪ {st.music.find((m) => m.id === st.plan.music.track)?.title ?? "your track"}{st.plan.music.beat_sync ? " · on beat" : ""}</span>}
+        {st.plan?.music?.track && <span className="chip cyan tiny">♪ {st.music.find((m) => m.id === st.plan.music.track)?.title ?? st.assets.find((a) => `asset:${a.id}` === st.plan.music.track)?.filename ?? "your track"}{st.plan.music.beat_sync ? " · on beat" : ""}</span>}
         {st.plan?.reframe?.aspect !== "source" && <span className="chip tiny">{st.plan.reframe.aspect}</span>}
         {st.plan?.color?.preset !== "none" && <span className="chip tiny">{LOOKS[st.plan.color.preset] ?? st.plan.color.preset}</span>}
         {st.plan?.watermark?.enabled && <span className="chip tiny">logo</span>}

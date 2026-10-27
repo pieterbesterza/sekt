@@ -30,6 +30,7 @@ class Storage(Protocol):
     def size(self, key: str) -> int: ...
     def delete_prefix(self, prefix: str) -> None: ...
     def usage(self, prefix: str) -> int: ...
+    def list_sizes(self, prefix: str) -> list[tuple[str, int]]: ...
     def signed_get(self, key: str, ttl: int, download_name: str | None = None, content_type: str | None = None) -> str: ...
     def signed_put(self, key: str, content_type: str, ttl: int = 3600) -> str: ...
 
@@ -90,6 +91,13 @@ class LocalStorage:
             return 0
         return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
 
+    def list_sizes(self, prefix: str) -> list[tuple[str, int]]:
+        """(key, bytes) for every file under a prefix, for storage breakdowns."""
+        p = self._resolve(prefix)
+        if not p.is_dir():
+            return []
+        return [(f.relative_to(self.root).as_posix(), f.stat().st_size) for f in p.rglob("*") if f.is_file()]
+
     def signed_get(self, key: str, ttl: int, download_name: str | None = None, content_type: str | None = None) -> str:
         raise NotImplementedError  # local files are served by the media endpoint directly
 
@@ -129,6 +137,9 @@ class GCSStorage(LocalStorage):
 
     def usage(self, prefix: str) -> int:
         return sum(b.size or 0 for b in self.client.list_blobs(self.bucket, prefix=prefix.rstrip("/") + "/"))
+
+    def list_sizes(self, prefix: str) -> list[tuple[str, int]]:
+        return [(b.name, b.size or 0) for b in self.client.list_blobs(self.bucket, prefix=prefix.rstrip("/") + "/")]
 
     def _signing_kwargs(self) -> dict:
         import google.auth

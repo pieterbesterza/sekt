@@ -7,6 +7,7 @@ import { DashboardUpsell } from "../components/Upsell";
 import { StyleGrid, useStyles } from "../editor/Styles";
 import { useConfirm } from "../components/Confirm";
 import Modal from "../components/Modal";
+import StorageModal from "../components/StorageModal";
 
 type Card = {
   id: string; name: string; thumb: string | null; clips: number; ready: number; analyzing: number; versions: number;
@@ -35,6 +36,7 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
   const [watch, setWatch] = useState<ExportItem | null>(null);
   const [share, setShare] = useState<ExportItem | null>(null);
   const [q, setQ] = useState("");
+  const [storageOpen, setStorageOpen] = useState(false);
   const [sort, setSort] = useState<"recent" | "name" | "longest">(() => {
     try { return (localStorage.getItem("sekt-dash-sort") as any) || "recent"; } catch { return "recent"; }
   });
@@ -125,7 +127,10 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
             <div className="label"><Icon name="database" size={15} /> Storage</div>
             <div className="value">{s ? fmtBytes(s.storage_bytes) : "–"}</div>
             {s && <div className="progress storage-bar" style={{ marginTop: 8 }}><i style={{ width: `${Math.min(100, (s.storage_bytes / s.storage_limit) * 100)}%` }} /></div>}
-            <div className="sub" style={{ marginTop: 6 }}>{s ? `of ${fmtBytes(s.storage_limit)}` : ""}</div>
+            <div className="row" style={{ marginTop: 6 }}>
+              <div className="sub grow">{s ? `of ${fmtBytes(s.storage_limit)}` : ""}</div>
+              <button className="btn sm ghost stat-act" onClick={() => setStorageOpen(true)} title="See what's using space and clear it"><Icon name="broom" size={13} /> Free up</button>
+            </div>
           </div>
         </div>
       )}
@@ -202,20 +207,10 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
               </div>
             )}
           </div>
-          {view === "home" && d && (
-            <div className="glass pad small">
-              <div className="section-head"><h3>System</h3><Icon name="cpu" /></div>
-              <div className="col" style={{ gap: 8 }}>
-                <div className="row"><span className={`dot ${d.system.ffmpeg ? "green" : "red"}`} /> Video engine (ffmpeg) <span className="grow" /> <span className="faint">{d.system.ffmpeg ? "ready" : "missing"}</span></div>
-                <div className="row"><span className={`dot ${["claude_cli", "credits"].includes(d.system.planner) ? "green" : "amber"}`} /> AI editing <span className="grow" /><span className="faint">{d.system.planner === "credits" ? <Link to="/settings">{me?.credits?.total ?? 0} credits</Link> : d.system.planner === "claude_cli" ? "Claude CLI (dev)" : <Link to="/pricing">coming soon</Link>}</span></div>
-                <div className="row"><span className={`dot ${d.system.music_tracks ? "green" : "amber"}`} /> Music library <span className="grow" /><span className="faint">{d.system.music_tracks} tracks</span></div>
-                {s && s.avg_render_seconds > 0 && <div className="row"><span className="dot green" /> Avg export time <span className="grow" /><span className="faint">{fmtDur(s.avg_render_seconds)}</span></div>}
-              </div>
-            </div>
-          )}
         </aside>
       </div>
 
+      {storageOpen && <StorageModal onClose={() => setStorageOpen(false)} onChange={load} />}
       {creating && (
         <Modal onClose={() => setCreating(false)} wide>
           <h2>New project</h2>

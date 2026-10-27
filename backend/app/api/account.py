@@ -12,7 +12,7 @@ from ..ai.anthropic_planner import MODELS
 from ..config import PRIVACY_VERSION, TERMS_VERSION, settings
 from ..jobs import request_cancel
 from ..security import audit, client_ip, consent_ok, current_user, limiter, signed_in
-from ..store import (ASSETS, CREDITS, EMAIL_CODES, EXPORTS, JOBS, MESSAGES, PAYMENTS, PROJECTS, SUBSCRIPTIONS, USAGE, USERS,
+from ..store import (ASSETS, CREDITS, EMAIL_CODES, EXPORTS, JOBS, MESSAGES, PAYMENTS, PROJECTS, SUBSCRIPTIONS, SUPPORT, USAGE, USERS,
                      VERSIONS, db, now_iso)
 from ..storage import ORIGINAL_PREFIXES, storage
 from ..plans import plan_for
@@ -157,7 +157,7 @@ def delete_account(body: DeleteIn, request: Request, u: dict = Depends(signed_in
             cancel_at_payfast(s)
     for p in db().query(PROJECTS, uid=uid):
         delete_project_data(uid, p["id"])
-    for coll in (USAGE, JOBS, CREDITS):
+    for coll in (USAGE, JOBS, CREDITS, SUPPORT):
         for d in db().query(coll, uid=uid):
             db().delete(coll, d["id"])
     storage.delete_prefix(f"users/{uid}")

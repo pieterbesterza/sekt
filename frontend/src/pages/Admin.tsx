@@ -2,13 +2,13 @@ import { useCallback, useEffect, useState } from "react";
 import { api, timeAgo } from "../api";
 import { useApp } from "../App";
 
-type Overview = { takedowns: any[]; reports: any[]; users: any[]; audit: any[]; ai?: { free_grants_today: number; free_grants_cap: number; free_spend_today: number; free_budget: number; paid_spend_today: number; paid_budget: number; paid_key_separate: boolean };
+type Overview = { takedowns: any[]; reports: any[]; support: any[]; users: any[]; audit: any[]; ai?: { free_grants_today: number; free_grants_cap: number; free_spend_today: number; free_budget: number; paid_spend_today: number; paid_budget: number; paid_key_separate: boolean };
   billing_attention?: { cancel_pending: any[]; refunds_due: any[] } };
 
 export default function Admin() {
   const { toast } = useApp();
   const [d, setD] = useState<Overview | null>(null);
-  const [tab, setTab] = useState<"takedowns" | "reports" | "users" | "audit">("takedowns");
+  const [tab, setTab] = useState<"support" | "takedowns" | "reports" | "users" | "audit">("support");
   const load = useCallback(() => api<Overview>("/api/admin/overview").then(setD).catch((e) => toast(e.message, "error")), [toast]);
   useEffect(() => { load(); }, [load]);
 
@@ -42,7 +42,7 @@ export default function Admin() {
         </div>
       )}
       <div className="seg-toggle" style={{ marginBottom: 14 }}>
-        {(["takedowns", "reports", "users", "audit"] as const).map((t) => (
+        {(["support", "takedowns", "reports", "users", "audit"] as const).map((t) => (
           <button key={t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>{t} {d ? `(${(d as any)[t].length})` : ""}</button>
         ))}
       </div>
@@ -61,7 +61,7 @@ export default function Admin() {
             {(d as any)[tab].length === 0 && <div className="small faint">Nothing here.</div>}
             {(d as any)[tab].map((c: any) => (
               <div key={c.id} className="case">
-                <div className="row wrap"><b>#{c.id}</b><span className={`chip ${c.priority === "urgent" ? "red" : ""}`}>{c.reason || c.capacity}</span><span className="chip">{c.status}</span><span className="grow" /><span className="tiny faint">{timeAgo(c.created_at)}</span></div>
+                <div className="row wrap"><b>#{c.id}</b><span className={`chip ${c.priority === "urgent" ? "red" : ""}`}>{c.kind || c.reason || c.capacity}</span><span className="chip">{c.status}</span><span className="grow" /><span className="tiny faint">{timeAgo(c.created_at)}</span></div>
                 <pre className="case-body">{JSON.stringify(Object.fromEntries(Object.entries(c).filter(([k]) => !["id", "notes"].includes(k))), null, 2)}</pre>
                 <div className="row wrap">
                   <button className="btn sm" onClick={() => act(tab, c.id, "reviewing")}>Reviewing</button>

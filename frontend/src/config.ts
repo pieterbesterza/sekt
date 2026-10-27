@@ -32,3 +32,10 @@ export const BRAND = {
   legal: "legal@sektvideo.com",
   copyright: "copyright@sektvideo.com",
 };
+
+// Community links for the Support page. Leave a link empty until the channel exists: it then shows "Coming soon".
+export const COMMUNITY = {
+  youtube: "",
+  reddit: "",
+  discord: "",
+};
