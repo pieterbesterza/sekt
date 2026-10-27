@@ -170,7 +170,7 @@ class ClaudeCLIPlanner:
 
 
 class NoPlannerError(Exception):
-    """No AI planner is available for this user (no API key saved)."""
+    """No AI planner is available (no credits, AI paused, or AI not configured)."""
 
 
 def plan_request(req: PlannerRequest, validate, planner=None) -> PlannerResult:

@@ -32,9 +32,9 @@ export default function Admin() {
       </div>
       <div className="glass pad">
         {!d ? <span className="spinner" /> : tab === "users" ? (
-          <table className="table"><thead><tr><th>Email</th><th>Joined</th><th>Verified</th><th>Key</th><th>Strikes</th><th></th></tr></thead>
+          <table className="table"><thead><tr><th>Email</th><th>Joined</th><th>Verified</th><th>Plan</th><th>Strikes</th><th></th></tr></thead>
             <tbody>{d.users.map((u) => (
-              <tr key={u.id}><td>{u.email}</td><td>{timeAgo(u.created_at)}</td><td>{u.email_verified ? "yes" : "no"}</td><td>{u.has_key ? "yes" : "no"}</td><td>{u.strikes || 0}</td>
+              <tr key={u.id}><td>{u.email}</td><td>{timeAgo(u.created_at)}</td><td>{u.email_verified ? "yes" : "no"}</td><td>{u.plan}</td><td>{u.strikes || 0}</td>
                 <td><button className="btn sm" onClick={() => suspend(u.id, !u.suspended)}>{u.suspended ? "Unsuspend" : "Suspend"}</button></td></tr>
             ))}</tbody></table>
         ) : tab === "audit" ? (

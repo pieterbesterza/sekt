@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app import crypto
 from app.config import PRIVACY_VERSION, TERMS_VERSION, settings
 from app.main import create_app
 from app.security import limiter
@@ -111,52 +110,14 @@ def test_upload_flow_checks_content_rights_and_quota(client, tmp_path):
     assert db().get(ASSETS, r["asset"]["id"]) is None
 
 
-def test_api_keys_are_encrypted_and_bound_to_the_user():
-    token = crypto.encrypt("sk-ant-test-1234567890", "user-a")
-    assert "sk-ant" not in token
-    assert crypto.decrypt(token, "user-a") == "sk-ant-test-1234567890"
-    with pytest.raises(Exception):
-        crypto.decrypt(token, "user-b")
-
-
-def test_own_keys_are_switched_off(client, monkeypatch):
-    h = as_user(client, "kate")
-    r = client.put("/api/settings/api-key", headers=h, json={"api_key": "sk-ant-api03-abcdefghijklmnop-WXYZ"})
-    assert r.status_code == 410
-    # a key saved before the switch-off is ignored but can still be deleted
-    monkeypatch.setattr(settings, "byok_enabled", True)
-    monkeypatch.setattr("app.api.account.validate_key", lambda k: None)
-    client.put("/api/settings/api-key", headers=h, json={"api_key": "sk-ant-api03-abcdefghijklmnop-WXYZ"})
-    monkeypatch.setattr(settings, "byok_enabled", False)
-    from app.api.editor import planner_for
-    assert planner_for(db().get(USERS, "kate"))[0] is None
-    assert client.get("/api/me", headers=h).json()["user"]["byok_enabled"] is False
-    assert client.delete("/api/settings/api-key", headers=h).json()["user"]["api_key"] == {"set": False}
-
-
-def test_api_key_endpoint_rejects_non_keys_and_hides_the_key(client, monkeypatch):
-    monkeypatch.setattr(settings, "byok_enabled", True)
-    h = as_user(client, "frank")
-    assert client.put("/api/settings/api-key", headers=h, json={"api_key": "not-a-key-but-long-enough"}).status_code \
-        == 400
-    monkeypatch.setattr("app.api.account.validate_key", lambda k: None)
-    r = client.put("/api/settings/api-key", headers=h, json={"api_key": "sk-ant-api03-abcdefghijklmnop-WXYZ"})
-    assert r.status_code == 200 and r.json()["user"]["api_key"] == {"set": True, "last4": "WXYZ",
-                                                                    "added_at": r.json()["user"]["api_key"]["added_at"]}
-    raw = db().get(USERS, "frank")["api_key"]
-    assert "sk-ant" not in str(raw)
-    assert "sk-ant" not in client.get("/api/me", headers=h).text
-    assert client.delete("/api/settings/api-key", headers=h).json()["user"]["api_key"] == {"set": False}
-
-
-def test_chat_without_key_explains_how_to_enable_ai(client):
+def test_chat_without_ai_explains_simple_commands(client):
     h = as_user(client, "gina")
     pid = client.post("/api/projects", headers=h, json={"name": "p"}).json()["id"]
     db().put(ASSETS, "a1", {"uid": "gina", "project_id": pid, "filename": "x.mp4", "status": "ready",
                             "kind": "video", "original_key": "x", "created_at": now_iso()})
     r = client.post(f"/api/projects/{pid}/chat", headers=h, json={"message": "make something beautiful"}).json()
-    assert r["messages"][-1]["data"]["kind"] == "needs_key"
-    assert "coming soon" in r["messages"][-1]["text"] and "make it vertical" in r["messages"][-1]["text"]
+    assert r["messages"][-1]["data"]["kind"] == "info"
+    assert "make it vertical" in r["messages"][-1]["text"]
 
 
 def test_media_links_expire(client):
@@ -196,15 +157,6 @@ def test_admin_is_hidden_from_regular_users(client):
                                                   "accept_privacy": True, "terms_version": TERMS_VERSION,
                                                   "privacy_version": PRIVACY_VERSION})
     assert client.get("/api/admin/overview", headers=ah).status_code == 200
-
-
-def test_rate_limit_on_key_saves(client, monkeypatch):
-    monkeypatch.setattr(settings, "byok_enabled", True)
-    h = as_user(client, "jess")
-    monkeypatch.setattr("app.api.account.validate_key", lambda k: None)
-    codes = [client.put("/api/settings/api-key", headers=h, json={"api_key": "sk-ant-api03-" + "x" * 20}).status_code
-             for _ in range(12)]
-    assert 429 in codes
 
 
 def _last_code(to: str) -> str:

@@ -73,10 +73,8 @@ def ensure_user(ident: Identity) -> dict:
     if u is None:
         u = db().put(USERS, ident.uid, {
             "email": ident.email, "name": ident.name, "provider": ident.provider, "created_at": now_iso(),
-            "email_verified": verified, "consent": None, "plan": "free", "settings": {
-                "model": settings.default_model, "effort": "medium",
-                "daily_cap_usd": settings.default_daily_cap_usd},
-            "api_key": None, "strikes": 0, "suspended": False,
+            "email_verified": verified, "consent": None, "plan": "free", "settings": {"model": settings.default_model},
+            "strikes": 0, "suspended": False,
         })
         audit(ident.uid, "account.created", {"provider": ident.provider})
     elif u.get("email_verified") != verified or u.get("email") != ident.email:

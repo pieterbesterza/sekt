@@ -77,7 +77,7 @@ export const privacy: Doc = {
     ] },
     { h: "2. What we collect", p: [
       "Account details: email address, name (if you give one), the sign-in method you use, and a user ID.",
-      "Consent and safety records: when you accepted these documents and which versions, your rights confirmations for uploads, IP address, browser type, and audit records of security-relevant actions (for example saving or removing an API key).",
+      "Consent and safety records: when you accepted these documents and which versions, your rights confirmations for uploads, IP address, browser type, and audit records of security-relevant actions (for example sign-ins to sensitive settings, purchases or account deletion).",
       "Your content: the videos, audio and images you upload, plus what we derive from them to edit them. That includes transcripts with word timings, thumbnails, shot and quality measurements, and the position of faces in the frame (used only to frame shots; we do not identify who anyone is).",
       "Editing data: your chat messages, edit plans, versions and exports.",
       "AI usage and credits: which model was used, token counts and our cost per request, and a record of every credit added or spent, so we can run your balance and prevent abuse.",
@@ -142,7 +142,7 @@ export const aup: Doc = {
     ] },
     { h: "Don't misuse the Service", p: [
       "No malware, hacking, probing or overloading SEKT, and no scraping.",
-      "Don't use someone else's API key or account. Don't create extra accounts to get around limits or a suspension, and don't resell access.",
+      "Don't use someone else's account. Don't create extra accounts to get around limits or a suspension, and don't resell access.",
     ] },
     { h: "Enforcement", p: [
       "We may remove content, suspend or close accounts, and report illegal activity. Report problems at sektvideo.com/report.",

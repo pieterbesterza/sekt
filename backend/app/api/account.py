@@ -1,30 +1,28 @@
-"""Account: profile, consent gate, AI settings (bring-your-own Anthropic key), usage, data export, deletion."""
+"""Account: profile, consent gate, AI model choice, storage usage, data export, deletion."""
 from __future__ import annotations
 
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
-from .. import credits, crypto
-from ..ai.anthropic_planner import MODELS, PlannerKeyError, validate_key
+from .. import credits
+from ..ai.anthropic_planner import MODELS
 from ..config import PRIVACY_VERSION, TERMS_VERSION, settings
 from ..jobs import request_cancel
 from ..security import audit, client_ip, consent_ok, current_user, limiter, signed_in
 from ..store import (ASSETS, CREDITS, EMAIL_CODES, EXPORTS, JOBS, MESSAGES, PAYMENTS, PROJECTS, SUBSCRIPTIONS, USAGE, USERS,
-                     VERSIONS, db, newest, now_iso)
+                     VERSIONS, db, now_iso)
 from ..storage import ORIGINAL_PREFIXES, storage
 from ..plans import plan_for
-from .common import export_out, spend_today, today, user_storage_bytes
+from .common import export_out, user_storage_bytes
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["account"])
 
 
 def user_out(u: dict) -> dict:
-    key = u.get("api_key") or {}
-    s = u.get("settings") or {}
     return {
         "id": u["id"], "email": u["email"], "name": u.get("name") or u["email"].split("@")[0],
         "email_verified": u.get("email_verified", False), "is_admin": u.get("is_admin", False),
@@ -33,25 +31,17 @@ def user_out(u: dict) -> dict:
         "require_verified": settings.require_verified_email, "verify_mode": settings.verify_mode,
         "plan": plan_for(u).id, "can_checkout": settings.billing_enabled or u.get("is_admin", False) or (
             bool(u.get("email_verified")) and u.get("email", "").lower() in settings.billing_testers),
-        "api_key": {"set": True, "last4": key.get("last4"), "added_at": key.get("added_at")} if key else {"set": False},
-        "settings": {"model": s.get("model", settings.default_model), "effort": s.get("effort", "medium"),
-                     "daily_cap_usd": s.get("daily_cap_usd", settings.default_daily_cap_usd)},
-        "planner_available": (bool(key) and settings.byok_enabled) or settings.planner == "claude_cli",
-        "byok_enabled": settings.byok_enabled,
+        "settings": {"model": credits.model_for(u)},
+        "ai_available": bool(settings.anthropic_key) or settings.planner == "claude_cli",
     }
 
 
 @router.get("/me")
 def me(u: dict = Depends(signed_in)) -> dict:
     out = user_out(u)
-    if settings.anthropic_key and not settings.byok_enabled:
-        out["credits"] = credits.balance(u) if consent_ok(u) else None
-        models = [{"id": k, "label": MODELS[k][0], "credits": c} for k, c in credits.MODEL_COST.items()]
-    else:
-        out["credits"] = None
-        models = [{"id": k, "label": v[0], "price_in": v[1], "price_out": v[2]} for k, v in MODELS.items()]
-    out["settings"]["model"] = credits.model_for(u) if out["credits"] is not None else out["settings"]["model"]
-    return {"user": out, "models": models}
+    out["credits"] = credits.balance(u) if settings.anthropic_key and consent_ok(u) else None
+    return {"user": out, "models": [{"id": k, "label": MODELS[k][0], "credits": c}
+                                    for k, c in credits.MODEL_COST.items()]}
 
 
 class ConsentIn(BaseModel):
@@ -77,72 +67,23 @@ def consent(body: ConsentIn, request: Request, u: dict = Depends(signed_in)) -> 
 
 class SettingsIn(BaseModel):
     model: str | None = None
-    effort: str | None = Field(None, pattern="^(low|medium|high)$")
-    daily_cap_usd: float | None = Field(None, ge=0.1, le=100)
 
 
 @router.patch("/settings")
 def update_settings(body: SettingsIn, u: dict = Depends(current_user)) -> dict:
     s = dict(u.get("settings") or {})
     if body.model is not None:
-        if body.model not in MODELS or (not settings.byok_enabled and body.model not in credits.MODEL_COST):
+        if body.model not in credits.MODEL_COST:
             raise HTTPException(400, "Unknown model")
         s["model"], s["model_chosen"] = body.model, True
-    if body.effort is not None:
-        s["effort"] = body.effort
-    if body.daily_cap_usd is not None:
-        s["daily_cap_usd"] = round(body.daily_cap_usd, 2)
     db().update(USERS, u["id"], {"settings": s})
     u["settings"] = s
     return {"user": user_out(u)}
 
 
-class KeyIn(BaseModel):
-    api_key: str = Field(min_length=20, max_length=300)
-
-
-@router.put("/settings/api-key")
-def set_key(body: KeyIn, request: Request, u: dict = Depends(current_user)) -> dict:
-    if not settings.byok_enabled:
-        raise HTTPException(410, "Adding your own API key is switched off. AI editing is coming with SEKT credits.")
-    limiter.hit(f"key:{u['id']}", 10, 3600)
-    key = body.api_key.strip()
-    if not key.startswith("sk-ant-"):
-        raise HTTPException(400, "That doesn't look like an Anthropic API key (they start with sk-ant-).")
-    try:
-        validate_key(key)
-    except PlannerKeyError as e:
-        raise HTTPException(400, str(e)) from e
-    record = {"enc": crypto.encrypt(key, u["id"]), "last4": key[-4:], "added_at": now_iso()}
-    db().update(USERS, u["id"], {"api_key": record})
-    audit(u["id"], "api_key.saved", {"last4": key[-4:]}, client_ip(request))
-    u["api_key"] = record
-    return {"user": user_out(u)}
-
-
-@router.delete("/settings/api-key")
-def delete_key(request: Request, u: dict = Depends(signed_in)) -> dict:
-    db().update(USERS, u["id"], {"api_key": None})
-    audit(u["id"], "api_key.deleted", {}, client_ip(request))
-    u["api_key"] = None
-    return {"user": user_out(u)}
-
-
 @router.get("/usage")
 def usage(u: dict = Depends(current_user)) -> dict:
-    rows = newest(db().query(USAGE, uid=u["id"]), limit=200)
-    by_day: dict[str, dict] = {}
-    for r in rows:
-        d = by_day.setdefault(r["day"], {"day": r["day"], "requests": 0, "cost_usd": 0.0, "input_tokens": 0,
-                                         "output_tokens": 0})
-        d["requests"] += 1
-        d["cost_usd"] = round(d["cost_usd"] + r.get("cost_usd", 0), 4)
-        d["input_tokens"] += r.get("input_tokens", 0) + r.get("cache_read_input_tokens", 0)
-        d["output_tokens"] += r.get("output_tokens", 0)
-    return {"today": today(), "spent_today": spend_today(u["id"]),
-            "cap": (u.get("settings") or {}).get("daily_cap_usd", settings.default_daily_cap_usd),
-            "days": sorted(by_day.values(), key=lambda d: d["day"], reverse=True)[:30],
-            "storage_bytes": user_storage_bytes(u["id"]), "storage_limit": plan_for(u).limits.storage_bytes}
+    return {"storage_bytes": user_storage_bytes(u["id"]), "storage_limit": plan_for(u).limits.storage_bytes}
 
 
 @router.get("/account/export")
@@ -153,8 +94,7 @@ def export_my_data(request: Request, u: dict = Depends(signed_in)) -> JSONRespon
     projects = db().query(PROJECTS, uid=uid)
     data = {
         "generated_at": now_iso(), "service": "SEKT (sektvideo.com)",
-        "account": {k: v for k, v in u.items() if k not in ("api_key", "is_admin", "code_verified_email")} | {
-            "api_key": "saved (encrypted; never exported)" if u.get("api_key") else None},
+        "account": {k: v for k, v in u.items() if k not in ("api_key", "is_admin", "code_verified_email")},
         "projects": [], "ai_usage": db().query(USAGE, uid=uid),
         "subscriptions": [{k: v for k, v in s.items() if k != "token"} for s in db().query(SUBSCRIPTIONS, uid=uid)],
         "payments": db().query(PAYMENTS, uid=uid),

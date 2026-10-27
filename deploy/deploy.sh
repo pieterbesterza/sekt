@@ -14,7 +14,9 @@ BUCKET=sekt-ai.firebasestorage.app
 REPO=$R-docker.pkg.dev/$P/sekt/app
 WORKER_URL=https://sekt-worker-$NUM.$R.run.app
 API_URL=https://sekt-api-$NUM.$R.run.app
-PAYFAST_MODE=${PAYFAST_MODE:-sandbox}  # sandbox | live (live needs the payfast-* secrets)
+PAYFAST_MODE=${PAYFAST_MODE:-live}  # sandbox | live (live needs the payfast-* secrets)
+BILLING=${BILLING:-1}  # 1: everyone can buy plans and credit packs; 0: only admins and testers
+OWN_AUTH_DOMAIN=${OWN_AUTH_DOMAIN:-1}  # Google sign-in runs on sektvideo.com (redirect URIs added 2026-10-27)
 ORIGINS="https://sektvideo.com,https://www.sektvideo.com,https://sekt-ai.web.app,https://sekt-ai.firebaseapp.com"
 
 if [[ "${1:-}" != "--no-build" ]]; then
@@ -30,7 +32,7 @@ COMMON=(--project $P --region $R --image "$IMG" --service-account $SA --executio
   --add-volume "name=media,type=cloud-storage,bucket=$BUCKET,mount-options=implicit-dirs"
   --add-volume-mount "volume=media,mount-path=/mnt/media"
   --min-instances 0 --max-instances 2)
-SECRETS="SEKT_APP_SECRET=sekt-app-secret:latest,SEKT_MASTER_KEY=sekt-master-key:latest"
+SECRETS="SEKT_APP_SECRET=sekt-app-secret:latest"
 ENVS="SEKT_SERVICE_ACCOUNT=$SA,SEKT_WORKER_URL=$WORKER_URL,SEKT_BUCKET=$BUCKET"
 
 # Worker: private, one heavy job at a time per instance, long timeout (Cloud Tasks waits up to 30 min)
@@ -59,7 +61,7 @@ fi
 # API: public, light, scales to zero
 gcloud run deploy sekt-api "${COMMON[@]}" --set-secrets "$API_SECRETS" --allow-unauthenticated \
   --cpu 1 --memory 2Gi --concurrency 20 --timeout 300 --cpu-boost \
-  --set-env-vars "^|^SEKT_ROLE=api|SEKT_SERVICE_ACCOUNT=$SA|SEKT_WORKER_URL=$WORKER_URL|SEKT_BUCKET=$BUCKET|SEKT_ORIGINS=$ORIGINS|SEKT_PUBLIC_API=$API_URL|SEKT_PAYFAST=$PAYFAST_MODE|SEKT_AI_DAILY_BUDGET=$AI_DAILY_BUDGET" \
+  --set-env-vars "^|^SEKT_ROLE=api|SEKT_SERVICE_ACCOUNT=$SA|SEKT_WORKER_URL=$WORKER_URL|SEKT_BUCKET=$BUCKET|SEKT_ORIGINS=$ORIGINS|SEKT_PUBLIC_API=$API_URL|SEKT_PAYFAST=$PAYFAST_MODE|SEKT_AI_DAILY_BUDGET=$AI_DAILY_BUDGET|SEKT_BILLING=$BILLING" \
   --quiet
 
 # Website

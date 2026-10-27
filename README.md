@@ -5,7 +5,7 @@ Live at **sektvideo.com** (Google Cloud project `sekt-ai`). SEKT is a brand of T
 
 ## How it works
 Every prompt produces a new **edit plan** (JSON): which clips and time ranges, captions, titles, music, colour,
-framing and audio. The AI (Claude, using the user's own Anthropic key) can only return operations from a fixed,
+framing and audio. The AI (Claude on SEKT's Anthropic key, paid for with credits) can only return operations from a fixed,
 validated set. ffmpeg renders the plan. That gives versions, undo, explanations ("What I changed") and safety.
 
 ```
@@ -21,7 +21,7 @@ browser (React, Firebase Hosting) ──► sekt-api (Cloud Run, public) ──�
 SEKT_AUTH=test ./run     # test sign-in for scripts/e2e.py and scripts/screenshots.py (never used in production)
 ```
 Locally, data lives in `data/` (SQLite + files) and jobs run in-process. Secrets are generated into `.private/`
-(git-ignored). Without an Anthropic key, local development falls back to the developer's `claude` CLI.
+(git-ignored). Locally, AI edits use `SEKT_ANTHROPIC_KEY` if set, otherwise the developer's `claude` CLI.
 
 Tests: `cd backend && ../.venv/bin/python -m pytest -q` (81 tests: plan operations, validation, the ffmpeg command
 builder, captions, the Claude planner (with a fake client), access control, consent gate, email codes, plans, uploads,
@@ -65,7 +65,7 @@ original uploads auto-deleted after 7 days (bucket lifecycle rule), Firestore po
   export, −14.0 LUFS, 6.8 Mbps, rendered in 36 s.
 - Talking head: removing fillers and pauses, reframing vertically around the face, word-highlight captions, keeping a
   topic under 60 s, title card, Shorts export.
-- Sign-in, consent gate, encrypted API keys, usage and spend cap, data export, account deletion, takedown and report
+- Sign-in, email codes, consent gate, AI credits (SEKT's Anthropic key), PayFast plans and credit packs, data export, account deletion, takedown and report
   forms, admin queue.
 
 ## Rough / missing (honest list)

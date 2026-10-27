@@ -5,7 +5,6 @@ SEKT_BACKEND=gcp    -> Firestore + Cloud Storage (FUSE mount) + Cloud Tasks -> w
 """
 from __future__ import annotations
 
-import base64
 import os
 import secrets
 import shutil
@@ -57,8 +56,6 @@ class Settings:
     # Secrets: env on Cloud Run (from Secret Manager), generated files under .private/ locally
     app_secret: str = field(default_factory=lambda: _env("SEKT_APP_SECRET") or _local_secret(
         "app_secret", lambda: secrets.token_urlsafe(48)))
-    master_key_b64: str = field(default_factory=lambda: _env("SEKT_MASTER_KEY") or _local_secret(
-        "master_key", lambda: base64.b64encode(secrets.token_bytes(32)).decode()))
 
     # Google Cloud
     gcp_project: str = _env("SEKT_GCP_PROJECT", "sekt-ai")
@@ -83,17 +80,15 @@ class Settings:
     require_verified_email: bool = _env("SEKT_REQUIRE_VERIFIED", "1") == "1"
     strikes_to_suspend: int = 3
 
-    # AI. Users' own Anthropic keys are switched off; AI editing will run on SEKT's key with credits.
-    byok_enabled: bool = _env("SEKT_BYOK", "0") == "1"
+    # AI
     # SEKT's own Anthropic key: AI edits are paid for with credits (1 per Sonnet edit, 2 per Opus edit)
     anthropic_key: str = _env("SEKT_ANTHROPIC_KEY")
     signup_credits: int = int(_env("SEKT_SIGNUP_CREDITS", "5"))
     signup_grants_per_day: int = int(_env("SEKT_SIGNUP_GRANTS_PER_DAY", "100"))  # caps free-credit farming
     ai_daily_budget_usd: float = float(_env("SEKT_AI_DAILY_BUDGET", "3"))  # pauses AI edits for everyone above this
-    planner: str = _env("SEKT_PLANNER", "claude_cli" if _env("SEKT_BACKEND", "local") == "local" else "byok")
+    planner: str = _env("SEKT_PLANNER", "claude_cli" if _env("SEKT_BACKEND", "local") == "local" else "credits")
     planner_model: str = _env("SEKT_PLANNER_MODEL", "sonnet")  # for the local claude CLI only
-    default_model: str = _env("SEKT_DEFAULT_MODEL", "claude-opus-5-5")
-    default_daily_cap_usd: float = float(_env("SEKT_DEFAULT_DAILY_CAP", "2"))
+    default_model: str = _env("SEKT_DEFAULT_MODEL", "claude-sonnet-5-5")
     whisper_model: str = _env("SEKT_WHISPER_MODEL", "small")
     whisper_device: str = _env("SEKT_WHISPER_DEVICE", "auto")
 
@@ -129,13 +124,6 @@ class Settings:
     @property
     def verify_mode(self) -> str:
         return "link" if self.mail == "off" else "code"
-
-    @property
-    def master_key(self) -> bytes:
-        key = base64.b64decode(self.master_key_b64)
-        if len(key) != 32:
-            raise ValueError("SEKT_MASTER_KEY must be 32 bytes, base64-encoded")
-        return key
 
 
 settings = Settings()

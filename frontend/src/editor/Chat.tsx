@@ -136,9 +136,6 @@ function Bubble({ m, onPick, onActivate, current }: { m: Msg; onPick: (s: string
           <Link className="btn sm" to="/pricing">See plans</Link>
         </div>
       )}
-      {d.kind === "needs_key" && (
-        <div style={{ marginTop: 9 }}><Link className="btn sm primary" to="/pricing">See plans</Link></div>
-      )}
       {m.role === "assistant" && (d.source || d.export_id) && (
         <div className="meta">
           {d.source === "rules" ? <span title="Handled instantly without the AI">⚡ instant</span> : d.planner_seconds ? <span>AI · {d.planner_seconds}s{d.credits_used ? ` · ${d.credits_used} credit${d.credits_used > 1 ? "s" : ""} · ${d.credits_left} left` : d.cost_usd ? ` · ~$${d.cost_usd.toFixed(3)}` : ""}</span> : null}

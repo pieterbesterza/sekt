@@ -34,8 +34,8 @@ class FakeAI:
     calls = 0
     result = {"ops": [{"op": "assemble", "target_seconds": 10}], "reply": "Done"}
 
-    def __init__(self, key, model, effort="medium", max_tokens=16000, billed_to="user"):
-        self.model, self.billed_to, self.max_tokens = model, billed_to, max_tokens
+    def __init__(self, key, model, effort="medium", max_tokens=8000):
+        self.model, self.max_tokens = model, max_tokens
         self.usage = {"model": model, "input_tokens": 3500, "output_tokens": 2500, "cost_usd": 0.032}
 
     def plan(self, req):
@@ -89,8 +89,7 @@ def test_ai_edit_costs_one_credit_and_instant_edits_are_free(client, index):
     assert "cost_usd" not in d  # users never see our token cost
     client.post(f"/api/projects/{pid}/chat", headers=h, json={"message": "make it vertical"})  # rules, free
     assert me(client, h)["credits"]["total"] == settings.signup_credits - 1
-    usage = db().query(USAGE, uid="wes")
-    assert usage and all(u["billed_to"] == "sekt" for u in usage)
+    assert db().query(USAGE, uid="wes")  # our cost is recorded for the daily budget
 
 
 def test_questions_and_failed_edits_are_free(client, index):

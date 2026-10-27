@@ -1,4 +1,4 @@
-"""Planner on the Claude API: SEKT's own key (paid for with credits) or, when enabled, a user's own key.
+"""Planner on the Claude API, on SEKT's own Anthropic key (users pay for AI edits with credits, see credits.py).
 
 - Structured output (output_config.format json_schema) so the reply is always parseable JSON. Operation arguments
   travel as a JSON *string* per op, since strict schemas can't describe open-ended objects; pydantic validates them.
@@ -55,8 +55,8 @@ FORMAT_NOTE = ("\nOUTPUT FORMAT: each op is {\"op\": <name>, \"args\": <a JSON-e
                "Use null for action/question when not needed.")
 
 
-class PlannerKeyError(Exception):
-    """The user's key is missing/invalid/out of credit: show them a clear message."""
+class PlannerUnavailable(Exception):
+    """SEKT's Anthropic account refused the request (key, permissions, rate limit or credit). Logged, never shown."""
 
 
 def estimate_cost(model: str, usage: dict) -> float:
@@ -66,28 +66,13 @@ def estimate_cost(model: str, usage: dict) -> float:
                   + usage.get("cache_read_input_tokens", 0) * p_cache + cache_write) / 1e6, 5)
 
 
-def validate_key(api_key: str) -> None:
-    """Cheap check that a key works (lists models; no tokens are spent)."""
-    try:
-        anthropic.Anthropic(api_key=api_key, max_retries=1, timeout=20).models.list(limit=1)
-    except anthropic.AuthenticationError as e:
-        raise PlannerKeyError("Anthropic rejected that key. Check you copied the whole key (it starts with "
-                              "sk-ant-).") from e
-    except anthropic.PermissionDeniedError as e:
-        raise PlannerKeyError("That key doesn't have permission to use the API.") from e
-    except anthropic.APIConnectionError as e:
-        raise PlannerKeyError("Couldn't reach Anthropic to check the key. Try again in a moment.") from e
-
-
 class AnthropicPlanner:
     name = "anthropic"
 
-    def __init__(self, api_key: str, model: str, effort: str = "medium", max_tokens: int = 16000,
-                 billed_to: str = "user") -> None:
+    def __init__(self, api_key: str, model: str, effort: str = "medium", max_tokens: int = 8000) -> None:
         self.client = anthropic.Anthropic(api_key=api_key, max_retries=2, timeout=110)
         self.max_tokens = max_tokens
-        self.billed_to = billed_to  # "sekt" when it runs on SEKT's key and is paid for with credits
-        self.model = model if model in MODELS else "claude-opus-5-5"
+        self.model = model if model in MODELS else "claude-sonnet-5-5"
         self.effort = effort if effort in ("low", "medium", "high") else "medium"
         self.usage: dict = {}
 
@@ -116,17 +101,15 @@ class AnthropicPlanner:
             else:
                 resp = self.client.messages.create(**kwargs)
         except anthropic.AuthenticationError as e:
-            raise PlannerKeyError("Your Anthropic API key was rejected. Update it in Settings.") from e
+            raise PlannerUnavailable("Anthropic rejected SEKT's API key") from e
         except anthropic.PermissionDeniedError as e:
-            raise PlannerKeyError("Your Anthropic key isn't allowed to use this model. Pick another model in "
-                                  "Settings.") from e
+            raise PlannerUnavailable("SEKT's API key isn't allowed to use this model") from e
         except anthropic.RateLimitError as e:
-            raise PlannerKeyError("Anthropic says your key is rate-limited or out of credit. Check your Anthropic "
-                                  "console, then try again.") from e
+            raise PlannerUnavailable("SEKT's Anthropic account is rate-limited or over its spend limit") from e
         except anthropic.BadRequestError as e:
             msg = str(getattr(e, "message", e))
             if "credit" in msg.lower() or "billing" in msg.lower():
-                raise PlannerKeyError("Your Anthropic account is out of credit. Top up in the Anthropic console.") \
+                raise PlannerUnavailable("SEKT's Anthropic account is out of credit") \
                     from e
             raise
         u = resp.usage

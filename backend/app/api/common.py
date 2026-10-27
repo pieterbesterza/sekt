@@ -113,16 +113,11 @@ def check_job_limits(user: dict, kind: str) -> None:
                                      "minutes). It resets at midnight UTC.")
 
 
-def spend_today(uid: str) -> float:
-    return round(sum(u.get("cost_usd", 0) for u in db().query(USAGE, uid=uid, day=today())), 4)
-
-
 def record_usage(uid: str, project_id: str, usage: dict) -> None:
     if not usage.get("input_tokens") and not usage.get("output_tokens"):
         return
     from ..store import new_id
     db().put(USAGE, new_id(), {"uid": uid, "project_id": project_id, "day": today(), "created_at": now_iso(),
-                               "billed_to": usage.get("billed_to", "user"),
                                **{k: usage.get(k, 0) for k in ("model", "input_tokens", "output_tokens",
                                                               "cache_read_input_tokens",
                                                               "cache_creation_input_tokens", "cost_usd")}})

@@ -145,7 +145,7 @@ def add(uid: str, amount: int, bucket: str, reason: str, **extra) -> dict:
 
 def platform_spend_today() -> float:
     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    return round(sum(u.get("cost_usd", 0) for u in db().query(USAGE, day=day) if u.get("billed_to") == "sekt"), 4)
+    return round(sum(u.get("cost_usd", 0) for u in db().query(USAGE, day=day)), 4)
 
 
 def ai_paused() -> bool:

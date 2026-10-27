@@ -19,7 +19,7 @@ def overview(_: dict = Depends(admin_user)) -> dict:
         "takedowns": newest(db().query(TAKEDOWNS), limit=100),
         "reports": newest(db().query(REPORTS), limit=100),
         "users": [{k: u.get(k) for k in ("id", "email", "name", "created_at", "strikes", "suspended",
-                                         "email_verified")} | {"has_key": bool(u.get("api_key"))}
+                                         "email_verified")} | {"plan": u.get("plan", "free")}
                   for u in newest(users, limit=300)],
         "audit": newest(db().query(AUDIT), limit=100),
     }

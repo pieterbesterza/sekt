@@ -22,12 +22,11 @@ export type Me = {
   id: string; email: string; name: string; email_verified: boolean; is_admin: boolean; suspended: boolean;
   consent_ok: boolean; terms_version: string; privacy_version: string; require_verified: boolean;
   verify_mode: "code" | "link"; plan: string;
-  api_key: { set: boolean; last4?: string; added_at?: string };
-  settings: { model: string; effort: string; daily_cap_usd: number };
-  planner_available: boolean; byok_enabled: boolean; can_checkout: boolean;
+  settings: { model: string };
+  ai_available: boolean; can_checkout: boolean;
   credits: { plan: number; free: number; topup: number; total: number; allowance: number } | null;
 };
-export type Model = { id: string; label: string; price_in?: number; price_out?: number; credits?: number };
+export type Model = { id: string; label: string; credits: number };
 
 type Ctx = {
   me: Me | null; models: Model[]; signedIn: boolean; reloadMe: () => Promise<Me | null>; setMe: (m: Me | null) => void;

@@ -1,4 +1,4 @@
-"""The BYOK Claude planner, with a fake Anthropic client (no network, no key)."""
+"""The Claude planner (SEKT's key, paid with credits), with a fake Anthropic client (no network)."""
 from __future__ import annotations
 
 import json
@@ -62,6 +62,7 @@ def test_parses_ops_and_tracks_usage(index):
     assert blocks[0]["cache_control"] == {"type": "ephemeral"} and "FOOTAGE INDEX" in blocks[0]["text"]
     assert "make it vertical" in blocks[1]["text"]
     assert p.usage["cost_usd"] == pytest.approx((1200 * 4 + 300 * 20 + 8000 * 0.2) / 1e6)
+    assert call["max_tokens"] == 8000  # a hard cap on what one edit can cost
 
 
 def test_haiku_has_no_fallback_param(index):
@@ -93,5 +94,5 @@ def test_refusal_returns_polite_reply(index):
 def test_bad_key_becomes_friendly_error(index):
     resp = httpx.Response(401, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
     p, _ = planner_with(exc=anthropic.AuthenticationError("bad key", response=resp, body=None))
-    with pytest.raises(ap.PlannerKeyError, match="rejected"):
+    with pytest.raises(ap.PlannerUnavailable, match="rejected"):
         p.plan(req(index))
