@@ -18,7 +18,7 @@ from .. import credits, payfast
 from ..config import settings
 from ..plans import PLANS, plan_for, public_plans
 from ..security import audit, client_ip, current_user, limiter
-from ..store import ORDERS, PAYMENTS, SUBSCRIPTIONS, USERS, db, new_id, newest, now_iso
+from ..store import CREDITS, ORDERS, PAYMENTS, SUBSCRIPTIONS, USERS, db, new_id, newest, now_iso
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["billing"])
@@ -75,7 +75,7 @@ def checkout(body: CheckoutIn, request: Request, u: dict = Depends(current_user)
     fields = payfast.checkout_fields(
         m_payment_id=sid, amount=amount, email=u["email"], name=u.get("name") or "",
         item_name=f"SEKT {plan.name} ({'monthly' if body.period == 'month' else 'yearly'})",
-        return_url=f"{site}/settings?billing=done", cancel_url=f"{site}/pricing?billing=cancelled",
+        return_url=f"{site}/wallet?billing=done", cancel_url=f"{site}/pricing?billing=cancelled",
         notify_url=f"{settings.public_api}/api/billing/payfast/itn",
         custom={"custom_str1": u["id"], "custom_str2": plan.id, "custom_str3": body.period},
         frequency=payfast.MONTHLY if body.period == "month" else payfast.ANNUAL)
@@ -106,7 +106,7 @@ def topup(body: TopupIn, request: Request, u: dict = Depends(current_user)) -> d
     site = _site_origin(request)
     fields = payfast.checkout_fields(
         m_payment_id=oid, amount=pack["zar"], email=u["email"], name=u.get("name") or "",
-        item_name=f"SEKT {pack['credits']} AI credits", return_url=f"{site}/settings?billing=topup",
+        item_name=f"SEKT {pack['credits']} AI credits", return_url=f"{site}/wallet?billing=topup",
         cancel_url=f"{site}/pricing?billing=cancelled", notify_url=f"{settings.public_api}/api/billing/payfast/itn",
         custom={"custom_str1": u["id"], "custom_str2": f"topup-{body.pack}"}, frequency=None)
     audit(u["id"], "billing.topup_checkout", {"pack": body.pack, "mode": settings.payfast_mode}, client_ip(request))
@@ -169,6 +169,19 @@ def _apply_order(order: dict, data: dict) -> None:
 
 def _apply(sub: dict, data: dict) -> None:
     status, uid, now = data.get("payment_status"), sub["uid"], datetime.now(timezone.utc)
+    if status == "COMPLETE" and sub.get("status") in ("cancelled", "cancel_pending"):
+        # charged after the customer cancelled: record it for a refund, stop the subscription again, add nothing
+        pid = data.get("pf_payment_id") or new_id()
+        if not db().get(PAYMENTS, pid):
+            db().put(PAYMENTS, pid, {"uid": uid, "subscription_id": sub["id"], "plan": sub["plan"],
+                                     "amount_gross": float(data.get("amount_gross") or 0), "currency": "ZAR",
+                                     "mode": sub.get("mode"), "item_name": data.get("item_name", ""),
+                                     "refund_due": True, "created_at": now_iso()})
+            log.error("billing_charged_after_cancel subscription=%s uid=%s pf=%s - REFUND THIS PAYMENT",
+                      sub["id"], uid, pid)
+            audit(uid, "billing.charged_after_cancel", {"pf": pid, "amount": data.get("amount_gross")})
+        cancel_at_payfast(sub)
+        return
     if status == "COMPLETE":
         pid = data.get("pf_payment_id") or new_id()
         if db().get(PAYMENTS, pid):
@@ -190,11 +203,7 @@ def _apply(sub: dict, data: dict) -> None:
             for old_id in sub.get("replaces") or []:  # plan switch: stop billing the old plan
                 old = db().get(SUBSCRIPTIONS, old_id)
                 if old and old.get("status") == "active":
-                    try:
-                        cancel_at_payfast(old)
-                    except HTTPException:
-                        log.exception("could not cancel replaced subscription %s", old_id)
-                        db().update(SUBSCRIPTIONS, old_id, {"status": "cancel_failed"})
+                    cancel_at_payfast(old)  # retried later if PayFast can't be reached
         if db().get(USERS, uid):
             db().update(USERS, uid, {"plan": sub["plan"], "plan_until": until.isoformat(),
                                      "subscription_id": sub["id"]})
@@ -223,12 +232,16 @@ def add_period(start: datetime, period: str) -> datetime:
 
 
 def subscription_out(s: dict) -> dict:
-    return {k: s.get(k) for k in ("id", "plan", "period", "amount", "currency", "status", "mode", "created_at",
-                                  "last_payment_at", "paid_until", "cancelled_at")}
+    out = {k: s.get(k) for k in ("id", "plan", "period", "amount", "currency", "status", "mode", "created_at",
+                                 "last_payment_at", "paid_until", "cancelled_at")}
+    if s.get("status") == "cancel_pending":  # for the customer it is cancelled; we're still telling PayFast
+        out["status"], out["cancelled_at"] = "cancelled", s.get("cancel_requested_at")
+    return out
 
 
 @router.get("/billing")
 def billing(u: dict = Depends(current_user)) -> dict:
+    retry_pending_cancellations(u["id"])
     subs = [s for s in newest(db().query(SUBSCRIPTIONS, uid=u["id"])) if s.get("status") != "pending"]
     pays = newest(db().query(PAYMENTS, uid=u["id"]), limit=50)
     return {"plan": plan_for(u).id, "plan_until": u.get("plan_until") if plan_for(u).id != "free" else None,
@@ -238,22 +251,54 @@ def billing(u: dict = Depends(current_user)) -> dict:
             "can_checkout": can_checkout(u), "mode": settings.payfast_mode}
 
 
+@router.get("/wallet")
+def wallet(request: Request, u: dict = Depends(current_user)) -> dict:
+    """Credits, what they were spent on, the packs for sale and the subscription, in one place."""
+    bal = credits.balance(u, client_ip(request))
+    history = newest(db().query(CREDITS, uid=u["id"]), limit=60)
+    return {"credits": bal,
+            "history": [{k: h.get(k) for k in ("id", "delta", "reason", "bucket", "balance_after", "model",
+                                                "created_at")} for h in history],
+            "packs": [{"id": k, **v} for k, v in credits.PACKS.items()], "model_credits": credits.MODEL_COST,
+            "can_checkout": can_checkout(u)}
+
+
 @router.post("/billing/cancel")
 def cancel(request: Request, u: dict = Depends(current_user)) -> dict:
-    active = [s for s in db().query(SUBSCRIPTIONS, uid=u["id"]) if s.get("status") == "active"]
+    """Cancelling always succeeds on our side, straight away. PayFast is told to stop charging; if it can't be
+    reached the cancellation is kept as pending, retried, and the owner is alerted. Never an error for the user."""
+    active = [s for s in db().query(SUBSCRIPTIONS, uid=u["id"]) if s.get("status") in ("active", "cancel_pending")]
     if not active:
         raise HTTPException(404, "You don't have an active subscription.")
     for s in active:
         cancel_at_payfast(s)
         audit(u["id"], "billing.cancelled", {"plan": s["plan"], "by": "user"}, client_ip(request))
-    return billing(u)
+    out = billing(u)
+    out["cancelled"] = True
+    return out
 
 
-def cancel_at_payfast(s: dict) -> None:
-    """Stop future charges. The plan stays until the end of the period already paid for."""
+def cancel_at_payfast(s: dict) -> bool:
+    """Stop future charges. The plan stays until the end of the period already paid for. Returns True once PayFast
+    has confirmed (or there was nothing to cancel there)."""
+    first = s.get("status") == "active"
+    fields: dict = {"cancel_requested_at": s.get("cancel_requested_at") or now_iso()}
     if s.get("token"):
         try:
             payfast.cancel_subscription(s["token"])
-        except payfast.PayFastError as e:
-            raise HTTPException(502, str(e)) from e
-    db().update(SUBSCRIPTIONS, s["id"], {"status": "cancelled", "cancelled_at": now_iso()})
+        except payfast.PayFastError:
+            log.error("billing_cancel_failed subscription=%s uid=%s", s["id"], s.get("uid"))  # alerts the owner
+            db().update(SUBSCRIPTIONS, s["id"], fields | {"status": "cancel_pending",
+                                                          "cancel_attempts": s.get("cancel_attempts", 0) + 1})
+            return False
+    db().update(SUBSCRIPTIONS, s["id"], fields | {"status": "cancelled", "cancelled_at": now_iso()})
+    if not first:
+        log.info("billing_cancel_retry_succeeded subscription=%s", s["id"])
+    return True
+
+
+def retry_pending_cancellations(uid: str | None = None) -> None:
+    """Try PayFast again for cancellations it didn't confirm (called on billing visits, ITNs and admin views)."""
+    pending = db().query(SUBSCRIPTIONS, status="cancel_pending")
+    for s in pending if uid is None else [p for p in pending if p.get("uid") == uid]:
+        cancel_at_payfast(s)

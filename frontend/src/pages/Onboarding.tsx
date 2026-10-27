@@ -115,6 +115,15 @@ function LinkVerify({ me }: { me: Me }) {
     } catch { /* private mode: send anyway */ }
     sendVerificationLink().catch(() => {});
   }, [me.id]);
+  // the link is often opened on another device or tab: keep checking quietly and move on once it's verified
+  useEffect(() => {
+    const t = window.setInterval(async () => {
+      if (document.hidden) return;
+      const u = await refreshUser().catch(() => null);
+      if (u?.emailVerified) await reloadMe();
+    }, 5000);
+    return () => window.clearInterval(t);
+  }, [reloadMe]);
   const check = async () => {
     setBusy(true);
     await refreshUser();

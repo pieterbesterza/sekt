@@ -4,7 +4,7 @@ import { useApp, type Me } from "../App";
 import { Icon } from "../components/Icon";
 import Modal from "../components/Modal";
 import BillingSection from "./BillingSection";
-import { startTopup, type Pack } from "../billing";
+import { Link } from "react-router-dom";
 import { logOut } from "../firebase";
 
 type Usage = { storage_bytes: number; storage_limit: number };
@@ -68,7 +68,7 @@ export default function Settings() {
                 <span className="tiny faint">Free sign-up credits always use Sonnet.</span>
               </label>
               {me.credits.signup && SIGNUP_NOTE[me.credits.signup] && <div className="hint-box small"><Icon name="alert" size={16} /><div>{SIGNUP_NOTE[me.credits.signup]}</div></div>}
-              <Packs canBuy={me.can_checkout} />
+              <Link className="btn" to="/wallet"><Icon name="wand" size={15} /> Open wallet: buy credits and see history</Link>
             </>
           ) : (
             <p className="muted small">Instant edits work on every plan: “make it vertical”, “add captions”, “make it 30 seconds”, “warmer”, “undo”.</p>
@@ -102,35 +102,3 @@ export default function Settings() {
   );
 }
 
-function Packs({ canBuy }: { canBuy: boolean }) {
-  const { toast } = useApp();
-  const [packs, setPacks] = useState<Pack[]>([]);
-  const [busy, setBusy] = useState("");
-  useEffect(() => {
-    api<{ packs: Pack[] }>("/api/plans").then((r) => setPacks(r.packs)).catch(() => {});
-    if (new URLSearchParams(window.location.search).get("billing") === "topup") toast("Payment received. Your credits appear as soon as PayFast confirms it.", "ok");
-  }, [toast]);
-  const buy = async (id: string) => {
-    setBusy(id);
-    try {
-      await startTopup(id);
-    } catch (e: any) {
-      toast(e.message, "error");
-      setBusy("");
-    }
-  };
-  if (!packs.length) return null;
-  return (
-    <div className="col" style={{ gap: 8 }}>
-      <div className="small" style={{ fontWeight: 650 }}>Need more? Credit packs</div>
-      <div className="pack-row">
-        {packs.map((p) => (
-          <button key={p.id} className="pack" disabled={!canBuy || !!busy} onClick={() => buy(p.id)} title={canBuy ? `Charged as R${p.zar}` : "Coming soon"}>
-            <b>{p.credits}</b><span>credits</span><em>{busy === p.id ? <span className="spinner" /> : `$${p.usd}`}</em>
-          </button>
-        ))}
-      </div>
-      <span className="tiny faint">{canBuy ? "Charged in rand through PayFast. Bought credits don't expire." : "Credit packs are coming soon."}</span>
-    </div>
-  );
-}

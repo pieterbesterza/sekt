@@ -1,9 +1,9 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { Footer, useApp } from "../App";
 import { Icon } from "../components/Icon";
 import Logo from "../components/Logo";
-import { authError, emailSignIn, emailSignUp, googleSignIn, resetPassword } from "../firebase";
+import { authError, emailSignIn, emailSignUp, googleSignIn, inAppBrowser, redirectResult, resetPassword } from "../firebase";
 
 export default function AuthPage({ mode }: { mode: "login" | "signup" | "reset" }) {
   const { toast } = useApp();
@@ -35,12 +35,19 @@ export default function AuthPage({ mode }: { mode: "login" | "signup" | "reset" 
     }
   };
 
+  const [googleBusy, setGoogleBusy] = useState(false);
+  useEffect(() => {
+    redirectResult.then((msg) => msg && setErr(msg)); // a failed redirect sign-in comes back here
+  }, []);
   const google = async () => {
     setErr("");
+    setGoogleBusy(true);
     try {
-      await googleSignIn();
+      await googleSignIn(); // on phones this leaves the page and comes back signed in
     } catch (e: any) {
       setErr(authError(e));
+    } finally {
+      setGoogleBusy(false);
     }
   };
 
@@ -73,9 +80,13 @@ export default function AuthPage({ mode }: { mode: "login" | "signup" | "reset" 
           </div>
           {mode !== "reset" && (
             <>
-              <button type="button" className="btn google" onClick={google}>
-                <GoogleG /> Continue with Google
-              </button>
+              {inAppBrowser ? (
+                <div className="hint-box small"><Icon name="alert" size={16} /><div>Google sign-in doesn't work inside this app's built-in browser. Open <b>sektvideo.com</b> in Chrome or Safari (tap ⋯ → <i>Open in browser</i>), or use your email below.</div></div>
+              ) : (
+                <button type="button" className="btn google" onClick={google} disabled={googleBusy}>
+                  {googleBusy ? <span className="spinner" /> : <GoogleG />} Continue with Google
+                </button>
+              )}
               <div className="divider"><span>or with email</span></div>
             </>
           )}
@@ -94,6 +105,7 @@ export default function AuthPage({ mode }: { mode: "login" | "signup" | "reset" 
             </label>
           )}
           {err && <div className="err" role="alert">{err}</div>}
+          <p className="tiny faint recaptcha-note">Protected by reCAPTCHA. Google's <a href="https://policies.google.com/privacy" target="_blank" rel="noreferrer">Privacy Policy</a> and <a href="https://policies.google.com/terms" target="_blank" rel="noreferrer">Terms</a> apply.</p>
           {sent && <div className="ok-box">If an account exists for that email, a reset link is on its way.</div>}
           <button className="btn primary" style={{ height: 44 }} disabled={busy}>
             {busy ? <span className="spinner" /> : mode === "login" ? "Sign in" : mode === "signup" ? "Create account" : "Send reset link"}

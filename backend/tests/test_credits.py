@@ -237,3 +237,16 @@ def test_paid_and_free_pools_use_their_own_keys(monkeypatch):
     assert credits.key_for("paid") == "free-key"  # until a paid key is configured
     monkeypatch.setattr(settings, "anthropic_paid_key", "paid-key")
     assert credits.key_for("paid") == "paid-key" and credits.key_for("free") == "free-key"
+
+
+def test_wallet_shows_balance_bar_and_history(client):
+    h = user(client, "wal")
+    w = client.get("/api/wallet", headers=h).json()
+    assert w["credits"]["total"] == 5 and w["credits"]["capacity"] == 5
+    assert [x["reason"] for x in w["history"]] == ["signup"] and len(w["packs"]) == 3
+    u = db().get(USERS, "wal") | {"id": "wal"}
+    credits.spend(u, 2, pool="free", project_id="p", model="claude-sonnet-5-5", version=1)
+    w = client.get("/api/wallet", headers=h).json()
+    assert (w["credits"]["total"], w["credits"]["capacity"]) == (3, 5)  # bar at 60%
+    credits.add("wal", 50, "topup", "topup_purchase")
+    assert client.get("/api/wallet", headers=h).json()["credits"]["capacity"] == 55

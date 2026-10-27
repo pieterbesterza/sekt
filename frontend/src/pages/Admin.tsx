@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { api, timeAgo } from "../api";
 import { useApp } from "../App";
 
-type Overview = { takedowns: any[]; reports: any[]; users: any[]; audit: any[]; ai?: { free_grants_today: number; free_grants_cap: number; free_spend_today: number; free_budget: number; paid_spend_today: number; paid_budget: number; paid_key_separate: boolean } };
+type Overview = { takedowns: any[]; reports: any[]; users: any[]; audit: any[]; ai?: { free_grants_today: number; free_grants_cap: number; free_spend_today: number; free_budget: number; paid_spend_today: number; paid_budget: number; paid_key_separate: boolean };
+  billing_attention?: { cancel_pending: any[]; refunds_due: any[] } };
 
 export default function Admin() {
   const { toast } = useApp();
@@ -25,6 +26,13 @@ export default function Admin() {
   return (
     <>
       <div className="topbar"><div className="grow"><h1>Admin</h1><div className="muted">Takedowns, abuse reports, users and the audit log.</div></div></div>
+      {d?.billing_attention && (d.billing_attention.cancel_pending.length > 0 || d.billing_attention.refunds_due.length > 0) && (
+        <div className="err" style={{ marginBottom: 16 }}>
+          <b>Billing needs attention.</b>
+          {d.billing_attention.cancel_pending.map((s) => <div key={s.id} className="small">Cancellation not yet confirmed by PayFast: user {s.uid}, {s.plan}, requested {s.cancel_requested_at?.slice(0, 16)} ({s.cancel_attempts} tries). Cancel it in the PayFast dashboard if this persists.</div>)}
+          {d.billing_attention.refunds_due.map((p) => <div key={p.id} className="small">Refund due: PayFast payment {p.id}, R{p.amount_gross}, user {p.uid}, {p.created_at?.slice(0, 10)}: charged after the customer cancelled. Refund it in the PayFast dashboard.</div>)}
+        </div>
+      )}
       {d?.ai && (
         <div className="stats" style={{ marginBottom: 16 }}>
           <div className="glass stat"><div className="label">Free credit grants today</div><div className="value">{d.ai.free_grants_today}</div><div className="sub">cap {d.ai.free_grants_cap} a day · 2 per IP</div></div>

@@ -181,3 +181,39 @@ def test_paid_plans_keep_originals_longer_and_count_them_in_storage():
     from app.storage import original_key
     assert original_key("u", "a", ".mp4", 7).startswith("originals/u/")
     assert original_key("u", "a", ".mp4", 30).startswith("originals-30d/u/")
+
+
+def test_cancelling_always_works_even_if_payfast_is_down(client, monkeypatch):
+    h = admin(client)
+    sid = client.post("/api/billing/checkout", headers=h, json={"plan": "creator"}).json()["fields"]["m_payment_id"]
+    itn(client, sid, "279.00", pf_id="p1")
+
+    def down(token):
+        raise payfast.PayFastError("PayFast didn't accept that request.")
+    monkeypatch.setattr(payfast, "cancel_subscription", down)
+    r = client.post("/api/billing/cancel", headers=h)
+    assert r.status_code == 200 and r.json()["subscription"]["status"] == "cancelled"  # the customer sees it done
+    assert db().get(SUBSCRIPTIONS, sid)["status"] == "cancel_pending"
+    pending = client.get("/api/admin/overview", headers=h).json()["billing_attention"]["cancel_pending"]
+    assert [p["id"] for p in pending] == [sid]
+    # PayFast charges anyway before we get through: flagged for a refund, no extra time, cancelled again
+    until = db().get(USERS, "boss")["plan_until"]
+    calls = []
+    monkeypatch.setattr(payfast, "cancel_subscription", lambda token: calls.append(token) or {})
+    assert itn(client, sid, "279.00", pf_id="p2") == 200
+    assert db().get(USERS, "boss")["plan_until"] == until
+    assert db().get(PAYMENTS, "p2")["refund_due"] is True
+    assert calls and db().get(SUBSCRIPTIONS, sid)["status"] == "cancelled"
+    refunds = client.get("/api/admin/overview", headers=h).json()["billing_attention"]["refunds_due"]
+    assert [p["id"] for p in refunds] == ["p2"]
+
+
+def test_pending_cancellations_are_retried_on_the_next_visit(client, monkeypatch):
+    h = admin(client)
+    sid = client.post("/api/billing/checkout", headers=h, json={"plan": "creator"}).json()["fields"]["m_payment_id"]
+    itn(client, sid, "279.00", pf_id="p1")
+    monkeypatch.setattr(payfast, "cancel_subscription", lambda t: (_ for _ in ()).throw(payfast.PayFastError("x")))
+    client.post("/api/billing/cancel", headers=h)
+    monkeypatch.setattr(payfast, "cancel_subscription", lambda t: {})
+    client.get("/api/billing", headers=h)
+    assert db().get(SUBSCRIPTIONS, sid)["status"] == "cancelled"

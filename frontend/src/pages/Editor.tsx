@@ -3,6 +3,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import { api, uploadFile } from "../api";
 import { useApp } from "../App";
 import { Icon } from "../components/Icon";
+import { WalletChip } from "../wallet/Wallet";
 import Bin from "../editor/Bin";
 import Chat from "../editor/Chat";
 import ExportModal from "../editor/ExportModal";
@@ -170,7 +171,7 @@ export default function Editor() {
           onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()} aria-label="Project name" />
         <span className="chip">{st.assets.length} clip{st.assets.length === 1 ? "" : "s"}</span>
         {st.current_version > 0 && <span className="chip violet">v{st.current_version} · {Math.round(st.total_duration)}s</span>}
-        {me?.credits && <span className="chip" title="AI credits: 1 per AI edit, 2 with Opus. Instant edits and styles are free."><Icon name="wand" size={12} /> {me.credits.total} credits</span>}
+        <WalletChip compact />
         <div className="grow" />
         {exportJobs.length > 0 && <span className="chip cyan"><span className="spinner" style={{ width: 11, height: 11 }} /> Exporting {Math.round(exportJobs[0].progress * 100)}%</span>}
         <button className="btn sm" onClick={() => setBinOpen((b) => !b)} title="Toggle media bin"><Icon name="panel" size={16} /> Media</button>

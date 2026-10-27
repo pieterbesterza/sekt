@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from .. import credits
 from ..config import settings
 from ..security import admin_user, audit, client_ip
-from ..store import AUDIT, PROJECTS, REPORTS, TAKEDOWNS, USERS, db, newest, now_iso
+from ..store import AUDIT, PAYMENTS, PROJECTS, REPORTS, SUBSCRIPTIONS, TAKEDOWNS, USERS, db, newest, now_iso
 from .account import delete_project_data
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -15,6 +15,8 @@ router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 @router.get("/overview")
 def overview(_: dict = Depends(admin_user)) -> dict:
+    from .billing import retry_pending_cancellations
+    retry_pending_cancellations()
     users = db().query(USERS)
     return {
         "takedowns": newest(db().query(TAKEDOWNS), limit=100),
@@ -27,6 +29,11 @@ def overview(_: dict = Depends(admin_user)) -> dict:
                "free_spend_today": credits.pool_spend_today("free"), "free_budget": settings.free_ai_daily_budget_usd,
                "paid_spend_today": credits.pool_spend_today("paid"), "paid_budget": settings.ai_daily_budget_usd,
                "paid_key_separate": bool(settings.anthropic_paid_key)},
+        "billing_attention": {
+            "cancel_pending": [{k: s.get(k) for k in ("id", "uid", "plan", "cancel_requested_at", "cancel_attempts")}
+                               for s in db().query(SUBSCRIPTIONS, status="cancel_pending")],
+            "refunds_due": [{k: p.get(k) for k in ("id", "uid", "amount_gross", "item_name", "created_at")}
+                            for p in db().query(PAYMENTS, refund_due=True)]},
     }
 
 

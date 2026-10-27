@@ -3,7 +3,8 @@ import { Link } from "react-router-dom";
 import { api } from "../api";
 import { useApp } from "../App";
 import { Icon } from "../components/Icon";
-import { startCheckout, startTopup, type Pack } from "../billing";
+import { startCheckout, type Pack } from "../billing";
+import { PackButtons } from "../wallet/Wallet";
 
 type Plan = {
   id: string; name: string; tagline: string; price_month: number; price_year: number; price_zar_month: number;
@@ -84,16 +85,7 @@ export default function Pricing() {
             <h2>Need more AI edits?</h2>
             <p className="muted small">Top up on any plan, including Free. Bought credits don't expire.</p>
           </div>
-          <div className="pack-row">
-            {packs.map((p) => (
-              <button key={p.id} className="pack" disabled={!canBuy || !!busy} onClick={async () => {
-                setBusy(p.id);
-                try { await startTopup(p.id); } catch (e: any) { toast(e.message, "error"); setBusy(""); }
-              }} title={canBuy ? `Charged as R${p.zar}` : "Coming soon"}>
-                <b>{p.credits}</b><span>AI edits</span><em>{busy === p.id ? <span className="spinner" /> : canBuy ? `$${p.usd}` : "Soon"}</em>
-              </button>
-            ))}
-          </div>
+          <PackButtons packs={packs} canBuy={canBuy} label="AI edits" />
         </section>
       )}
       <div className="pricing-notes muted small">

@@ -2,7 +2,8 @@ import { initializeApp } from "firebase/app";
 import {
   GoogleAuthProvider, browserLocalPersistence, createUserWithEmailAndPassword, getAuth, initializeRecaptchaConfig,
   onIdTokenChanged,
-  sendEmailVerification, sendPasswordResetEmail, setPersistence, signInWithEmailAndPassword, signInWithPopup,
+  getRedirectResult, sendEmailVerification, sendPasswordResetEmail, setPersistence, signInWithEmailAndPassword,
+  signInWithPopup, signInWithRedirect,
   signOut, updateProfile, type User,
 } from "firebase/auth";
 import { firebaseConfig } from "./config";
@@ -49,7 +50,36 @@ export async function emailSignUp(name: string, email: string, password: string)
 }
 
 export const emailSignIn = (email: string, password: string) => signInWithEmailAndPassword(auth, email, password);
-export const googleSignIn = () => signInWithPopup(auth, new GoogleAuthProvider());
+// ---- Google sign-in. Phones get a full-page redirect (mobile browsers block or lose popups); desktops get a popup,
+// falling back to the redirect if the popup is blocked. The redirect only works reliably when the sign-in handler is
+// on our own domain (sektvideo.com), because browsers block the third-party storage it would otherwise need.
+const ua = navigator.userAgent;
+export const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+export const inAppBrowser = /FBAN|FBAV|FB_IAB|Instagram|Line\/|MicroMessenger|TikTok|BytedanceWebview|Snapchat|LinkedInApp|; wv\)/i.test(ua);
+const canRedirect = auth.config.authDomain === window.location.hostname || isLocal;
+
+const googleProvider = () => {
+  const p = new GoogleAuthProvider();
+  p.setCustomParameters({ prompt: "select_account" });
+  return p;
+};
+
+export async function googleSignIn() {
+  if (isMobile && canRedirect) return signInWithRedirect(auth, googleProvider());
+  try {
+    return await signInWithPopup(auth, googleProvider());
+  } catch (e: any) {
+    const code = e?.code || "";
+    if (canRedirect && ["auth/popup-blocked", "auth/operation-not-supported-in-this-environment",
+      "auth/web-storage-unsupported"].includes(code)) return signInWithRedirect(auth, googleProvider());
+    throw e;
+  }
+}
+
+/** Finishes a redirect sign-in when the user comes back from Google. Errors are kept for the sign-in page. */
+export const redirectResult: Promise<string | null> = getRedirectResult(auth)
+  .then(() => null)
+  .catch((e) => authError(e));
 export const resetPassword = (email: string) => sendPasswordResetEmail(auth, email, { url: continueUrl() });
 export const sendVerificationLink = () =>
   auth.currentUser ? sendEmailVerification(auth.currentUser, { url: continueUrl() }) : Promise.resolve();
@@ -85,6 +115,11 @@ export function authError(e: any): string {
     "auth/network-request-failed": "Network problem. Check your connection.",
     "auth/operation-not-allowed": "This sign-in method isn't switched on yet.",
     "auth/unauthorized-domain": "This web address isn't allowed to sign in yet.",
+    "auth/popup-blocked": "Your browser blocked the Google window. Allow pop-ups for this site, or try again.",
+    "auth/cancelled-popup-request": "Google sign-in was interrupted. Please try again.",
+    "auth/account-exists-with-different-credential": "You already have an account with this email. Sign in with your password first.",
+    "auth/user-disabled": "This account has been disabled. Contact support@sektvideo.com.",
+    "auth/web-storage-unsupported": "Your browser is blocking storage that sign-in needs. Turn off private mode or try another browser.",
   };
   return map[code] || e?.message || "Something went wrong.";
 }

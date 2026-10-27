@@ -492,3 +492,32 @@ select.input { appearance: auto; }
 .packs-section { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 20px; align-items: center; max-width: 900px; margin: 28px auto 0; }
 .packs-section h2 { font-size: 20px; }
 @media (max-width: 760px) { .packs-section { grid-template-columns: 1fr; } }
+
+/* Wallet */
+.app-header { display: flex; align-items: center; gap: 10px; margin: -4px 0 10px; min-height: 40px; }
+.wallet-chip { display: inline-flex; align-items: center; gap: 10px; padding: 7px 12px; border-radius: 999px; text-decoration: none;
+  color: var(--text) !important; background: var(--glass-strong); border: 1px solid rgba(139, 92, 246, 0.4); font-size: 13px;
+  box-shadow: 0 6px 20px rgba(79, 70, 229, 0.18); transition: border-color .15s ease, transform .15s ease; }
+.wallet-chip:hover { border-color: rgba(167, 139, 250, 0.85); transform: translateY(-1px); }
+.wallet-chip b { font-size: 15px; }
+.wallet-bar { width: 64px; height: 6px; border-radius: 99px; background: rgba(255,255,255,.1); overflow: hidden; }
+.wallet-bar i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #8b5cf6, #22d3ee); transition: width .4s ease; }
+.wallet-chip.low .wallet-bar i, .wallet-progress.low i { background: linear-gradient(90deg, #f59e0b, #fbbf24); }
+.wallet-chip.empty { border-color: rgba(248, 113, 113, 0.6); }
+.wallet-cta { font-weight: 650; color: var(--violet-2); }
+.wallet-chip.compact { padding: 5px 10px; gap: 8px; }
+.wallet-chip.compact .wallet-bar { width: 40px; }
+.wallet-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.wallet-history { grid-column: 1 / -1; }
+.wallet-big { display: flex; align-items: baseline; gap: 10px; }
+.wallet-big b { font-size: 48px; letter-spacing: -1px; line-height: 1; }
+.wallet-big span { color: var(--muted, #b9c0dc); }
+.wallet-progress { height: 10px; border-radius: 99px; background: rgba(255,255,255,.08); overflow: hidden; }
+.wallet-progress i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #8b5cf6, #22d3ee); transition: width .5s ease; }
+.table-wrap { overflow-x: auto; }
+.table td.pos { color: #a7f3d0; } .table td.neg { color: #fecaca; }
+@media (max-width: 900px) { .wallet-grid { grid-template-columns: 1fr; } }
+@media (max-width: 760px) { .desktop-only { display: none !important; } }
+/* reCAPTCHA runs invisibly; Google's notice is shown on the sign-in forms instead of the floating badge */
+.grecaptcha-badge { visibility: hidden !important; }
+.recaptcha-note { margin: 0; }

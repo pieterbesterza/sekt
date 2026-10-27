@@ -158,7 +158,11 @@ def balance(user: dict, ip: str = "", grant: bool = True) -> dict:
         c = {**_empty(), **fresh, "signup": outcome}
         db().update(USERS, uid, {"credits": c})
         user["credits"] = c
-    return {**{b: c[b] for b in BUCKETS}, "total": sum(c[b] for b in BUCKETS), "allowance": allowance,
+    total = sum(c[b] for b in BUCKETS)
+    topup_cap = (c.get("topup_peak") or 0) if c["topup"] else 0
+    free_cap = (c.get("free_peak") or settings.signup_credits) if c["free"] else 0  # older grants had no peak
+    capacity = allowance + topup_cap + free_cap
+    return {**{b: c[b] for b in BUCKETS}, "total": total, "allowance": allowance, "capacity": max(capacity, total),
             "plan_refilled_at": c.get("plan_refilled_at"), "signup": c.get("signup")}
 
 
@@ -212,6 +216,7 @@ def add(uid: str, amount: int, bucket: str, reason: str, **extra) -> dict:
             return None
         c = {**_empty(), **(u.get("credits") or {})}
         c[bucket] += amount
+        c[f"{bucket}_peak"] = c[bucket]  # what the wallet bar counts down from
         return {**u, "credits": c}
 
     new = db().transact_update(USERS, uid, put)

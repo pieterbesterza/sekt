@@ -5,7 +5,7 @@ import { Icon } from "./components/Icon";
 import Logo from "./components/Logo";
 import { LimitUpsell, SidebarUpsell } from "./components/Upsell";
 import { BRAND } from "./config";
-import { logOut, onAuth } from "./firebase";
+import { auth, logOut, onAuth, redirectResult } from "./firebase";
 import Admin from "./pages/Admin";
 import AuthPage from "./pages/Auth";
 import Dashboard from "./pages/Dashboard";
@@ -14,6 +14,7 @@ import Landing from "./pages/Landing";
 import { LegalPage, ReportPage, TakedownPage } from "./pages/Legal";
 import NotFound from "./pages/NotFound";
 import Pricing from "./pages/Pricing";
+import WalletPage, { WalletChip } from "./wallet/Wallet";
 import Settings from "./pages/Settings";
 import Status from "./pages/Status";
 import { VerifyEmail, Welcome } from "./pages/Onboarding";
@@ -24,7 +25,7 @@ export type Me = {
   verify_mode: "code" | "link"; plan: string;
   settings: { model: string };
   ai_available: boolean; can_checkout: boolean;
-  credits: { plan: number; free: number; topup: number; total: number; allowance: number; signup?: string | null } | null;
+  credits: { plan: number; free: number; topup: number; total: number; allowance: number; capacity: number; signup?: string | null } | null;
 };
 export type Model = { id: string; label: string; credits: number };
 
@@ -57,8 +58,10 @@ export default function App() {
   }, []);
 
   useEffect(() => onAuth(async (u) => {
-    setSignedIn(!!u);
-    if (u) await reloadMe();
+    // coming back from Google's redirect: wait for it to finish so we don't flash the signed-out page
+    if (!u) await redirectResult;
+    setSignedIn(!!(u ?? auth.currentUser));
+    if (u ?? auth.currentUser) await reloadMe();
     else setMe(null);
     setReady(true);
   }), [reloadMe]);
@@ -86,6 +89,7 @@ export default function App() {
         <Route path="/p/:id" element={app(<Editor />)} />
         <Route path="/exports" element={app(<Shell><Dashboard view="exports" /></Shell>)} />
         <Route path="/settings" element={app(<Shell><Settings /></Shell>)} />
+        <Route path="/wallet" element={app(<Shell><WalletPage /></Shell>)} />
         <Route path="/admin" element={app(me?.is_admin ? <Shell><Admin /></Shell> : <NotFound />)} />
         <Route path="/pricing" element={gate === "in" ? <Shell><Pricing /></Shell> : <Public><Pricing /></Public>} />
         <Route path="/legal/terms" element={<Public><LegalPage doc="terms" /></Public>} />
@@ -193,11 +197,7 @@ function Shell({ children }: { children: ReactNode }) {
         {item("/exports", "film", "Exports")}
         {item("/settings", "cpu", "Settings")}
         {item("/pricing", "sparkles", "Plans")}
-        {me?.credits && (
-          <Link to="/settings" className="credits-pill" title="AI credits: 1 per AI edit">
-            <Icon name="wand" size={14} /> <b>{me.credits.total}</b> AI credit{me.credits.total === 1 ? "" : "s"}
-          </Link>
-        )}
+        {me?.credits && item("/wallet", "wand", `Wallet · ${me.credits.total}`)}
         {me?.is_admin && item("/admin", "layers", "Admin")}
         <div className="spacer" />
         <SidebarUpsell />
@@ -206,9 +206,11 @@ function Shell({ children }: { children: ReactNode }) {
         </div>
       </aside>
       <main className="main scroll">
+        <div className="app-header desktop-only"><div className="grow" /><WalletChip /></div>
         <nav className="glass mobile-nav" aria-label="Main navigation">
           <Link to="/" className="brand"><Logo size={24} /></Link>
           <div className="grow" />
+          <WalletChip compact />
           {[["/", "home", "Dashboard"], ["/exports", "film", "Exports"], ["/pricing", "sparkles", "Plans"], ["/settings", "cpu", "Settings"]].map(([path, icon, label]) => (
             <Link key={path} to={path} className={`btn sm icon ghost ${loc.pathname === path ? "active" : ""}`} aria-label={label} title={label}><Icon name={icon} size={17} /></Link>
           ))}
