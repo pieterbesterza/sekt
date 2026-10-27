@@ -73,12 +73,14 @@ export function initConsent() {
   if (cookieChoice() === "ads") loadTag();
 }
 
-/** A new account was created (reported once, by the server). Only sent with consent. */
-export function trackSignup() {
+/** A new account was created (reported once, by the server). Only sent with consent. The account id is the
+ *  transaction id, so Google Ads counts each sign-up once even if it's reported twice. */
+export function trackSignup(uid: string) {
   if (cookieChoice() !== "ads" || !window.gtag) return;
   window.gtag("event", "sign_up", { method: "sekt" });
   if (GADS_SIGNUP_LABEL) {
-    window.gtag("event", "conversion", { send_to: `${GADS_ID}/${GADS_SIGNUP_LABEL}`, value: 1.0, currency: "ZAR" });
+    window.gtag("event", "conversion", { send_to: `${GADS_ID}/${GADS_SIGNUP_LABEL}`, value: 1.0, currency: "ZAR",
+      transaction_id: `signup-${uid}` });
   }
 }
 

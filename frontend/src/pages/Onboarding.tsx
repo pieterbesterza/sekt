@@ -158,7 +158,7 @@ export function Welcome() {
       const r = await api<{ user: Me; new_account?: boolean }>("/api/consent", {
         body: { accept_terms: terms, accept_privacy: privacy, terms_version: me.terms_version, privacy_version: me.privacy_version },
       });
-      if (r.new_account) trackSignup(); // Google Ads, only if cookies were accepted
+      if (r.new_account) trackSignup(r.user.id); // Google Ads, only if cookies were accepted
       setMe(r.user);
       toast("Welcome to SEKT!", "ok");
     } catch (e: any) {
