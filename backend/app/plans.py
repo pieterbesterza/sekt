@@ -47,7 +47,7 @@ def _free_limits() -> Limits:
 PLANS: dict[str, Plan] = {
     "free": Plan(
         "free", "Free", "Try SEKT with instant edits.", 0, 0, 0, 0, _free_limits(),
-        ["Instant edits: vertical, captions, trims, colour, undo", "15 min of footage a day",
+        ["5 free AI edits to try", "Instant edits and one-click styles", "15 min of footage a day",
          "1080p exports for YouTube, Shorts, TikTok and Reels", "1 GB storage · originals kept 7 days"]),
     "creator": Plan(
         "creator", "Creator", "For people who post every week.", 15, 144, 279, 2679,

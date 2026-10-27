@@ -7,12 +7,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from .. import crypto
+from .. import credits, crypto
 from ..ai.anthropic_planner import MODELS, PlannerKeyError, validate_key
 from ..config import PRIVACY_VERSION, TERMS_VERSION, settings
 from ..jobs import request_cancel
 from ..security import audit, client_ip, consent_ok, current_user, limiter, signed_in
-from ..store import (ASSETS, EMAIL_CODES, EXPORTS, JOBS, MESSAGES, PAYMENTS, PROJECTS, SUBSCRIPTIONS, USAGE, USERS,
+from ..store import (ASSETS, CREDITS, EMAIL_CODES, EXPORTS, JOBS, MESSAGES, PAYMENTS, PROJECTS, SUBSCRIPTIONS, USAGE, USERS,
                      VERSIONS, db, newest, now_iso)
 from ..storage import ORIGINAL_PREFIXES, storage
 from ..plans import plan_for
@@ -43,8 +43,15 @@ def user_out(u: dict) -> dict:
 
 @router.get("/me")
 def me(u: dict = Depends(signed_in)) -> dict:
-    return {"user": user_out(u), "models": [{"id": k, "label": v[0], "price_in": v[1], "price_out": v[2]}
-                                            for k, v in MODELS.items()]}
+    out = user_out(u)
+    if settings.anthropic_key and not settings.byok_enabled:
+        out["credits"] = credits.balance(u) if consent_ok(u) else None
+        models = [{"id": k, "label": MODELS[k][0], "credits": c} for k, c in credits.MODEL_COST.items()]
+    else:
+        out["credits"] = None
+        models = [{"id": k, "label": v[0], "price_in": v[1], "price_out": v[2]} for k, v in MODELS.items()]
+    out["settings"]["model"] = credits.model_for(u) if out["credits"] is not None else out["settings"]["model"]
+    return {"user": out, "models": models}
 
 
 class ConsentIn(BaseModel):
@@ -78,9 +85,9 @@ class SettingsIn(BaseModel):
 def update_settings(body: SettingsIn, u: dict = Depends(current_user)) -> dict:
     s = dict(u.get("settings") or {})
     if body.model is not None:
-        if body.model not in MODELS:
+        if body.model not in MODELS or (not settings.byok_enabled and body.model not in credits.MODEL_COST):
             raise HTTPException(400, "Unknown model")
-        s["model"] = body.model
+        s["model"], s["model_chosen"] = body.model, True
     if body.effort is not None:
         s["effort"] = body.effort
     if body.daily_cap_usd is not None:
@@ -151,6 +158,7 @@ def export_my_data(request: Request, u: dict = Depends(signed_in)) -> JSONRespon
         "projects": [], "ai_usage": db().query(USAGE, uid=uid),
         "subscriptions": [{k: v for k, v in s.items() if k != "token"} for s in db().query(SUBSCRIPTIONS, uid=uid)],
         "payments": db().query(PAYMENTS, uid=uid),
+        "credit_history": db().query(CREDITS, uid=uid),
     }
     for p in projects:
         data["projects"].append({
@@ -195,7 +203,7 @@ def delete_account(body: DeleteIn, request: Request, u: dict = Depends(signed_in
             cancel_at_payfast(s)
     for p in db().query(PROJECTS, uid=uid):
         delete_project_data(uid, p["id"])
-    for coll in (USAGE, JOBS):
+    for coll in (USAGE, JOBS, CREDITS):
         for d in db().query(coll, uid=uid):
             db().delete(coll, d["id"])
     storage.delete_prefix(f"users/{uid}")

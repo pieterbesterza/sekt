@@ -6,7 +6,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from .. import crypto, jobs, music, services
+from .. import credits, crypto, jobs, music, services
 from ..ai.anthropic_planner import AnthropicPlanner, PlannerKeyError
 from ..ai.planner import ClaudeCLIPlanner, NoPlannerError, plan_request
 from ..ai.types import PlannerRequest, PlannerResult
@@ -40,15 +40,30 @@ class ExportIn(BaseModel):
     version: int | None = None
 
 
+NO_CREDITS_REPLY = ("You're out of AI credits. Top up or upgrade your plan to keep editing with AI. Simple commands "
+                    "still work: “make it vertical”, “add captions”, “make it 30 seconds”, “undo”.")
+PAUSED_REPLY = ("AI editing is taking a short break because of high demand. Simple commands and styles still work, "
+                "and AI edits are back within a few hours. No credits were used.")
+AI_DOWN_REPLY = ("AI editing isn't available right now. No credits were used. Simple commands and styles still work.")
+
+
 def planner_for(u: dict):
+    """(planner, why_not). SEKT's key with credits; a user's own key only if that option is switched on."""
     key = u.get("api_key") if settings.byok_enabled else None
     s = u.get("settings") or {}
     if key:
         return AnthropicPlanner(crypto.decrypt(key["enc"], u["id"]), s.get("model", settings.default_model),
-                                s.get("effort", "medium"))
+                                s.get("effort", "medium")), None
+    if settings.anthropic_key:
+        model = credits.model_for(u)
+        if credits.balance(u)["total"] < credits.cost_of(model):
+            return None, "no_credits"
+        if credits.ai_paused():
+            return None, "paused"
+        return AnthropicPlanner(settings.anthropic_key, model, "medium", max_tokens=8000, billed_to="sekt"), None
     if settings.planner == "claude_cli" and settings.backend == "local":
-        return ClaudeCLIPlanner()  # developer's own CLI, local development only
-    return None
+        return ClaudeCLIPlanner(), None  # developer's own CLI, local development only
+    return None, "no_planner"
 
 
 def _queue_preview(u: dict, pid: str, number: int) -> dict | None:
@@ -154,12 +169,11 @@ def chat(pid: str, body: ChatIn, u: dict = Depends(current_user)) -> dict:
         holder.update(plan=new_plan, notes=ctx.notes)
 
     cap = (u.get("settings") or {}).get("daily_cap_usd", settings.default_daily_cap_usd)
-    planner = planner_for(u)
-    if planner is not None and isinstance(planner, AnthropicPlanner) and spend_today(u["id"]) >= cap:
-        planner = None
-        cap_hit = True
-    else:
-        cap_hit = False
+    planner, why_not = planner_for(u)
+    on_credits = isinstance(planner, AnthropicPlanner) and planner.billed_to == "sekt"
+    cap_hit = False
+    if isinstance(planner, AnthropicPlanner) and not on_credits and spend_today(u["id"]) >= cap:
+        planner, cap_hit = None, True
     req = PlannerRequest(
         message=body.message.strip(), plan=plan, index=index, version=p.get("current_version", 0),
         versions=[{"v": v["number"], "prompt": v.get("prompt", "")[:80],
@@ -168,15 +182,25 @@ def chat(pid: str, body: ChatIn, u: dict = Depends(current_user)) -> dict:
     try:
         res = plan_request(req, validate, planner)
     except NoPlannerError:
-        text = (f"You've reached your daily AI spend cap (${cap:.2f}). Raise it in Settings, or try again tomorrow. "
-                "Simple commands still work." if cap_hit else NO_KEY_REPLY)
-        return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", text,
-                                                                 {"kind": "needs_key" if not cap_hit else "error"}))]}
+        if cap_hit:
+            text, kind = (f"You've reached your daily AI spend cap (${cap:.2f}). Raise it in Settings, or try again "
+                          "tomorrow. Simple commands still work."), "error"
+        elif why_not == "no_credits":
+            text, kind = NO_CREDITS_REPLY, "needs_credits"
+        elif why_not == "paused":
+            text, kind = PAUSED_REPLY, "error"
+        else:
+            text, kind = NO_KEY_REPLY, "needs_key"
+        return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", text, {"kind": kind}))]}
     except PlannerKeyError as e:
+        if on_credits:  # SEKT's own key: never show key/billing details to users
+            log.error("SEKT anthropic key problem: %s", e)
+            return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", AI_DOWN_REPLY,
+                                                                     {"kind": "error"}))]}
         return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", str(e), {"kind": "needs_key"}))]}
     except OpError as e:
-        if isinstance(planner, AnthropicPlanner):
-            record_usage(u["id"], pid, planner.usage)
+        if isinstance(planner, AnthropicPlanner):  # failed edits are on us: usage recorded, no credits taken
+            record_usage(u["id"], pid, planner.usage | {"billed_to": planner.billed_to})
         return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", str(e), {"kind": "error"}))]}
     except Exception as e:  # noqa: BLE001 - planner problems shouldn't 500 the UI
         log.exception("planner crashed")
@@ -184,9 +208,10 @@ def chat(pid: str, body: ChatIn, u: dict = Depends(current_user)) -> dict:
                 "vertical' or 'add captions' still work.")
         return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", text, {"kind": "error"}))]}
 
-    record_usage(u["id"], pid, res.usage)
+    used_ai = res.source == "claude" and isinstance(planner, AnthropicPlanner)
+    record_usage(u["id"], pid, res.usage | ({"billed_to": planner.billed_to} if used_ai else {}))
     data: dict = {"source": res.source, "planner_seconds": res.seconds}
-    if res.usage.get("cost_usd"):
+    if res.usage.get("cost_usd") and not on_credits:
         data["cost_usd"] = res.usage["cost_usd"]
     if res.question:
         data.update(kind="question", question=res.question)
@@ -238,6 +263,13 @@ def chat(pid: str, body: ChatIn, u: dict = Depends(current_user)) -> dict:
                      f"{services.EXPORT_PRESETS[e['preset']]['label']}. It'll appear under Exports when it's done.")
     if not lines:
         lines.append(res.reply or "Done.")
+    if used_ai and on_credits and (new_plan is not None or t in ("undo", "redo", "revert", "export")):
+        price = credits.cost_of(planner.model)
+        try:  # only edits that change something cost credits; questions and failures are free
+            left = credits.spend(u, price, project_id=pid, model=planner.model, version=p.get("current_version"))
+            data.update(credits_used=price, credits_left=sum(left[b] for b in credits.BUCKETS))
+        except credits.OutOfCredits:
+            log.warning("user %s ran out of credits mid-edit", u["id"])
     preview_job = _queue_preview(u, pid, p.get("current_version", 0))
     if preview_job:
         data["preview_job"] = preview_job["id"]

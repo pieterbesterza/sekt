@@ -122,6 +122,7 @@ def record_usage(uid: str, project_id: str, usage: dict) -> None:
         return
     from ..store import new_id
     db().put(USAGE, new_id(), {"uid": uid, "project_id": project_id, "day": today(), "created_at": now_iso(),
+                               "billed_to": usage.get("billed_to", "user"),
                                **{k: usage.get(k, 0) for k in ("model", "input_tokens", "output_tokens",
                                                               "cache_read_input_tokens",
                                                               "cache_creation_input_tokens", "cost_usd")}})

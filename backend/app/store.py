@@ -22,6 +22,7 @@ USERS, PROJECTS, ASSETS, VERSIONS, MESSAGES, JOBS, EXPORTS = (
 USAGE, TAKEDOWNS, REPORTS, AUDIT = "usage", "takedowns", "reports", "audit"
 EMAIL_CODES = "email_codes"
 SUBSCRIPTIONS, PAYMENTS = "subscriptions", "payments"
+CREDITS, ORDERS = "credits", "orders"  # credit ledger, one-off purchases (top-ups)
 
 
 def now_iso() -> str:

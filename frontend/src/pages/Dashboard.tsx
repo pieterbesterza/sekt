@@ -167,7 +167,7 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
               <div className="section-head"><h3>System</h3><Icon name="cpu" /></div>
               <div className="col" style={{ gap: 8 }}>
                 <div className="row"><span className={`dot ${d.system.ffmpeg ? "green" : "red"}`} /> Video engine (ffmpeg) <span className="grow" /> <span className="faint">{d.system.ffmpeg ? "ready" : "missing"}</span></div>
-                <div className="row"><span className={`dot ${d.system.has_key || d.system.planner === "claude_cli" ? "green" : "amber"}`} /> AI editing <span className="grow" /><span className="faint">{d.system.has_key ? "your Anthropic key" : d.system.planner === "claude_cli" ? "Claude CLI (dev)" : <Link to="/pricing">coming soon</Link>}</span></div>
+                <div className="row"><span className={`dot ${d.system.has_key || ["claude_cli", "credits"].includes(d.system.planner) ? "green" : "amber"}`} /> AI editing <span className="grow" /><span className="faint">{d.system.has_key ? "your Anthropic key" : d.system.planner === "credits" ? <Link to="/settings">{me?.credits?.total ?? 0} credits</Link> : d.system.planner === "claude_cli" ? "Claude CLI (dev)" : <Link to="/pricing">coming soon</Link>}</span></div>
                 <div className="row"><span className={`dot ${d.system.music_tracks ? "green" : "amber"}`} /> Music library <span className="grow" /><span className="faint">{d.system.music_tracks} tracks</span></div>
                 {s && s.avg_render_seconds > 0 && <div className="row"><span className="dot green" /> Avg export time <span className="grow" /><span className="faint">{fmtDur(s.avg_render_seconds)}</span></div>}
               </div>

@@ -129,7 +129,7 @@ def test_own_keys_are_switched_off(client, monkeypatch):
     client.put("/api/settings/api-key", headers=h, json={"api_key": "sk-ant-api03-abcdefghijklmnop-WXYZ"})
     monkeypatch.setattr(settings, "byok_enabled", False)
     from app.api.editor import planner_for
-    assert planner_for(db().get(USERS, "kate")) is None
+    assert planner_for(db().get(USERS, "kate"))[0] is None
     assert client.get("/api/me", headers=h).json()["user"]["byok_enabled"] is False
     assert client.delete("/api/settings/api-key", headers=h).json()["user"]["api_key"] == {"set": False}
 

@@ -14,11 +14,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
-from .. import payfast
+from .. import credits, payfast
 from ..config import settings
 from ..plans import PLANS, plan_for, public_plans
 from ..security import audit, client_ip, current_user, limiter
-from ..store import PAYMENTS, SUBSCRIPTIONS, USERS, db, new_id, newest, now_iso
+from ..store import ORDERS, PAYMENTS, SUBSCRIPTIONS, USERS, db, new_id, newest, now_iso
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["billing"])
@@ -34,7 +34,9 @@ def can_checkout(u: dict) -> bool:
 @router.get("/plans")
 def plans() -> dict:
     return {"plans": public_plans(), "billing_enabled": settings.billing_enabled, "currency": "ZAR",
-            "payfast_mode": settings.payfast_mode}
+            "payfast_mode": settings.payfast_mode,
+            "packs": [{"id": k, **v} for k, v in credits.PACKS.items()], "signup_credits": settings.signup_credits,
+            "model_credits": credits.MODEL_COST}
 
 
 class CheckoutIn(BaseModel):
@@ -82,6 +84,35 @@ def checkout(body: CheckoutIn, request: Request, u: dict = Depends(current_user)
     return {"url": payfast.process_url(), "fields": fields, "mode": settings.payfast_mode}
 
 
+class TopupIn(BaseModel):
+    pack: str
+
+
+@router.post("/billing/topup")
+def topup(body: TopupIn, request: Request, u: dict = Depends(current_user)) -> dict:
+    """A one-off PayFast payment for a pack of AI credits."""
+    pack = credits.PACKS.get(body.pack)
+    if not pack:
+        raise HTTPException(400, "Unknown pack")
+    if not can_checkout(u):
+        raise HTTPException(503, "Credit packs aren't available yet. They're coming soon.")
+    if settings.payfast_mode == "live" and settings.payfast_merchant_id == "10000100":
+        raise HTTPException(503, "Payments aren't configured yet.")
+    limiter.hit(f"checkout:{u['id']}", 10, 3600)
+    oid = new_id()
+    db().put(ORDERS, oid, {"uid": u["id"], "kind": "topup", "pack": body.pack, "credits": pack["credits"],
+                           "amount": pack["zar"], "currency": "ZAR", "status": "pending",
+                           "mode": settings.payfast_mode, "created_at": now_iso()})
+    site = _site_origin(request)
+    fields = payfast.checkout_fields(
+        m_payment_id=oid, amount=pack["zar"], email=u["email"], name=u.get("name") or "",
+        item_name=f"SEKT {pack['credits']} AI credits", return_url=f"{site}/settings?billing=topup",
+        cancel_url=f"{site}/pricing?billing=cancelled", notify_url=f"{settings.public_api}/api/billing/payfast/itn",
+        custom={"custom_str1": u["id"], "custom_str2": f"topup-{body.pack}"}, frequency=None)
+    audit(u["id"], "billing.topup_checkout", {"pack": body.pack, "mode": settings.payfast_mode}, client_ip(request))
+    return {"url": payfast.process_url(), "fields": fields, "mode": settings.payfast_mode}
+
+
 @router.post("/billing/payfast/itn", include_in_schema=False)
 async def payfast_itn(request: Request) -> PlainTextResponse:
     """PayFast's server-to-server payment notification. Never trusted until every check passes."""
@@ -92,6 +123,8 @@ async def payfast_itn(request: Request) -> PlainTextResponse:
     sub = db().get(SUBSCRIPTIONS, data.get("m_payment_id", "")) if data.get("m_payment_id") else None
     if not sub and data.get("token"):  # renewals are matched by the subscription token as a fallback
         sub = next(iter(db().query(SUBSCRIPTIONS, token=data["token"])), None)
+    order = db().get(ORDERS, data["m_payment_id"]) if not sub and data.get("m_payment_id") else None
+    target = sub or order
     problems = []
     if not payfast.itn_signature_ok(pairs):
         problems.append("signature")
@@ -99,17 +132,39 @@ async def payfast_itn(request: Request) -> PlainTextResponse:
         problems.append(f"source {ip}")
     if data.get("merchant_id") != settings.payfast_merchant_id:
         problems.append("merchant")
-    if not sub:
-        problems.append("unknown subscription")
-    elif data.get("payment_status") == "COMPLETE" and abs(float(data.get("amount_gross") or 0) - sub["amount"]) > 0.01:
+    if not target:
+        problems.append("unknown subscription or order")
+    elif data.get("payment_status") == "COMPLETE" and abs(float(data.get("amount_gross") or 0) - target["amount"]) > 0.01:
         problems.append("amount")
     if not problems and not payfast.server_confirms(pairs):
         problems.append("server confirmation")
     if problems:
         log.warning("rejected payfast itn %s: %s", data.get("m_payment_id"), ", ".join(problems))
         raise HTTPException(400, "Invalid notification")
-    _apply(sub, data)
+    if sub:
+        _apply(sub, data)
+    else:
+        _apply_order(order, data)
     return PlainTextResponse("OK")
+
+
+def _apply_order(order: dict, data: dict) -> None:
+    if data.get("payment_status") != "COMPLETE":
+        if data.get("payment_status") in ("CANCELLED", "FAILED"):
+            db().update(ORDERS, order["id"], {"status": data["payment_status"].lower()})
+        return
+    pid = data.get("pf_payment_id") or new_id()
+    if order.get("status") == "paid" or db().get(PAYMENTS, pid):
+        return  # applied already (PayFast retries notifications)
+    db().put(PAYMENTS, pid, {"uid": order["uid"], "order_id": order["id"], "kind": "topup",
+                             "amount_gross": float(data.get("amount_gross") or 0),
+                             "amount_fee": float(data.get("amount_fee") or 0),
+                             "amount_net": float(data.get("amount_net") or 0), "currency": "ZAR",
+                             "mode": order.get("mode"), "item_name": data.get("item_name", ""),
+                             "created_at": now_iso()})
+    db().update(ORDERS, order["id"], {"status": "paid", "paid_at": now_iso(), "pf_payment_id": pid})
+    credits.add(order["uid"], order["credits"], "topup", "topup_purchase", order_id=order["id"], pf=pid)
+    audit(order["uid"], "billing.topup_paid", {"credits": order["credits"], "amount": data.get("amount_gross")})
 
 
 def _apply(sub: dict, data: dict) -> None:

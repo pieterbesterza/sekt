@@ -45,6 +45,11 @@ API_SECRETS=$SECRETS
 if gcloud secrets describe sekt-smtp-password --project $P >/dev/null 2>&1; then
   API_SECRETS="$API_SECRETS,SEKT_SMTP_PASSWORD=sekt-smtp-password:latest"
 fi
+# AI edits run on SEKT's Anthropic key (paid for with credits); the daily budget pauses AI before the org limit
+if gcloud secrets describe sekt-anthropic-key --project $P >/dev/null 2>&1; then
+  API_SECRETS="$API_SECRETS,SEKT_ANTHROPIC_KEY=sekt-anthropic-key:latest"
+fi
+AI_DAILY_BUDGET=${AI_DAILY_BUDGET:-1}
 # PayFast details: payfast-* secrets for live, payfast-sandbox-* for the sandbox (your own free sandbox account)
 PF=payfast; [[ $PAYFAST_MODE == sandbox ]] && PF=payfast-sandbox
 if gcloud secrets describe $PF-passphrase --project $P >/dev/null 2>&1; then
@@ -54,7 +59,7 @@ fi
 # API: public, light, scales to zero
 gcloud run deploy sekt-api "${COMMON[@]}" --set-secrets "$API_SECRETS" --allow-unauthenticated \
   --cpu 1 --memory 2Gi --concurrency 20 --timeout 300 --cpu-boost \
-  --set-env-vars "^|^SEKT_ROLE=api|SEKT_SERVICE_ACCOUNT=$SA|SEKT_WORKER_URL=$WORKER_URL|SEKT_BUCKET=$BUCKET|SEKT_ORIGINS=$ORIGINS|SEKT_PUBLIC_API=$API_URL|SEKT_PAYFAST=$PAYFAST_MODE" \
+  --set-env-vars "^|^SEKT_ROLE=api|SEKT_SERVICE_ACCOUNT=$SA|SEKT_WORKER_URL=$WORKER_URL|SEKT_BUCKET=$BUCKET|SEKT_ORIGINS=$ORIGINS|SEKT_PUBLIC_API=$API_URL|SEKT_PAYFAST=$PAYFAST_MODE|SEKT_AI_DAILY_BUDGET=$AI_DAILY_BUDGET" \
   --quiet
 
 # Website

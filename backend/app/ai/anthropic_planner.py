@@ -1,4 +1,4 @@
-"""Planner on the Claude API, using the signed-in user's own Anthropic API key (bring your own key).
+"""Planner on the Claude API: SEKT's own key (paid for with credits) or, when enabled, a user's own key.
 
 - Structured output (output_config.format json_schema) so the reply is always parseable JSON. Operation arguments
   travel as a JSON *string* per op, since strict schemas can't describe open-ended objects; pydantic validates them.
@@ -82,8 +82,11 @@ def validate_key(api_key: str) -> None:
 class AnthropicPlanner:
     name = "anthropic"
 
-    def __init__(self, api_key: str, model: str, effort: str = "medium") -> None:
+    def __init__(self, api_key: str, model: str, effort: str = "medium", max_tokens: int = 16000,
+                 billed_to: str = "user") -> None:
         self.client = anthropic.Anthropic(api_key=api_key, max_retries=2, timeout=110)
+        self.max_tokens = max_tokens
+        self.billed_to = billed_to  # "sekt" when it runs on SEKT's key and is paid for with credits
         self.model = model if model in MODELS else "claude-opus-5-5"
         self.effort = effort if effort in ("low", "medium", "high") else "medium"
         self.usage: dict = {}
@@ -98,7 +101,7 @@ class AnthropicPlanner:
         if req.error:
             request += f"\n\nYour previous answer was invalid: {req.error}\nReturn corrected JSON."
         kwargs: dict = dict(
-            model=self.model, max_tokens=16000,
+            model=self.model, max_tokens=self.max_tokens,
             system=[{"type": "text", "text": SYSTEM + FORMAT_NOTE}],
             messages=[{"role": "user", "content": [
                 {"type": "text", "text": "FOOTAGE INDEX (JSON):\n" + stable, "cache_control": {"type": "ephemeral"}},

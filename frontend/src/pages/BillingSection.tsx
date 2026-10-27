@@ -58,7 +58,7 @@ export default function BillingSection() {
         <span className="chip violet">{NAMES[b?.plan ?? "free"] ?? b?.plan}</span>
         {sub?.mode === "sandbox" && <span className="chip amber tiny">sandbox test</span>}</div>
       {!b ? <div className="small faint">Loading…</div> : b.plan === "free" ? (
-        <p className="muted small">You're on the free beta with instant edits. Creator and Pro add AI editing and much more room.{b.can_checkout ? "" : " They're coming soon."}</p>
+        <p className="muted small">You're on the free beta. Creator and Pro include a monthly allowance of AI edits and much more room.{b.can_checkout ? "" : " They're coming soon."}</p>
       ) : (
         <p className="muted small">
           {active ? <>Renews automatically ({sub!.period === "month" ? "monthly" : "yearly"}, {rand(sub!.amount)}). </> : <>Cancelled, so you won't be charged again. </>}

@@ -59,8 +59,9 @@ def checkout_signature(data: dict[str, str], passphrase: str) -> str:
 
 
 def checkout_fields(*, m_payment_id: str, amount: float, item_name: str, email: str, name: str, return_url: str,
-                    cancel_url: str, notify_url: str, custom: dict[str, str], frequency: int) -> dict[str, str]:
-    """Hidden form fields for a subscription checkout (first payment today, then every month or year)."""
+                    cancel_url: str, notify_url: str, custom: dict[str, str], frequency: int | None) -> dict[str, str]:
+    """Hidden form fields for a checkout: a subscription (first payment today, then every month or year) or, with
+    frequency=None, a one-off payment."""
     amt = f"{amount:.2f}"
     data: dict[str, str] = {
         "merchant_id": settings.payfast_merchant_id, "merchant_key": settings.payfast_merchant_key,
@@ -69,8 +70,9 @@ def checkout_fields(*, m_payment_id: str, amount: float, item_name: str, email: 
         "amount": amt, "item_name": item_name[:100],
     }
     data.update({k: v for k, v in custom.items() if k.startswith("custom_str")})
-    data.update({"subscription_type": "1", "billing_date": datetime.now(timezone.utc).date().isoformat(),
-                 "recurring_amount": amt, "frequency": str(frequency), "cycles": "0"})
+    if frequency is not None:
+        data.update({"subscription_type": "1", "billing_date": datetime.now(timezone.utc).date().isoformat(),
+                     "recurring_amount": amt, "frequency": str(frequency), "cycles": "0"})
     data = {k: data[k] for k in CHECKOUT_FIELDS if data.get(k)}  # documented order, no empty fields
     data["signature"] = checkout_signature(data, settings.payfast_passphrase)
     return data

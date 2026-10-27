@@ -4,6 +4,7 @@ import { useApp, type Me } from "../App";
 import { Icon } from "../components/Icon";
 import Modal from "../components/Modal";
 import BillingSection from "./BillingSection";
+import { startTopup, type Pack } from "../billing";
 import { logOut } from "../firebase";
 
 type Usage = { spent_today: number; cap: number; days: { day: string; requests: number; cost_usd: number; input_tokens: number; output_tokens: number }[]; storage_bytes: number; storage_limit: number };
@@ -86,7 +87,7 @@ export default function Settings() {
                 <select className="input" value={me.settings.model} onChange={(e) => patch({ model: e.target.value })}>
                   {models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
                 </select>
-                {model && <span className="tiny faint">${model.price_in.toFixed(2)} / ${model.price_out.toFixed(2)} per million input / output tokens (Anthropic list price)</span>}
+                {model?.price_in != null && model.price_out != null && <span className="tiny faint">${model.price_in.toFixed(2)} / ${model.price_out.toFixed(2)} per million input / output tokens (Anthropic list price)</span>}
               </label>
               <label className="field"><span>Thinking effort</span>
                 <select className="input" value={me.settings.effort} onChange={(e) => patch({ effort: e.target.value })}>
@@ -104,8 +105,26 @@ export default function Settings() {
           </section>
         ) : (
           <section className="glass pad col" style={{ gap: 12 }}>
-            <div className="row"><Icon name="cpu" /><h2 className="grow">AI editing</h2><span className="chip violet">Coming with credits</span></div>
-            <p className="muted small">Instant edits work on every plan: “make it vertical”, “add captions”, “make it 30 seconds”, “warmer”, “undo”. AI editing, where you describe the whole video and SEKT cuts it, is coming with SEKT credits on the Creator and Pro plans. No API key needed.</p>
+            <div className="row"><Icon name="wand" /><h2 className="grow">AI editing</h2>
+              {me.credits ? <span className="chip violet"><b>{me.credits.total}</b>&nbsp;credits</span> : <span className="chip">Instant edits only</span>}</div>
+            {me.credits ? (
+              <>
+                <p className="muted small">Describe the video you want and SEKT edits it. One credit per AI edit ({`two with Opus`}). Instant edits like “make it vertical” and styles are always free, and edits that fail don't cost anything.</p>
+                <div className="credit-buckets">
+                  {me.credits.allowance > 0 && <div><b>{me.credits.plan}</b><span>of {me.credits.allowance} this month</span></div>}
+                  {me.credits.free > 0 && <div><b>{me.credits.free}</b><span>free credits</span></div>}
+                  <div><b>{me.credits.topup}</b><span>bought credits</span></div>
+                </div>
+                <label className="field"><span>AI model</span>
+                  <select className="input" value={me.settings.model} onChange={(e) => patch({ model: e.target.value })}>
+                    {models.map((m) => <option key={m.id} value={m.id}>{m.label} · {m.credits} credit{m.credits === 1 ? "" : "s"} per edit</option>)}
+                  </select>
+                </label>
+                <Packs canBuy={me.can_checkout} />
+              </>
+            ) : (
+              <p className="muted small">Instant edits work on every plan: “make it vertical”, “add captions”, “make it 30 seconds”, “warmer”, “undo”. AI editing is coming soon.</p>
+            )}
             {me.api_key.set && (
               <div className="row wrap">
                 <span className="small muted">You saved an Anthropic key during the beta (<span className="mono">…{me.api_key.last4}</span>). It's no longer used.</span>
@@ -116,7 +135,7 @@ export default function Settings() {
           </section>
         )}
 
-        {(me.byok_enabled || !!usage?.days.length) && (
+        {me.byok_enabled && (
         <section className="glass pad col" style={{ gap: 12 }}>
           <div className="row"><Icon name="clock" /><h2 className="grow">AI usage</h2></div>
           {!usage?.days.length ? <div className="small faint">No AI requests yet.</div> : (
@@ -154,5 +173,38 @@ export default function Settings() {
         </Modal>
       )}
     </>
+  );
+}
+
+function Packs({ canBuy }: { canBuy: boolean }) {
+  const { toast } = useApp();
+  const [packs, setPacks] = useState<Pack[]>([]);
+  const [busy, setBusy] = useState("");
+  useEffect(() => {
+    api<{ packs: Pack[] }>("/api/plans").then((r) => setPacks(r.packs)).catch(() => {});
+    if (new URLSearchParams(window.location.search).get("billing") === "topup") toast("Payment received. Your credits appear as soon as PayFast confirms it.", "ok");
+  }, [toast]);
+  const buy = async (id: string) => {
+    setBusy(id);
+    try {
+      await startTopup(id);
+    } catch (e: any) {
+      toast(e.message, "error");
+      setBusy("");
+    }
+  };
+  if (!packs.length) return null;
+  return (
+    <div className="col" style={{ gap: 8 }}>
+      <div className="small" style={{ fontWeight: 650 }}>Need more? Credit packs</div>
+      <div className="pack-row">
+        {packs.map((p) => (
+          <button key={p.id} className="pack" disabled={!canBuy || !!busy} onClick={() => buy(p.id)} title={canBuy ? `Charged as R${p.zar}` : "Coming soon"}>
+            <b>{p.credits}</b><span>credits</span><em>{busy === p.id ? <span className="spinner" /> : `$${p.usd}`}</em>
+          </button>
+        ))}
+      </div>
+      <span className="tiny faint">{canBuy ? "Charged in rand through PayFast. Bought credits don't expire." : "Credit packs are coming soon."}</span>
+    </div>
   );
 }

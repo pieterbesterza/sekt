@@ -15,8 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 # Bump these when the legal text changes; users are asked to accept again.
-TERMS_VERSION = "2026-10-26"
-PRIVACY_VERSION = "2026-10-26"
+TERMS_VERSION = "2026-10-27"
+PRIVACY_VERSION = "2026-10-27"
 
 
 def _env(name: str, default: str = "") -> str:
@@ -85,6 +85,11 @@ class Settings:
 
     # AI. Users' own Anthropic keys are switched off; AI editing will run on SEKT's key with credits.
     byok_enabled: bool = _env("SEKT_BYOK", "0") == "1"
+    # SEKT's own Anthropic key: AI edits are paid for with credits (1 per Sonnet edit, 2 per Opus edit)
+    anthropic_key: str = _env("SEKT_ANTHROPIC_KEY")
+    signup_credits: int = int(_env("SEKT_SIGNUP_CREDITS", "5"))
+    signup_grants_per_day: int = int(_env("SEKT_SIGNUP_GRANTS_PER_DAY", "100"))  # caps free-credit farming
+    ai_daily_budget_usd: float = float(_env("SEKT_AI_DAILY_BUDGET", "3"))  # pauses AI edits for everyone above this
     planner: str = _env("SEKT_PLANNER", "claude_cli" if _env("SEKT_BACKEND", "local") == "local" else "byok")
     planner_model: str = _env("SEKT_PLANNER_MODEL", "sonnet")  # for the local claude CLI only
     default_model: str = _env("SEKT_DEFAULT_MODEL", "claude-opus-5-5")

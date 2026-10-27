@@ -69,7 +69,8 @@ def dashboard(u: dict = Depends(current_user)) -> dict:
         "exports": [export_out(e, names.get(e["project_id"], "")) for e in exports],
         "jobs": [job_out(j) for j in active_jobs(uid=u["id"])],
         "system": {"ffmpeg": ff.available(),
-                   "planner": "byok" if u.get("api_key") and settings.byok_enabled else settings.planner,
+                   "planner": "byok" if u.get("api_key") and settings.byok_enabled else
+                   "credits" if settings.anthropic_key else settings.planner,
                    "has_key": bool(u.get("api_key")) and settings.byok_enabled, "music_tracks": len(music.load()),
                    "backend": settings.backend},
     }

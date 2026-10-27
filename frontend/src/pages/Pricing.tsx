@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { api } from "../api";
 import { useApp } from "../App";
 import { Icon } from "../components/Icon";
-import { startCheckout } from "../billing";
+import { startCheckout, startTopup, type Pack } from "../billing";
 
 type Plan = {
   id: string; name: string; tagline: string; price_month: number; price_year: number; price_zar_month: number;
@@ -16,10 +16,11 @@ export default function Pricing() {
   const [billing, setBilling] = useState(false);
   const [yearly, setYearly] = useState(true);
   const [mode, setMode] = useState("sandbox");
+  const [packs, setPacks] = useState<Pack[]>([]);
   const [busy, setBusy] = useState("");
   useEffect(() => {
-    api<{ plans: Plan[]; billing_enabled: boolean; payfast_mode: string }>("/api/plans")
-      .then((r) => { setPlans(r.plans); setBilling(r.billing_enabled); setMode(r.payfast_mode); })
+    api<{ plans: Plan[]; billing_enabled: boolean; payfast_mode: string; packs: Pack[] }>("/api/plans")
+      .then((r) => { setPlans(r.plans); setBilling(r.billing_enabled); setMode(r.payfast_mode); setPacks(r.packs || []); })
       .catch(() => {});
   }, []);
   const current = me?.plan ?? "free";
@@ -77,8 +78,26 @@ export default function Pricing() {
           );
         })}
       </div>
+      {packs.length > 0 && (
+        <section className="glass pad packs-section" aria-label="Credit packs">
+          <div>
+            <h2>Need more AI edits?</h2>
+            <p className="muted small">Top up on any plan, including Free. Bought credits don't expire.</p>
+          </div>
+          <div className="pack-row">
+            {packs.map((p) => (
+              <button key={p.id} className="pack" disabled={!canBuy || !!busy} onClick={async () => {
+                setBusy(p.id);
+                try { await startTopup(p.id); } catch (e: any) { toast(e.message, "error"); setBusy(""); }
+              }} title={canBuy ? `Charged as R${p.zar}` : "Coming soon"}>
+                <b>{p.credits}</b><span>AI edits</span><em>{busy === p.id ? <span className="spinner" /> : canBuy ? `$${p.usd}` : "Soon"}</em>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
       <div className="pricing-notes muted small">
-        <p><b>What's an AI edit?</b> One request the AI plans for you, such as "make a 30-second highlight with music". Simple commands like "make it vertical", "add captions" or "undo" don't use any. Failed renders never count.</p>
+        <p><b>What's an AI edit?</b> One request the AI plans for you, such as "make a 30-second highlight with music". It costs one credit, or two with Opus, our most capable model. Instant commands like "make it vertical", "add captions" or "undo", and the one-click styles, are free. Questions and failed edits never cost credits.</p>
         <p>Prices are in US dollars. Checkout is processed securely by PayFast and charged in South African rand at the equivalent amount (Creator R279 a month, Pro R549), so your bank may show a small conversion. We never see your card number. Cancel any time in Settings: your plan stays active until the end of the period you've paid for.</p>
       </div>
     </div>

@@ -15,7 +15,7 @@ export type Uploading = { key: string; name: string; progress: number; error?: s
 
 export default function Editor() {
   const { id = "" } = useParams();
-  const { toast } = useApp();
+  const { toast, me, reloadMe } = useApp();
   const nav = useNavigate();
   const [st, setSt] = useState<ProjectState | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -80,6 +80,7 @@ export default function Editor() {
     try {
       await api(`/api/projects/${id}/chat`, { body: { message, scope_asset_id: scope } });
       await load();
+      if (me?.credits) reloadMe(); // the balance may have changed
     } catch (e: any) {
       toast(e.message, "error");
     } finally {
@@ -169,6 +170,7 @@ export default function Editor() {
           onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()} aria-label="Project name" />
         <span className="chip">{st.assets.length} clip{st.assets.length === 1 ? "" : "s"}</span>
         {st.current_version > 0 && <span className="chip violet">v{st.current_version} · {Math.round(st.total_duration)}s</span>}
+        {me?.credits && <span className="chip" title="AI credits: 1 per AI edit, 2 with Opus. Instant edits and styles are free."><Icon name="wand" size={12} /> {me.credits.total} credits</span>}
         <div className="grow" />
         {exportJobs.length > 0 && <span className="chip cyan"><span className="spinner" style={{ width: 11, height: 11 }} /> Exporting {Math.round(exportJobs[0].progress * 100)}%</span>}
         <button className="btn sm" onClick={() => setBinOpen((b) => !b)} title="Toggle media bin"><Icon name="panel" size={16} /> Media</button>

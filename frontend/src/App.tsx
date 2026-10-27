@@ -21,12 +21,13 @@ import { VerifyEmail, Welcome } from "./pages/Onboarding";
 export type Me = {
   id: string; email: string; name: string; email_verified: boolean; is_admin: boolean; suspended: boolean;
   consent_ok: boolean; terms_version: string; privacy_version: string; require_verified: boolean;
-  verify_mode: "code" | "link"; plan: string; can_checkout: boolean;
+  verify_mode: "code" | "link"; plan: string;
   api_key: { set: boolean; last4?: string; added_at?: string };
   settings: { model: string; effort: string; daily_cap_usd: number };
-  planner_available: boolean; byok_enabled: boolean;
+  planner_available: boolean; byok_enabled: boolean; can_checkout: boolean;
+  credits: { plan: number; free: number; topup: number; total: number; allowance: number } | null;
 };
-export type Model = { id: string; label: string; price_in: number; price_out: number };
+export type Model = { id: string; label: string; price_in?: number; price_out?: number; credits?: number };
 
 type Ctx = {
   me: Me | null; models: Model[]; signedIn: boolean; reloadMe: () => Promise<Me | null>; setMe: (m: Me | null) => void;
@@ -193,6 +194,11 @@ function Shell({ children }: { children: ReactNode }) {
         {item("/exports", "film", "Exports")}
         {item("/settings", "cpu", "Settings")}
         {item("/pricing", "sparkles", "Plans")}
+        {me?.credits && (
+          <Link to="/settings" className="credits-pill" title="AI credits: 1 per AI edit">
+            <Icon name="wand" size={14} /> <b>{me.credits.total}</b> AI credit{me.credits.total === 1 ? "" : "s"}
+          </Link>
+        )}
         {me?.is_admin && item("/admin", "layers", "Admin")}
         <div className="spacer" />
         <SidebarUpsell />

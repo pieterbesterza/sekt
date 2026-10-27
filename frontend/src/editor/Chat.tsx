@@ -130,12 +130,18 @@ function Bubble({ m, onPick, onActivate, current }: { m: Msg; onPick: (s: string
           {d.question.options.map((o: string) => <span key={o} className="chip click violet" onClick={() => onPick(o)}>{o}</span>)}
         </div>
       )}
+      {d.kind === "needs_credits" && (
+        <div className="row" style={{ marginTop: 9, gap: 8 }}>
+          <Link className="btn sm primary" to="/settings">Get credits</Link>
+          <Link className="btn sm" to="/pricing">See plans</Link>
+        </div>
+      )}
       {d.kind === "needs_key" && (
         <div style={{ marginTop: 9 }}><Link className="btn sm primary" to="/pricing">See plans</Link></div>
       )}
       {m.role === "assistant" && (d.source || d.export_id) && (
         <div className="meta">
-          {d.source === "rules" ? <span title="Handled instantly without the AI">⚡ instant</span> : d.planner_seconds ? <span>AI · {d.planner_seconds}s{d.cost_usd ? ` · ~$${d.cost_usd.toFixed(3)}` : ""}</span> : null}
+          {d.source === "rules" ? <span title="Handled instantly without the AI">⚡ instant</span> : d.planner_seconds ? <span>AI · {d.planner_seconds}s{d.credits_used ? ` · ${d.credits_used} credit${d.credits_used > 1 ? "s" : ""} · ${d.credits_left} left` : d.cost_usd ? ` · ~$${d.cost_usd.toFixed(3)}` : ""}</span> : null}
           {d.export_id && <span>· export queued</span>}
         </div>
       )}

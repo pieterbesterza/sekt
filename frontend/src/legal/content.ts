@@ -9,7 +9,7 @@ const OP = `${BRAND.name}, operated by a private company registered in South Afr
 
 export const terms: Doc = {
   title: "Terms of Use",
-  version: "2026-10-26",
+  version: "2026-10-27",
   intro: `These terms are an agreement between you and ${OP} ("SEKT", "we", "us") about your use of sektvideo.com and the SEKT apps (the "Service"). Please read them. If you don't agree, don't use the Service.`,
   sections: [
     { h: "1. Beta service", p: [
@@ -26,10 +26,16 @@ export const terms: Doc = {
       "Each time you upload, you confirm that you own the material or have permission to use it (including any music), and that the identifiable people in it have agreed to being filmed and edited. For anyone under 18, that means their parent or guardian has agreed. You also confirm that your content and your use of SEKT follow the law and our Acceptable Use Policy.",
       "We record this confirmation with the date, time and your IP address.",
     ] },
-    { h: "5. AI editing and your Anthropic API key", p: [
-      "AI editing in the beta uses Anthropic's Claude models through your own Anthropic API key. When you ask for an edit, we send Anthropic your request, the current edit plan, transcripts and short descriptions of your footage (not the video files themselves) so it can plan the edit. Anthropic bills you directly under your agreement with Anthropic, and its terms apply to that use. We are not responsible for Anthropic's charges, availability or decisions.",
-      "We store your key encrypted and only use it for your own edits. You can remove it at any time in Settings. The daily spend cap in Settings is an estimate to help you manage cost. It is not a guarantee, so keep an eye on your Anthropic usage.",
+    { h: "5. AI editing and credits", p: [
+      "AI editing uses Anthropic's Claude models, which we pay for. When you ask for an AI edit, we send Anthropic your request, the current edit plan, transcripts and short descriptions of your footage (not the video files themselves) so it can plan the edit. Instant edits and styles don't use AI.",
+      "AI edits cost credits: one for a standard edit, two with the most capable model. You only spend credits when an AI edit changes your video; questions and edits that fail are free. New accounts get a small number of free credits once. Paid plans include a monthly allowance that refills each month and doesn't roll over. Credits you buy in packs stay on your account until you use them.",
+      "Credits have no cash value, can't be transferred or exchanged for money, and end when your account is deleted. We may withdraw free credits that were obtained by abuse, such as creating several accounts. To keep the service running we may briefly pause AI editing during very high demand; no credits are used while it's paused.",
       "AI can make mistakes. Always watch your video before you publish it. You are responsible for what you publish.",
+    ] },
+    { h: "5A. Paid plans and payments", p: [
+      "Paid plans are subscriptions that renew automatically each month or year until you cancel. Prices are shown in US dollars; you are charged the rand amount shown at checkout. Payments are processed by PayFast; we never see your full card details.",
+      "You can cancel any time in Settings. Cancelling stops future payments, and your plan stays active until the end of the period you've paid for. If you're a consumer, you may cancel within 7 days of your first payment for a plan or credit pack and get a full refund, as long as you haven't used the plan's or pack's credits. Otherwise payments aren't refundable, except where the law requires it.",
+      "If a renewal payment fails, your account moves to the free plan after a short grace period. Your projects stay; any storage above the free limit can't grow until you're back under it. We'll tell you before we change prices, and new prices apply from your next renewal.",
     ] },
     { h: "6. Acceptable use", p: [
       "You must follow our Acceptable Use Policy (sektvideo.com/legal/acceptable-use). In short: nothing illegal, nothing that infringes other people's rights, no sexual content involving minors, no non-consensual intimate imagery, no deceptive deepfakes of real people, and no misuse of the Service.",
@@ -63,7 +69,7 @@ export const terms: Doc = {
 
 export const privacy: Doc = {
   title: "Privacy Policy",
-  version: "2026-10-26",
+  version: "2026-10-27",
   intro: `This policy explains what personal information ${OP} collects through SEKT, why, who we share it with and your rights. We are the "responsible party" under the Protection of Personal Information Act 4 of 2013 (POPIA) and the "controller" under the GDPR where it applies.`,
   sections: [
     { h: "1. Contact", p: [
@@ -74,7 +80,8 @@ export const privacy: Doc = {
       "Consent and safety records: when you accepted these documents and which versions, your rights confirmations for uploads, IP address, browser type, and audit records of security-relevant actions (for example saving or removing an API key).",
       "Your content: the videos, audio and images you upload, plus what we derive from them to edit them. That includes transcripts with word timings, thumbnails, shot and quality measurements, and the position of faces in the frame (used only to frame shots; we do not identify who anyone is).",
       "Editing data: your chat messages, edit plans, versions and exports.",
-      "AI usage: which model was used, token counts and estimated cost per request, so we can show your usage and enforce your spend cap. Your Anthropic API key is stored encrypted (AES-256).",
+      "AI usage and credits: which model was used, token counts and our cost per request, and a record of every credit added or spent, so we can run your balance and prevent abuse.",
+      "Payments: your plan, subscription status, amounts, dates and PayFast's payment references. PayFast handles your card details; we never receive them.",
       "Technical logs: request logs including IP address, kept for security and troubleshooting.",
       "Messages you send us, such as copyright notices, abuse reports or support emails.",
     ] },
@@ -86,7 +93,8 @@ export const privacy: Doc = {
     ] },
     { h: "4. Who we share it with", p: [
       "Google (Google Cloud and Firebase) hosts the Service: website, sign-in, database, file storage and processing. Your data is stored in Google's United States (us-central1) region.",
-      "Anthropic receives your edit requests, edit plans, transcripts and footage summaries (not video files), but only when you use AI editing with your own API key, under your account with Anthropic.",
+      "Anthropic receives your edit requests, edit plans, transcripts and footage summaries (not video files) when you use AI editing, as our service provider under our agreement with them.",
+      "PayFast (Network International) processes payments for paid plans and credit packs. It receives what you enter at checkout and your email address.",
       "Authorities, when the law requires it, for example to report illegal content or respond to a valid legal order.",
       "Professional advisers (such as lawyers), under confidentiality, if needed to protect our rights.",
     ] },
@@ -94,7 +102,7 @@ export const privacy: Doc = {
       "Because Google's servers for SEKT are in the United States, your information is transferred there. We rely on the contractual data-protection commitments in Google Cloud's terms and data processing addendum (POPIA section 72), and the equivalent safeguards for transfers from the EU or UK.",
     ] },
     { h: "6. How long we keep it", p: [
-      "Original uploads: 7 days during the beta. Analysis, previews and exports: until you delete them or your account. Account and editing data: until you delete your account. AI usage records: up to 24 months. Server logs: up to 30 days. Consent, takedown, report and strike records: up to 3 years, to handle disputes and meet legal duties.",
+      "Original uploads: 7 days on the free plan, 30 days on paid plans. Analysis, previews and exports: until you delete them or your account. Account and editing data: until you delete your account. AI usage records: up to 24 months. Server logs: up to 30 days. Consent, takedown, report and strike records: up to 3 years, to handle disputes and meet legal duties. Payment records: 5 years, as tax law requires, even if you delete your account.",
     ] },
     { h: "7. Your rights", p: [
       "You can access and download your data (Settings → Download my data), correct it, delete your account and everything in it (Settings → Delete account), object to certain processing, and withdraw consent where we rely on it.",
@@ -104,7 +112,7 @@ export const privacy: Doc = {
       "SEKT is only for people aged 18 or older. If we learn that an account belongs to someone younger, we delete it. Footage of children may only be uploaded with their parent's or guardian's consent.",
     ] },
     { h: "9. Security", p: [
-      "We use encryption in transit (HTTPS) and at rest, encrypt API keys with a separate key, require verified email addresses, apply strict access checks so that only you can reach your projects, and limit internal access to what's necessary. No system is perfectly secure. If a breach affects you, we will notify you and the Information Regulator as POPIA requires.",
+      "We use encryption in transit (HTTPS) and at rest, encrypt sensitive values with a separate key, require verified email addresses, apply strict access checks so that only you can reach your projects, and limit internal access to what's necessary. No system is perfectly secure. If a breach affects you, we will notify you and the Information Regulator as POPIA requires.",
     ] },
     { h: "10. Cookies and similar storage", p: [
       "We only use essential storage, to keep you signed in. See the Cookies notice for details.",
@@ -117,7 +125,7 @@ export const privacy: Doc = {
 
 export const aup: Doc = {
   title: "Acceptable Use Policy",
-  version: "2026-10-26",
+  version: "2026-10-27",
   intro: "SEKT is for editing your own footage. To keep it safe and legal, you may not use it to create, upload, store or share:",
   sections: [
     { h: "Never allowed", p: [
@@ -144,7 +152,7 @@ export const aup: Doc = {
 
 export const cookies: Doc = {
   title: "Cookies & storage notice",
-  version: "2026-10-26",
+  version: "2026-10-27",
   intro: "SEKT uses no advertising, tracking or analytics cookies.",
   sections: [
     { h: "What we store in your browser", p: [
