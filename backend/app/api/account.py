@@ -36,7 +36,8 @@ def user_out(u: dict) -> dict:
         "api_key": {"set": True, "last4": key.get("last4"), "added_at": key.get("added_at")} if key else {"set": False},
         "settings": {"model": s.get("model", settings.default_model), "effort": s.get("effort", "medium"),
                      "daily_cap_usd": s.get("daily_cap_usd", settings.default_daily_cap_usd)},
-        "planner_available": bool(key) or settings.planner == "claude_cli",
+        "planner_available": (bool(key) and settings.byok_enabled) or settings.planner == "claude_cli",
+        "byok_enabled": settings.byok_enabled,
     }
 
 
@@ -95,6 +96,8 @@ class KeyIn(BaseModel):
 
 @router.put("/settings/api-key")
 def set_key(body: KeyIn, request: Request, u: dict = Depends(current_user)) -> dict:
+    if not settings.byok_enabled:
+        raise HTTPException(410, "Adding your own API key is switched off. AI editing is coming with SEKT credits.")
     limiter.hit(f"key:{u['id']}", 10, 3600)
     key = body.api_key.strip()
     if not key.startswith("sk-ant-"):

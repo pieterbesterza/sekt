@@ -1,4 +1,4 @@
-"""Plans and their limits. Free is the beta (bring your own Anthropic key). Creator and Pro are sold through PayFast
+"""Plans and their limits. Free is the beta. Creator and Pro are sold through PayFast
 subscriptions (api/billing.py); the public can buy once SEKT_BILLING=1. The pricing maths is in PRICING.md.
 """
 from __future__ import annotations
@@ -20,7 +20,7 @@ class Limits:
     raw_minutes_per_month: float | None  # None: only the daily limit applies
     render_minutes_per_day: float
     original_retention_days: int
-    ai_credits_per_month: int  # included AI edits (no key needed); 0 means bring your own key
+    ai_credits_per_month: int  # included AI edits
 
 
 @dataclass(frozen=True)
@@ -46,24 +46,24 @@ def _free_limits() -> Limits:
 
 PLANS: dict[str, Plan] = {
     "free": Plan(
-        "free", "Free", "The beta. Bring your own Anthropic key.", 0, 0, 0, 0, _free_limits(),
-        ["AI editing with your own Anthropic key", "Simple edits without any key", "15 min of footage a day",
+        "free", "Free", "Try SEKT with instant edits.", 0, 0, 0, 0, _free_limits(),
+        ["Instant edits: vertical, captions, trims, colour, undo", "15 min of footage a day",
          "1080p exports for YouTube, Shorts, TikTok and Reels", "1 GB storage · originals kept 7 days"]),
     "creator": Plan(
         "creator", "Creator", "For people who post every week.", 15, 144, 279, 2679,
-        Limits(max_upload_bytes=4 * GB, max_asset_seconds=60 * 60, storage_bytes=25 * GB, raw_minutes_per_day=120,
+        Limits(max_upload_bytes=4 * GB, max_asset_seconds=30 * 60, storage_bytes=25 * GB, raw_minutes_per_day=120,
                raw_minutes_per_month=400, render_minutes_per_day=120, original_retention_days=30,
                ai_credits_per_month=150),
-        ["AI editing included, no API key needed", "150 AI edits a month (simple edits are free)",
-         "400 min of footage a month · clips up to 1 hour", "25 GB storage · originals kept 30 days",
+        ["AI editing: describe it, SEKT edits it", "150 AI edits a month (instant edits are free)",
+         "400 min of footage a month · clips up to 30 min", "25 GB storage · originals kept 30 days",
          "Top up with extra AI edits any time"], highlight=True),
     "pro": Plan(
         "pro", "Pro", "For channels, agencies and businesses.", 29, 288, 549, 5269,
-        Limits(max_upload_bytes=10 * GB, max_asset_seconds=3 * 60 * 60, storage_bytes=100 * GB,
+        Limits(max_upload_bytes=10 * GB, max_asset_seconds=30 * 60, storage_bytes=100 * GB,
                raw_minutes_per_day=300, raw_minutes_per_month=1000, render_minutes_per_day=300,
                original_retention_days=30, ai_credits_per_month=300),
         ["Everything in Creator", "300 AI edits a month, including Opus (counts as 2)",
-         "1,000 min of footage a month · clips up to 3 hours", "100 GB storage", "Priority support"]),
+         "1,000 min of footage a month · clips up to 30 min", "100 GB storage", "Priority support"]),
 }
 
 

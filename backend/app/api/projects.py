@@ -12,6 +12,7 @@ from .. import jobs, music, services
 from ..config import TERMS_VERSION, settings
 from ..media import ffmpeg as ff
 from ..plan.schema import EditPlan
+from ..plan.styles import STYLES
 from ..plans import limits_for
 from ..security import client_ip, current_user, limiter
 from ..store import ASSETS, EXPORTS, MESSAGES, PROJECTS, db, new_id, newest, now_iso
@@ -29,6 +30,7 @@ ALLOWED_TYPES = re.compile(r"^(video|audio|image)/[\w.+-]+$")
 
 class ProjectIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
+    style: str | None = Field(None, max_length=30)
 
 
 def project_card(p: dict, assets: list[dict] | None = None) -> dict:
@@ -44,7 +46,7 @@ def project_card(p: dict, assets: list[dict] | None = None) -> dict:
             "clips": len(assets), "ready": sum(1 for a in assets if a.get("status") == "ready"),
             "analyzing": sum(1 for a in assets if a.get("status") in ("uploading", "uploaded", "analyzing")),
             "versions": p.get("version_count", 0), "current_version": p.get("current_version", 0),
-            "duration": duration, "exports": p.get("export_count", 0), "thumb": thumb,
+            "duration": duration, "exports": p.get("export_count", 0), "thumb": thumb, "style": p.get("style"),
             "raw_seconds": round(sum(a.get("duration", 0) for a in assets if a.get("kind") == "video"), 1)}
 
 
@@ -66,8 +68,9 @@ def dashboard(u: dict = Depends(current_user)) -> dict:
         "projects": cards,
         "exports": [export_out(e, names.get(e["project_id"], "")) for e in exports],
         "jobs": [job_out(j) for j in active_jobs(uid=u["id"])],
-        "system": {"ffmpeg": ff.available(), "planner": "byok" if u.get("api_key") else settings.planner,
-                   "has_key": bool(u.get("api_key")), "music_tracks": len(music.load()),
+        "system": {"ffmpeg": ff.available(),
+                   "planner": "byok" if u.get("api_key") and settings.byok_enabled else settings.planner,
+                   "has_key": bool(u.get("api_key")) and settings.byok_enabled, "music_tracks": len(music.load()),
                    "backend": settings.backend},
     }
 
@@ -84,7 +87,7 @@ def create_project(body: ProjectIn, u: dict = Depends(current_user)) -> dict:
         raise HTTPException(400, "Beta accounts can have up to 50 projects. Delete one to make room.")
     p = db().put(PROJECTS, new_id(), {"uid": u["id"], "name": body.name.strip(), "created_at": now_iso(),
                                       "updated_at": now_iso(), "current_version": 0, "version_count": 0,
-                                      "export_count": 0})
+                                      "export_count": 0, "style": body.style if body.style in STYLES else None})
     return project_card(p, [])
 
 

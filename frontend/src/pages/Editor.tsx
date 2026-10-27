@@ -88,6 +88,30 @@ export default function Editor() {
     }
   };
 
+  const applyStyle = async (style: string) => {
+    if (thinking) return;
+    setThinking(true);
+    try {
+      await api(`/api/projects/${id}/style`, { body: { style } });
+      await load();
+    } catch (e: any) {
+      toast(e.message, "error");
+    } finally {
+      setThinking(false);
+    }
+  };
+
+  // A style chosen when the project was created is applied as soon as the footage is ready
+  const autoStyled = useRef(false);
+  useEffect(() => {
+    if (!st || autoStyled.current || !st.project.style || st.current_version) return;
+    const media = st.assets.filter((a) => a.kind !== "audio");
+    if (!media.length || media.some((a) => a.status !== "ready" && a.status !== "failed")) return;
+    if (!media.some((a) => a.status === "ready")) return;
+    autoStyled.current = true;
+    applyStyle(st.project.style);
+  }); // eslint-disable-line react-hooks/exhaustive-deps
+
   const [pendingFiles, setPendingFiles] = useState<File[] | null>(null);
   const addFiles = (files: FileList | File[]) => {
     const list = Array.from(files);
@@ -152,7 +176,7 @@ export default function Editor() {
       </div>
 
       <div className={`ed-body ${binOpen ? "bin-open-sm" : "bin-closed"}`}>
-        <Chat messages={messages} thinking={thinking} onSend={send} st={st} scope={scope} setScope={setScope}
+        <Chat messages={messages} thinking={thinking} onSend={send} onStyle={applyStyle} st={st} scope={scope} setScope={setScope}
           onActivate={activate} jobs={jobs} />
         <div className="stage">
           <Stage st={st} previewJob={previewJob} onActivate={activate} seekRef={seekRef} onTime={setPlayhead}

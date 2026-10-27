@@ -16,7 +16,7 @@ const FEATURES = [
   ["music", "Music on the beat", "Royalty-free tracks with cuts timed to the beat, ducked under speech."],
   ["layers", "Captions that pop", "Five caption styles with word-by-word highlights, placed clear of platform buttons."],
   ["undo", "Explains every edit", "A “What I changed” note after each prompt, and one-click undo."],
-  ["cpu", "Your AI, your key", "AI editing runs on Claude with your own Anthropic key, encrypted and under your control."],
+  ["cpu", "Instant edits, free", "Vertical, captions, trims, colour and undo work instantly on the free plan."],
 ];
 
 export default function Landing() {
@@ -75,11 +75,11 @@ export default function Landing() {
           <div className="glass pricing">
             <div>
               <h2>Free during the beta</h2>
-              <p className="muted">SEKT itself is free while we're in beta, within fair-use limits (about 15 minutes of raw footage a day). AI editing uses your own Anthropic API key, so you pay Anthropic directly for what you use, typically a few cents per edit, and you can set a daily cap. Simple commands work without a key.</p>
+              <p className="muted">Instant edits are free while we're in beta, within fair-use limits (about 15 minutes of raw footage a day). AI editing, where you describe the video and SEKT cuts it, comes with Creator from $12 a month.</p>
             </div>
             <div className="col" style={{ gap: 8, alignItems: "stretch" }}>
               <Link className="btn primary lg" to="/signup">Start free</Link>
-              <Link className="btn" to="/pricing">See paid plans (coming soon)</Link>
+              <Link className="btn" to="/pricing">See plans</Link>
             </div>
           </div>
         </section>
@@ -89,7 +89,7 @@ export default function Landing() {
           {[
             ["Who owns my videos?", "You do. We only process your footage to edit it for you. We don't sell it, advertise with it or train AI on it. Original uploads are deleted after 7 days during the beta."],
             ["Do I need editing skills?", "No. You describe what you want; SEKT makes the cuts, picks the music and adds the captions. A timeline is there if you want to see what it did."],
-            ["Why do I need an Anthropic key?", "AI editing runs on Anthropic's Claude. During the beta you bring your own key, so usage is billed by Anthropic straight to you, with a spend cap you control. Your key is encrypted and only used for your edits."],
+            ["Is it really free?", "Yes. The free plan covers instant edits within fair-use limits. AI editing, where you describe the whole video and SEKT cuts it, comes with the Creator and Pro plans."],
             ["What can't I upload?", "Anything you don't have the rights to, or that breaks the law or our Acceptable Use Policy. See the Terms for details."],
           ].map(([q, a]) => (
             <details key={q} className="glass"><summary>{q}</summary><p className="muted">{a}</p></details>

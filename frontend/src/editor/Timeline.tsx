@@ -17,9 +17,9 @@ export default function Timeline({ st, playhead, onSeek }: { st: ProjectState; p
   const texts = (st.plan?.texts ?? []) as { start: number; duration: number; text: string }[];
   return (
     <div className="glass timeline">
-      <div className="row small" style={{ marginBottom: 6 }}>
+      <div className="row small tl-meta" style={{ marginBottom: 6 }}>
         <span style={{ fontWeight: 650 }}>Timeline</span>
-        <span className="faint">{segs.length} clips · {fmtTime(total)}</span>
+        <span className="faint nowrap">{segs.length} clips · {fmtTime(total)}</span>
         <div className="grow" />
         {st.plan?.captions?.enabled && <span className="chip tiny">captions: {st.plan.captions.style}</span>}
         {st.plan?.music?.track && <span className="chip cyan tiny">♪ {st.music.find((m) => m.id === st.plan.music.track)?.title ?? "your track"}{st.plan.music.beat_sync ? " · on beat" : ""}</span>}

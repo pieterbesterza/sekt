@@ -61,47 +61,62 @@ export default function Settings() {
 
   return (
     <>
-      <div className="topbar"><div className="grow"><h1>Settings</h1><div className="muted">Your AI key, model and data.</div></div></div>
+      <div className="topbar"><div className="grow"><h1>Settings</h1><div className="muted">Your plan, AI editing and data.</div></div></div>
       <div className="settings-grid">
-        <section className="glass pad col" style={{ gap: 14 }}>
-          <div className="row"><Icon name="cpu" /><h2 className="grow">AI editing</h2>
-            {me.api_key.set ? <span className="chip green"><Icon name="check" size={12} /> On</span> : <span className="chip amber">Off: add a key</span>}</div>
-          <p className="muted small">SEKT's AI editor runs on Anthropic's Claude using <b>your own API key</b>. Anthropic bills you directly. Your key is encrypted (AES-256) before it's stored, is never shown again, and is only used for your edits. Create one at <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noreferrer">console.anthropic.com</a> → API keys.</p>
-          {me.api_key.set ? (
-            <div className="row wrap">
-              <span className="chip mono">sk-ant-…{me.api_key.last4}</span>
-              <span className="tiny faint">added {me.api_key.added_at?.slice(0, 10)}</span>
-              <div className="grow" />
-              <button className="btn sm danger" onClick={removeKey}><Icon name="trash" size={14} /> Remove key</button>
+        {me.byok_enabled ? (
+          <section className="glass pad col" style={{ gap: 14 }}>
+            <div className="row"><Icon name="cpu" /><h2 className="grow">AI editing</h2>
+              {me.api_key.set ? <span className="chip green"><Icon name="check" size={12} /> On</span> : <span className="chip amber">Off: add a key</span>}</div>
+            <p className="muted small">SEKT's AI editor runs on Anthropic's Claude using <b>your own API key</b>. Anthropic bills you directly. Your key is encrypted (AES-256) before it's stored, is never shown again, and is only used for your edits. Create one at <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noreferrer">console.anthropic.com</a> → API keys.</p>
+            {me.api_key.set ? (
+              <div className="row wrap">
+                <span className="chip mono">sk-ant-…{me.api_key.last4}</span>
+                <span className="tiny faint">added {me.api_key.added_at?.slice(0, 10)}</span>
+                <div className="grow" />
+                <button className="btn sm danger" onClick={removeKey}><Icon name="trash" size={14} /> Remove key</button>
+              </div>
+            ) : (
+              <div className="row">
+                <input className="input mono" type="password" autoComplete="off" spellCheck={false} placeholder="sk-ant-api03-…" value={key} onChange={(e) => setKey(e.target.value)} aria-label="Anthropic API key" />
+                <button className="btn primary" onClick={saveKey} disabled={busy || key.trim().length < 20}>{busy ? <span className="spinner" /> : "Save & verify"}</button>
+              </div>
+            )}
+            <div className="grid2">
+              <label className="field"><span>Model</span>
+                <select className="input" value={me.settings.model} onChange={(e) => patch({ model: e.target.value })}>
+                  {models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                </select>
+                {model && <span className="tiny faint">${model.price_in.toFixed(2)} / ${model.price_out.toFixed(2)} per million input / output tokens (Anthropic list price)</span>}
+              </label>
+              <label className="field"><span>Thinking effort</span>
+                <select className="input" value={me.settings.effort} onChange={(e) => patch({ effort: e.target.value })}>
+                  <option value="low">Low · fastest</option><option value="medium">Medium · recommended</option><option value="high">High · most careful</option>
+                </select>
+              </label>
             </div>
-          ) : (
-            <div className="row">
-              <input className="input mono" type="password" autoComplete="off" spellCheck={false} placeholder="sk-ant-api03-…" value={key} onChange={(e) => setKey(e.target.value)} aria-label="Anthropic API key" />
-              <button className="btn primary" onClick={saveKey} disabled={busy || key.trim().length < 20}>{busy ? <span className="spinner" /> : "Save & verify"}</button>
-            </div>
-          )}
-          <div className="grid2">
-            <label className="field"><span>Model</span>
-              <select className="input" value={me.settings.model} onChange={(e) => patch({ model: e.target.value })}>
-                {models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-              </select>
-              {model && <span className="tiny faint">${model.price_in.toFixed(2)} / ${model.price_out.toFixed(2)} per million input / output tokens (Anthropic list price)</span>}
+            <label className="field"><span>Daily spend cap (USD, estimated)</span>
+              <div className="row">
+                <input className="input" type="number" min={0.1} max={100} step={0.5} defaultValue={me.settings.daily_cap_usd}
+                  onBlur={(e) => Number(e.target.value) !== me.settings.daily_cap_usd && patch({ daily_cap_usd: Number(e.target.value) })} style={{ maxWidth: 140 }} />
+                {usage && <span className="small muted">Spent today: ${usage.spent_today.toFixed(3)} of ${usage.cap.toFixed(2)}</span>}
+              </div>
             </label>
-            <label className="field"><span>Thinking effort</span>
-              <select className="input" value={me.settings.effort} onChange={(e) => patch({ effort: e.target.value })}>
-                <option value="low">Low · fastest</option><option value="medium">Medium · recommended</option><option value="high">High · most careful</option>
-              </select>
-            </label>
-          </div>
-          <label className="field"><span>Daily spend cap (USD, estimated)</span>
-            <div className="row">
-              <input className="input" type="number" min={0.1} max={100} step={0.5} defaultValue={me.settings.daily_cap_usd}
-                onBlur={(e) => Number(e.target.value) !== me.settings.daily_cap_usd && patch({ daily_cap_usd: Number(e.target.value) })} style={{ maxWidth: 140 }} />
-              {usage && <span className="small muted">Spent today: ${usage.spent_today.toFixed(3)} of ${usage.cap.toFixed(2)}</span>}
-            </div>
-          </label>
-        </section>
+          </section>
+        ) : (
+          <section className="glass pad col" style={{ gap: 12 }}>
+            <div className="row"><Icon name="cpu" /><h2 className="grow">AI editing</h2><span className="chip violet">Coming with credits</span></div>
+            <p className="muted small">Instant edits work on every plan: “make it vertical”, “add captions”, “make it 30 seconds”, “warmer”, “undo”. AI editing, where you describe the whole video and SEKT cuts it, is coming with SEKT credits on the Creator and Pro plans. No API key needed.</p>
+            {me.api_key.set && (
+              <div className="row wrap">
+                <span className="small muted">You saved an Anthropic key during the beta (<span className="mono">…{me.api_key.last4}</span>). It's no longer used.</span>
+                <div className="grow" />
+                <button className="btn sm danger" onClick={removeKey}><Icon name="trash" size={14} /> Delete saved key</button>
+              </div>
+            )}
+          </section>
+        )}
 
+        {(me.byok_enabled || !!usage?.days.length) && (
         <section className="glass pad col" style={{ gap: 12 }}>
           <div className="row"><Icon name="clock" /><h2 className="grow">AI usage</h2></div>
           {!usage?.days.length ? <div className="small faint">No AI requests yet.</div> : (
@@ -113,7 +128,7 @@ export default function Settings() {
             </table>
           )}
           <p className="tiny faint">Estimates use Anthropic's list prices. Your Anthropic console shows what you're actually billed.</p>
-        </section>
+        </section>)}
 
         <BillingSection />
 
@@ -130,7 +145,7 @@ export default function Settings() {
       {deleting && (
         <Modal onClose={() => setDeleting(false)}>
           <h2>Delete your account?</h2>
-          <p className="muted">This permanently deletes your account, every project, upload, version and export, your saved API key and usage history. It can't be undone. We keep only minimal records the law requires (for example copyright notices).</p>
+          <p className="muted">This permanently deletes your account, every project, upload, version and export, your usage history. It can't be undone. We keep only minimal records the law requires (for example copyright notices).</p>
           <label className="field"><span>Type DELETE to confirm</span><input className="input" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoFocus /></label>
           <div className="row" style={{ justifyContent: "flex-end", marginTop: 14 }}>
             <button className="btn ghost" onClick={() => setDeleting(false)}>Cancel</button>

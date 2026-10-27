@@ -158,7 +158,9 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
             if abs(seg.speed - 1.0) > 1e-3:
                 chain.append(f"setpts=PTS/{seg.speed:.4f}")
             chain.append(_frame(src, W, H, plan.reframe.mode, fx, fy, str(i)))
-        chain += [f"fps={fps}", "setsar=1", "format=yuv420p", f"trim=duration={dur:.3f}", "setpts=PTS-STARTPTS"]
+        # fps again after the timestamp reset: xfade needs a declared constant frame rate on every input
+        chain += [f"fps={fps}", "setsar=1", "format=yuv420p", f"trim=duration={dur:.3f}", "setpts=PTS-STARTPTS",
+                  f"fps={fps}"]
         graph.append(f"[{i}:v]" + ",".join(chain) + f"[v{i}]")
 
         if src.kind == "video" and src.has_audio and not seg.muted and seg.volume > 0:

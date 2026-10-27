@@ -24,7 +24,7 @@ export type Me = {
   verify_mode: "code" | "link"; plan: string; can_checkout: boolean;
   api_key: { set: boolean; last4?: string; added_at?: string };
   settings: { model: string; effort: string; daily_cap_usd: number };
-  planner_available: boolean;
+  planner_available: boolean; byok_enabled: boolean;
 };
 export type Model = { id: string; label: string; price_in: number; price_out: number };
 
@@ -191,19 +191,24 @@ function Shell({ children }: { children: ReactNode }) {
         <div className="brand"><Logo size={30} /> <span className="chip violet tiny">BETA</span></div>
         {item("/", "home", "Dashboard")}
         {item("/exports", "film", "Exports")}
-        {item("/settings", "cpu", "Settings & AI key")}
+        {item("/settings", "cpu", "Settings")}
         {item("/pricing", "sparkles", "Plans")}
         {me?.is_admin && item("/admin", "layers", "Admin")}
         <div className="spacer" />
         <SidebarUpsell />
-        {!me?.api_key.set && me?.plan === "free" && (
-          <Link to="/settings" className="nav-item small"><Icon name="cpu" size={15} /> Or add your own API key</Link>
-        )}
         <div className="nav-item" role="button" tabIndex={0} onClick={out} onKeyDown={(e) => e.key === "Enter" && out()} title={me?.email}>
           <Icon name="logout" /> <span className="ellipsis">Sign out · {me?.name}</span>
         </div>
       </aside>
       <main className="main scroll">
+        <nav className="glass mobile-nav" aria-label="Main navigation">
+          <Link to="/" className="brand"><Logo size={24} /></Link>
+          <div className="grow" />
+          {[["/", "home", "Dashboard"], ["/exports", "film", "Exports"], ["/pricing", "sparkles", "Plans"], ["/settings", "cpu", "Settings"]].map(([path, icon, label]) => (
+            <Link key={path} to={path} className={`btn sm icon ghost ${loc.pathname === path ? "active" : ""}`} aria-label={label} title={label}><Icon name={icon} size={17} /></Link>
+          ))}
+          <button className="btn sm icon ghost" onClick={out} aria-label="Sign out" title="Sign out"><Icon name="logout" size={17} /></button>
+        </nav>
         {children}
         <Footer />
       </main>

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Icon } from "../components/Icon";
+import { StyleChips, StyleGrid } from "./Styles";
 import type { Job, Msg, ProjectState } from "./types";
 
 const MONTAGE_CHIPS = [
@@ -18,11 +19,11 @@ const TALK_CHIPS = [
 const NEXT_CHIPS = ["Shorter, 30 seconds", "Add captions", "Smooth crossfades", "Make it vertical", "Undo", "Export for YouTube"];
 
 type Props = {
-  messages: Msg[]; thinking: boolean; onSend: (m: string) => void; st: ProjectState; scope: string | null;
+  messages: Msg[]; thinking: boolean; onSend: (m: string) => void; onStyle: (id: string) => void; st: ProjectState; scope: string | null;
   setScope: (s: string | null) => void; onActivate: (n: number) => void; jobs: Job[];
 };
 
-export default function Chat({ messages, thinking, onSend, st, scope, setScope, onActivate, jobs }: Props) {
+export default function Chat({ messages, thinking, onSend, onStyle, st, scope, setScope, onActivate, jobs }: Props) {
   const [text, setText] = useState("");
   const logRef = useRef<HTMLDivElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
@@ -59,7 +60,13 @@ export default function Chat({ messages, thinking, onSend, st, scope, setScope, 
               ? "Hi! Drop your raw clips on the right (or anywhere on this page). Once I've watched them, tell me what you want: the length, the vibe, the platform."
               : analyzing.length
                 ? `I'm watching your footage now (${analyzing.length} file${analyzing.length > 1 ? "s" : ""} left). You can type your request already.`
-                : `I've watched your ${ready.length} clip${ready.length > 1 ? "s" : ""}. What should I make? Try one of the ideas below.`}
+                : `I've watched your ${ready.length} clip${ready.length > 1 ? "s" : ""}. Pick a style to get a first cut in one click, or tell me what you want.`}
+          </div>
+        )}
+        {!st.current_version && st.assets.length > 0 && (
+          <div className="chat-styles">
+            <div className="tiny faint" style={{ marginBottom: 8 }}>What are you making?</div>
+            <StyleGrid value={st.project.style} onPick={onStyle} disabled={thinking || ready.length === 0} />
           </div>
         )}
         {messages.map((m) => <Bubble key={m.id} m={m} onPick={submit} onActivate={onActivate} current={st.current_version} />)}
@@ -77,6 +84,7 @@ export default function Chat({ messages, thinking, onSend, st, scope, setScope, 
         )}
       </div>
       <div className="chat-foot">
+        {ready.length > 0 && st.current_version > 0 && <StyleChips value={st.project.style} onPick={onStyle} disabled={thinking} />}
         {!thinking && ready.length > 0 && (
           <div className="chips">{chips.map((c) => <span key={c} className="chip click" onClick={() => submit(c)}>{c}</span>)}</div>
         )}
@@ -123,7 +131,7 @@ function Bubble({ m, onPick, onActivate, current }: { m: Msg; onPick: (s: string
         </div>
       )}
       {d.kind === "needs_key" && (
-        <div style={{ marginTop: 9 }}><Link className="btn sm primary" to="/settings">Add your API key</Link></div>
+        <div style={{ marginTop: 9 }}><Link className="btn sm primary" to="/pricing">See plans</Link></div>
       )}
       {m.role === "assistant" && (d.source || d.export_id) && (
         <div className="meta">

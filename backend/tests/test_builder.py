@@ -149,3 +149,18 @@ def test_captions_dodge_title_card(index):
     late = [c for c in caps if c.split(",")[1] >= "0:00:03.00"]
     assert early and all("\\pos(540,1574)" in c for c in early)  # moved below the title
     assert late and not any("\\pos(" in c for c in late)
+
+
+def test_every_style_builds_a_valid_edit(index):
+    """Each one-click style is a valid recipe on both speech and montage footage."""
+    from app.plan.ops import Context, apply_ops, parse_ops
+    from app.plan.schema import EditPlan
+    from app.plan.styles import STYLES, has_speech, style_ops
+
+    tracks = [{"id": "t1", "moods": ["upbeat"], "bpm": 120}]
+    for sid, st in STYLES.items():
+        ctx = Context(index, beats_for=lambda t: [0.5 * i for i in range(200)], pick_track=lambda m: "t1")
+        plan = apply_ops(EditPlan(), parse_ops(style_ops(sid, "Summer launch", index)), ctx)
+        assert plan.segments, sid
+        assert plan.reframe.aspect == st.aspect, sid
+    assert has_speech(index)

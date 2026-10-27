@@ -6,7 +6,7 @@ import Modal from "./Modal";
 import { LIMIT_EVENT } from "../limits";
 
 
-const PERKS = ["AI editing included: no API key needed", "Up to 400 minutes of footage a month", "25 GB storage, originals kept 30 days"];
+const PERKS = ["AI editing: describe it, SEKT edits it", "Up to 400 minutes of footage a month", "25 GB storage, originals kept 30 days"];
 
 function useFree() {
   const { me } = useApp();
@@ -14,12 +14,11 @@ function useFree() {
 }
 
 export function SidebarUpsell() {
-  const { me } = useApp();
   if (!useFree()) return null;
   return (
     <Link to="/pricing" className="upsell-card">
       <div className="row" style={{ gap: 8 }}><Icon name="sparkles" size={16} /><b>Go Creator</b><span className="chip tiny upsell-price">$12/mo</span></div>
-      <div className="small">{me?.api_key.set ? "Bigger limits, longer clips and 30-day storage." : "Edit with AI without an API key. Bigger limits, longer clips."}</div>
+      <div className="small">Let AI edit for you. Bigger limits, longer clips and 30-day storage.</div>
       <span className="btn sm upsell-btn">See plans <Icon name="send" size={13} /></span>
     </Link>
   );
@@ -46,7 +45,7 @@ export function DashboardUpsell() {
       <div className="upsell-glow" aria-hidden="true" />
       <div className="grow">
         <span className="chip tiny upsell-price">New · Paid plans</span>
-        <h2>Skip the API key. Just make videos.</h2>
+        <h2>Describe it. SEKT edits it.</h2>
         <p className="small">Creator includes AI editing, 400 minutes of footage a month and 25 GB of storage. From <b>$12/month</b>, cancel any time.</p>
         <ul className="upsell-perks">{PERKS.map((p) => <li key={p}><Icon name="check" size={14} /> {p}</li>)}</ul>
       </div>

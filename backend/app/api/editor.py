@@ -14,6 +14,7 @@ from ..config import settings
 from ..plan.diff import fmt_t, summarize
 from ..plan.ops import Context, OpError, apply_ops, parse_ops
 from ..plan.schema import EditPlan
+from ..plan.styles import STYLES, public_styles, style_ops
 from ..security import current_user, limiter
 from ..store import EXPORTS, MESSAGES, PROJECTS, VERSIONS, db, new_id, now_iso
 from ..storage import storage
@@ -23,9 +24,9 @@ from .common import (active_jobs, check_job_limits, export_out, job_out, own_exp
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["editor"])
 
-NO_KEY_REPLY = ("To edit with AI, add your Anthropic API key in Settings (it's encrypted and only used for your "
-                "edits). Simple commands already work without it: “make it vertical”, “add captions”, "
-                "“remove the ums”, “make it 30 seconds”, “warmer”, “undo”, "
+MAX_EXPORT_SECONDS = 15 * 60  # a render must finish inside Cloud Tasks' 30-minute deadline
+NO_KEY_REPLY = ("AI editing is coming soon with SEKT credits. Simple commands already work: “make it vertical”, "
+                "“add captions”, “remove the ums”, “make it 30 seconds”, “warmer”, “undo”, "
                 "“export for YouTube”.")
 
 
@@ -40,7 +41,7 @@ class ExportIn(BaseModel):
 
 
 def planner_for(u: dict):
-    key = u.get("api_key")
+    key = u.get("api_key") if settings.byok_enabled else None
     s = u.get("settings") or {}
     if key:
         return AnthropicPlanner(crypto.decrypt(key["enc"], u["id"]), s.get("model", settings.default_model),
@@ -75,6 +76,9 @@ def _queue_export(u: dict, p: dict, number: int, preset: str) -> dict:
     v = services.get_version(p["id"], number)
     if not v or not EditPlan.model_validate(v["plan"]).segments:
         raise HTTPException(400, "Nothing to export yet. Describe your edit first.")
+    if EditPlan.model_validate(v["plan"]).total_duration() > MAX_EXPORT_SECONDS:
+        raise HTTPException(400, f"Exports can be up to {MAX_EXPORT_SECONDS // 60} minutes long. Make the video "
+                                 "shorter first.")
     check_job_limits(u, "export")
     e = db().put(EXPORTS, new_id(), {"uid": u["id"], "project_id": p["id"], "version": number, "preset": preset,
                                      "status": "queued", "created_at": now_iso(), "job_id": ""})
@@ -239,6 +243,58 @@ def chat(pid: str, body: ChatIn, u: dict = Depends(current_user)) -> dict:
         data["preview_job"] = preview_job["id"]
     reply = _say(u, pid, "assistant", " ".join(dict.fromkeys(lines)), data)
     return {"messages": [_msg_out(user_msg), _msg_out(reply)], "current_version": p.get("current_version")}
+
+
+@router.get("/styles")
+def styles() -> dict:
+    return {"styles": public_styles()}
+
+
+class StyleIn(BaseModel):
+    style: str
+
+
+@router.post("/projects/{pid}/style")
+def apply_style(pid: str, body: StyleIn, u: dict = Depends(current_user)) -> dict:
+    """Start the edit over in a style (UGC, talking head, ...). Lands as a normal version, so it can be undone."""
+    limiter.hit(f"chat:{u['id']}", 40, 600)
+    p = own_project(u, pid)
+    style = STYLES.get(body.style)
+    if not style:
+        raise HTTPException(400, "Unknown style")
+    db().update(PROJECTS, pid, {"style": style.id})
+    assets = services.project_assets(pid)
+    if not [a for a in assets if a.get("status") == "ready" and a.get("kind") in ("video", "image")]:
+        msg = _say(u, pid, "assistant", f"Got it: {style.name}. I'll use this style as soon as your footage is "
+                   "analysed. Upload clips if you haven't yet.", {"kind": "info"})
+        return {"messages": [_msg_out(msg)], "current_version": p.get("current_version")}
+    index = services.project_index(assets)
+    ctx = Context(index, beats_for=lambda t: services.beats_for(pid, t), pick_track=music.pick)
+    try:
+        new_plan = apply_ops(EditPlan(), parse_ops(style_ops(style.id, p.get("name", ""), index)), ctx)
+    except OpError as e:
+        raise HTTPException(400, f"Couldn't apply that style to this footage: {e}") from e
+    if not new_plan.segments:
+        raise HTTPException(400, "Couldn't find usable shots for that style in this footage.")
+    cur = services.get_version(pid, p.get("current_version", 0)) if p.get("current_version") else None
+    old_plan = EditPlan.model_validate(cur["plan"]) if cur else EditPlan()
+    titles = music.titles()
+    summary = summarize(old_plan, new_plan, titles) + [n[0].upper() + n[1:] for n in ctx.notes]
+    user_msg = _say(u, pid, "user", f"Style: {style.name}", {"style": style.id})
+    v = _new_version(u, p, new_plan, f"Style: {style.name}", summary)
+    data: dict = {"kind": "edit", "version": v["number"], "previous": v["parent"], "summary": summary,
+                  "source": "style", "style": style.id}
+    preview_job = _queue_preview(u, pid, v["number"])
+    if preview_job:
+        data["preview_job"] = preview_job["id"]
+    text = f"Here's your {style.name} edit. Tell me what to change, or pick another style to start over (you can " \
+           "always undo)."
+    total = new_plan.total_duration()
+    if style.aspect in ("9:16", "4:5") and total > 90:
+        text += (f" It's {fmt_t(total)} long because I kept everything that's said. Say “make it 45 seconds” to "
+                 "cut it down for Reels, TikTok or Shorts.")
+    reply = _say(u, pid, "assistant", text, data)
+    return {"messages": [_msg_out(user_msg), _msg_out(reply)], "current_version": v["number"]}
 
 
 @router.post("/projects/{pid}/versions/{n}/activate")

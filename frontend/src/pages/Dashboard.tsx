@@ -4,6 +4,7 @@ import { abs, api, fmtBytes, fmtDur, timeAgo } from "../api";
 import { useApp } from "../App";
 import { Icon } from "../components/Icon";
 import { DashboardUpsell } from "../components/Upsell";
+import { StyleGrid } from "../editor/Styles";
 import Modal from "../components/Modal";
 
 type Card = {
@@ -27,6 +28,7 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
   const nav = useNavigate();
   const [d, setD] = useState<Dash | null>(null);
   const [creating, setCreating] = useState(false);
+  const [style, setStyle] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [watch, setWatch] = useState<ExportItem | null>(null);
 
@@ -39,7 +41,7 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
 
   const create = async () => {
     try {
-      const p = await api<Card>("/api/projects", { body: { name: name.trim() || "Untitled project" } });
+      const p = await api<Card>("/api/projects", { body: { name: name.trim() || "Untitled project", style } });
       nav(`/p/${p.id}`);
     } catch (e: any) {
       toast(e.message, "error");
@@ -77,13 +79,13 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
         </div>
       )}
 
-      {view === "home" && d && (!d.system.has_key || d.projects.length === 0 || d.stats.exports === 0) && (
+      {view === "home" && d && (d.projects.length === 0 || d.stats.exports === 0) && (
         <div className="glass pad onboarding">
           <h2>Get your first video in three steps</h2>
           <div className="steps3">
-            <Step done={d.system.has_key} n={1} title="Turn on AI editing" body="Add your Anthropic API key in Settings. Simple commands work without it." to="/settings" />
-            <Step done={d.projects.length > 0} n={2} title="Create a project & upload" body="Drop in your raw clips. SEKT watches them and finds the good bits." onClick={() => setCreating(true)} />
-            <Step done={d.stats.exports > 0} n={3} title="Describe it, then export" body="“Make a 30-second vertical video with captions.” Then “export for TikTok”." />
+            <Step done={d.projects.length > 0} n={1} title="Create a project & upload" body="Drop in your raw clips. SEKT watches them and finds the good bits." onClick={() => setCreating(true)} />
+            <Step done={d.stats.exports > 0} n={2} title="Say what you want" body="“Make it vertical”, “add captions”, “make it 30 seconds”. Changes show up instantly." />
+            <Step done={d.stats.exports > 0} n={3} title="Export" body="“Export for TikTok”, YouTube, Shorts or Reels, ready to upload." />
           </div>
         </div>
       )}
@@ -165,7 +167,7 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
               <div className="section-head"><h3>System</h3><Icon name="cpu" /></div>
               <div className="col" style={{ gap: 8 }}>
                 <div className="row"><span className={`dot ${d.system.ffmpeg ? "green" : "red"}`} /> Video engine (ffmpeg) <span className="grow" /> <span className="faint">{d.system.ffmpeg ? "ready" : "missing"}</span></div>
-                <div className="row"><span className={`dot ${d.system.has_key || d.system.planner === "claude_cli" ? "green" : "amber"}`} /> AI editing <span className="grow" /><span className="faint">{d.system.has_key ? "your Anthropic key" : d.system.planner === "claude_cli" ? "Claude CLI (dev)" : <Link to="/settings">add a key</Link>}</span></div>
+                <div className="row"><span className={`dot ${d.system.has_key || d.system.planner === "claude_cli" ? "green" : "amber"}`} /> AI editing <span className="grow" /><span className="faint">{d.system.has_key ? "your Anthropic key" : d.system.planner === "claude_cli" ? "Claude CLI (dev)" : <Link to="/pricing">coming soon</Link>}</span></div>
                 <div className="row"><span className={`dot ${d.system.music_tracks ? "green" : "amber"}`} /> Music library <span className="grow" /><span className="faint">{d.system.music_tracks} tracks</span></div>
                 {s && s.avg_render_seconds > 0 && <div className="row"><span className="dot green" /> Avg export time <span className="grow" /><span className="faint">{fmtDur(s.avg_render_seconds)}</span></div>}
               </div>
@@ -175,11 +177,13 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
       </div>
 
       {creating && (
-        <Modal onClose={() => setCreating(false)}>
+        <Modal onClose={() => setCreating(false)} wide>
           <h2>New project</h2>
-          <div className="muted small" style={{ margin: "4px 0 16px" }}>Give it a name. You'll upload clips on the next screen.</div>
+          <div className="muted small" style={{ margin: "4px 0 16px" }}>Give it a name and pick what you're making. You'll upload clips on the next screen, and SEKT makes a first cut in that style.</div>
           <input className="input" autoFocus placeholder="e.g. Cape Town trip, Product launch, Sarah's wedding" value={name}
             onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && create()} />
+          <div className="row" style={{ margin: "16px 0 8px" }}><b className="small">What are you making?</b><span className="tiny faint">Optional. You can change it later.</span></div>
+          <div className="modal-scroll"><StyleGrid value={style} onPick={(s) => setStyle(style === s ? null : s)} /></div>
           <div className="row" style={{ justifyContent: "flex-end", marginTop: 16 }}>
             <button className="btn ghost" onClick={() => setCreating(false)}>Cancel</button>
             <button className="btn primary" onClick={create}>Create project</button>

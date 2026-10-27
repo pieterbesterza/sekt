@@ -119,7 +119,23 @@ def test_api_keys_are_encrypted_and_bound_to_the_user():
         crypto.decrypt(token, "user-b")
 
 
+def test_own_keys_are_switched_off(client, monkeypatch):
+    h = as_user(client, "kate")
+    r = client.put("/api/settings/api-key", headers=h, json={"api_key": "sk-ant-api03-abcdefghijklmnop-WXYZ"})
+    assert r.status_code == 410
+    # a key saved before the switch-off is ignored but can still be deleted
+    monkeypatch.setattr(settings, "byok_enabled", True)
+    monkeypatch.setattr("app.api.account.validate_key", lambda k: None)
+    client.put("/api/settings/api-key", headers=h, json={"api_key": "sk-ant-api03-abcdefghijklmnop-WXYZ"})
+    monkeypatch.setattr(settings, "byok_enabled", False)
+    from app.api.editor import planner_for
+    assert planner_for(db().get(USERS, "kate")) is None
+    assert client.get("/api/me", headers=h).json()["user"]["byok_enabled"] is False
+    assert client.delete("/api/settings/api-key", headers=h).json()["user"]["api_key"] == {"set": False}
+
+
 def test_api_key_endpoint_rejects_non_keys_and_hides_the_key(client, monkeypatch):
+    monkeypatch.setattr(settings, "byok_enabled", True)
     h = as_user(client, "frank")
     assert client.put("/api/settings/api-key", headers=h, json={"api_key": "not-a-key-but-long-enough"}).status_code \
         == 400
@@ -140,7 +156,7 @@ def test_chat_without_key_explains_how_to_enable_ai(client):
                             "kind": "video", "original_key": "x", "created_at": now_iso()})
     r = client.post(f"/api/projects/{pid}/chat", headers=h, json={"message": "make something beautiful"}).json()
     assert r["messages"][-1]["data"]["kind"] == "needs_key"
-    assert "Anthropic API key" in r["messages"][-1]["text"]
+    assert "coming soon" in r["messages"][-1]["text"] and "make it vertical" in r["messages"][-1]["text"]
 
 
 def test_media_links_expire(client):
@@ -183,6 +199,7 @@ def test_admin_is_hidden_from_regular_users(client):
 
 
 def test_rate_limit_on_key_saves(client, monkeypatch):
+    monkeypatch.setattr(settings, "byok_enabled", True)
     h = as_user(client, "jess")
     monkeypatch.setattr("app.api.account.validate_key", lambda k: None)
     codes = [client.put("/api/settings/api-key", headers=h, json={"api_key": "sk-ant-api03-" + "x" * 20}).status_code
@@ -244,3 +261,24 @@ def test_plans_are_listed_but_not_buyable(client):
     assert client.post("/api/billing/checkout", headers=h, json={"plan": "pro"}).status_code == 503
     db().update(USERS, "yuri", {"plan": "pro"})  # a paid plan without a payment behind it does nothing
     assert client.get("/api/me", headers=h).json()["user"]["plan"] == "free"
+
+
+def test_apply_style_creates_an_undoable_version(client, monkeypatch, index):
+    from app import services
+    h = as_user(client, "stella")
+    assert len(client.get("/api/styles").json()["styles"]) == 9
+    pid = client.post("/api/projects", headers=h, json={"name": "Launch", "style": "product"}).json()["id"]
+    assert client.get(f"/api/projects/{pid}", headers=h).json()["project"]["style"] == "product"
+    # no footage yet: the choice is remembered, nothing breaks
+    r = client.post(f"/api/projects/{pid}/style", headers=h, json={"style": "ugc"})
+    assert r.status_code == 200 and "as soon as your footage" in r.json()["messages"][-1]["text"]
+    assert client.post(f"/api/projects/{pid}/style", headers=h, json={"style": "nope"}).status_code == 400
+    for aid in index.assets:
+        db().put(ASSETS, aid, {"uid": "stella", "project_id": pid, "filename": f"{aid}.mp4", "status": "ready",
+                               "kind": "video", "original_key": "x", "created_at": now_iso()})
+    monkeypatch.setattr(services, "project_index", lambda assets: index)
+    monkeypatch.setattr(services, "beats_for", lambda pid, t: [])
+    r = client.post(f"/api/projects/{pid}/style", headers=h, json={"style": "cinematic"}).json()
+    assert r["current_version"] == 1 and r["messages"][-1]["data"]["style"] == "cinematic"
+    r = client.post(f"/api/projects/{pid}/style", headers=h, json={"style": "talking"}).json()
+    assert r["current_version"] == 2 and r["messages"][-1]["data"]["previous"] == 1

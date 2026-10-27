@@ -83,7 +83,8 @@ class Settings:
     require_verified_email: bool = _env("SEKT_REQUIRE_VERIFIED", "1") == "1"
     strikes_to_suspend: int = 3
 
-    # AI
+    # AI. Users' own Anthropic keys are switched off; AI editing will run on SEKT's key with credits.
+    byok_enabled: bool = _env("SEKT_BYOK", "0") == "1"
     planner: str = _env("SEKT_PLANNER", "claude_cli" if _env("SEKT_BACKEND", "local") == "local" else "byok")
     planner_model: str = _env("SEKT_PLANNER_MODEL", "sonnet")  # for the local claude CLI only
     default_model: str = _env("SEKT_DEFAULT_MODEL", "claude-opus-5-5")

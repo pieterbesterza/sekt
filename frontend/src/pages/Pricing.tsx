@@ -42,7 +42,7 @@ export default function Pricing() {
     <div className="pricing-page">
       <div className="pricing-head">
         <h1>Plans</h1>
-        <p className="muted">Start free with your own Anthropic key. Upgrade when you want AI editing included and more room to work.</p>
+        <p className="muted">Start free with instant edits. Upgrade when you want AI to edit for you, with much more room to work.</p>
         {!billing && <div className="chip amber"><Icon name="clock" size={13} /> Paid plans are coming soon. Prices may change before launch.</div>}
         <div className="seg-toggle" role="group" aria-label="Billing period">
           <button className={!yearly ? "on" : ""} onClick={() => setYearly(false)} aria-pressed={!yearly}>Monthly</button>
@@ -79,7 +79,6 @@ export default function Pricing() {
       </div>
       <div className="pricing-notes muted small">
         <p><b>What's an AI edit?</b> One request the AI plans for you, such as "make a 30-second highlight with music". Simple commands like "make it vertical", "add captions" or "undo" don't use any. Failed renders never count.</p>
-        <p><b>Bring your own key on any plan.</b> If you add your own Anthropic key, AI edits run on your key and don't use your plan's allowance.</p>
         <p>Prices are in US dollars. Checkout is processed securely by PayFast and charged in South African rand at the equivalent amount (Creator R279 a month, Pro R549), so your bank may show a small conversion. We never see your card number. Cancel any time in Settings: your plan stays active until the end of the period you've paid for.</p>
       </div>
     </div>
