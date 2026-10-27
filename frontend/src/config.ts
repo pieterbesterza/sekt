@@ -22,6 +22,7 @@ export const API_BASE: string = (import.meta.env.VITE_API_BASE as string | undef
 // conversion action in Google Ads (Goals → Conversions → the action → Tag setup: send_to "AW-…/<label>").
 export const GADS_ID = "AW-18519248545";
 export const GADS_SIGNUP_LABEL: string = (import.meta.env.VITE_GADS_SIGNUP_LABEL as string | undefined) ?? "";
+export const GADS_PURCHASE_LABEL = "8qJzCKv9mqAdEKGd1f5E"; // "Purchase" conversion action
 
 export const BRAND = {
   name: "SEKT",

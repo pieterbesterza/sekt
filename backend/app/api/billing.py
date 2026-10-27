@@ -243,7 +243,7 @@ def subscription_out(s: dict) -> dict:
 def billing(u: dict = Depends(current_user)) -> dict:
     retry_pending_cancellations(u["id"])
     subs = [s for s in newest(db().query(SUBSCRIPTIONS, uid=u["id"])) if s.get("status") != "pending"]
-    pays = newest(db().query(PAYMENTS, uid=u["id"]), limit=50)
+    pays = [p for p in newest(db().query(PAYMENTS, uid=u["id"]), limit=50) if not p.get("refund_due")]
     return {"plan": plan_for(u).id, "plan_until": u.get("plan_until") if plan_for(u).id != "free" else None,
             "subscription": subscription_out(subs[0]) if subs else None,
             "payments": [{k: p.get(k) for k in ("id", "plan", "period", "amount_gross", "currency", "mode",

@@ -2,9 +2,10 @@
  *
  * Google's tag (gtag.js) is only loaded after the visitor chooses "Accept" in the cookie notice ("basic" consent
  * mode): with "Essential only", or before any choice, nothing is sent to Google. The choice lives in local storage
- * and can be changed in Settings. The one event we send is a sign-up, when a brand-new account accepts the terms.
+ * and can be changed in Settings. We send two events: a sign-up, when a brand-new account accepts the terms, and a
+ * purchase, when a payment PayFast confirmed shows up for the first time (each payment once, with its rand value).
  */
-import { GADS_ID, GADS_SIGNUP_LABEL } from "./config";
+import { GADS_ID, GADS_PURCHASE_LABEL, GADS_SIGNUP_LABEL } from "./config";
 
 export type CookieChoice = "ads" | "essential";
 const KEY = "sekt-cookie-choice";
@@ -77,4 +78,26 @@ export function trackSignup() {
   if (cookieChoice() !== "ads" || !window.gtag) return;
   window.gtag("event", "sign_up", { method: "sekt" });
   if (GADS_SIGNUP_LABEL) window.gtag("event", "conversion", { send_to: `${GADS_ID}/${GADS_SIGNUP_LABEL}` });
+}
+
+const REPORTED = "sekt-reported-payments";
+
+/** Report payments PayFast confirmed in the last day that this browser hasn't reported yet (each one once). */
+export function trackNewPayments(payments: { id: string; amount_gross: number; mode?: string; created_at: string }[]) {
+  if (cookieChoice() !== "ads" || !window.gtag || !GADS_PURCHASE_LABEL) return;
+  let done: string[] = [];
+  try {
+    done = JSON.parse(localStorage.getItem(REPORTED) || "[]");
+  } catch { /* ignore */ }
+  const dayAgo = Date.now() - 24 * 3600 * 1000;
+  const fresh = payments.filter((p) => p.mode !== "sandbox" && !done.includes(p.id) && Date.parse(p.created_at) > dayAgo);
+  for (const p of fresh) {
+    window.gtag("event", "conversion", { send_to: `${GADS_ID}/${GADS_PURCHASE_LABEL}`, value: p.amount_gross,
+      currency: "ZAR", transaction_id: p.id });
+  }
+  if (fresh.length) {
+    try {
+      localStorage.setItem(REPORTED, JSON.stringify([...done, ...fresh.map((p) => p.id)].slice(-50)));
+    } catch { /* ignore */ }
+  }
 }

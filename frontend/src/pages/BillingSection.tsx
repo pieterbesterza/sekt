@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { api } from "../api";
 import { useApp } from "../App";
 import { rand } from "../billing";
+import { trackNewPayments } from "../consent";
 import { Icon } from "../components/Icon";
 import Modal from "../components/Modal";
 
@@ -28,7 +29,10 @@ export default function BillingSection() {
     if (returned) toast("Payment received. Your plan switches on as soon as PayFast confirms it.", "ok");
     const load = async () => {
       const r = await api<Billing>("/api/billing").catch(() => null);
-      if (r) setB(r);
+      if (r) {
+        setB(r);
+        trackNewPayments(r.payments); // Google Ads purchase conversion (cookie consent only, each payment once)
+      }
       // PayFast confirms in the background; check a few times after coming back from checkout
       if (returned && r?.plan === "free" && tries++ < 10) timer = window.setTimeout(load, 3000);
       else if (returned && r && r.plan !== "free") reloadMe();
