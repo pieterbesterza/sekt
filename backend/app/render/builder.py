@@ -31,6 +31,9 @@ class RenderSpec:
     ass_path: Path | None = None
     stab_paths: dict[str, Path] = field(default_factory=dict)  # segment id -> vidstab transforms
     aspect_override: str | None = None
+    # segment id -> [(seconds into the segment's output, subject x 0..1)]: the crop pans with the subject
+    tracks: dict[str, list[tuple[float, float]]] = field(default_factory=dict)
+    logo_path: Path | None = None  # brand kit logo for the watermark
 
 
 @dataclass
@@ -74,8 +77,19 @@ def _atempo(speed: float) -> list[str]:
     return out
 
 
-def _frame(src: Source, W: int, H: int, mode: str, fx: float, fy: float, tag: str = "0") -> str:
-    """Filter chain that turns a source frame into exactly WxH."""
+def track_expr(points: list[tuple[float, float]]) -> str:
+    """ffmpeg expression for the subject's x position over time t: straight lines between the tracked points."""
+    pts = sorted(points)
+    expr = f"{pts[-1][1]:.4f}"
+    for (t0, x0), (t1, x1) in reversed(list(zip(pts, pts[1:]))):
+        span = max(1e-3, t1 - t0)
+        expr = f"if(lt(t,{t1:.3f}),{x0:.4f}+({x1 - x0:.4f})*(t-{t0:.3f})/{span:.3f},{expr})"
+    return f"if(lt(t,{pts[0][0]:.3f}),{pts[0][1]:.4f},{expr})"
+
+
+def _frame(src: Source, W: int, H: int, mode: str, fx: float, fy: float, tag: str = "0",
+           track: list[tuple[float, float]] | None = None) -> str:
+    """Filter chain that turns a source frame into exactly WxH (following a tracked subject when given)."""
     R = W / H
     sa = src.width / src.height if src.width and src.height else R
     if abs(sa - R) < 0.02:
@@ -87,8 +101,9 @@ def _frame(src: Source, W: int, H: int, mode: str, fx: float, fy: float, tag: st
     if mode == "center":
         fx, fy = 0.5, 0.5
     if sa > R:  # source is wider: crop the sides, follow the subject horizontally
+        x = track_expr(track) if (track and mode == "subject") else f"{fx:.4f}"
         crop = (f"crop=w='trunc(ih*{R:.6f}/2)*2':h='trunc(ih/2)*2':"
-                f"x='max(0,min(iw-ow,{fx:.4f}*iw-ow/2))':y=0")
+                f"x='max(0,min(iw-ow,({x})*iw-ow/2))':y=0")
     else:  # source is taller: crop top/bottom, keep faces in the upper part of the frame
         crop = (f"crop=w='trunc(iw/2)*2':h='trunc(iw/{R:.6f}/2)*2':x=0:"
                 f"y='max(0,min(ih-oh,{fy:.4f}*ih-oh*0.42))'")
@@ -111,6 +126,13 @@ def color_filter(plan: EditPlan) -> str:
                    "eq=brightness=0.02:saturation=1.12"],
         "moody": ["colorbalance=rs=-0.02:bs=0.06:rm=0.02:bm=-0.02", "eq=brightness=-0.04:contrast=1.14:saturation=0.8",
                   "vignette=PI/4"],
+        # blockbuster look: teal shadows, warm skin and highlights
+        "teal_orange": ["colorbalance=rs=-0.10:gs=0.0:bs=0.10:rm=-0.02:bm=0.02:rh=0.10:gh=0.03:bh=-0.10",
+                        "eq=contrast=1.10:saturation=1.12"],
+        # faded film: lifted blacks, softer colour, warm cast
+        "vintage": ["curves=preset=vintage", "eq=contrast=0.94:saturation=0.82:brightness=0.02", "vignette=PI/5"],
+        # bold colour that leaves skin tones alone
+        "vibrant": ["vibrance=intensity=0.45", "eq=contrast=1.06:saturation=1.08"],
     }
     parts.extend(presets.get(c.preset, []))
     if abs(c.warmth) > 1e-3:
@@ -157,7 +179,7 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
         else:
             if abs(seg.speed - 1.0) > 1e-3:
                 chain.append(f"setpts=PTS/{seg.speed:.4f}")
-            chain.append(_frame(src, W, H, plan.reframe.mode, fx, fy, str(i)))
+            chain.append(_frame(src, W, H, plan.reframe.mode, fx, fy, str(i), spec.tracks.get(seg.id)))
         # fps again after the timestamp reset: xfade needs a declared constant frame rate on every input
         chain += [f"fps={fps}", "setsar=1", "format=yuv420p", f"trim=duration={dur:.3f}", "setpts=PTS-STARTPTS",
                   f"fps={fps}"]
@@ -198,9 +220,22 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
         post.append(cf)
     if spec.ass_path:
         post.append(f"ass=filename='{spec.ass_path}'")
-    post.append(f"fade=t=out:st={max(0.0, total - 0.4):.3f}:d=0.4")
-    post.append("format=yuv420p")
-    graph.append("[vj]" + ",".join(post) + "[vout]")
+    finish = [f"fade=t=out:st={max(0.0, total - 0.4):.3f}:d=0.4", "format=yuv420p"]
+    wm = plan.watermark
+    logo_input = None
+    if wm.enabled and spec.logo_path is not None:
+        logo_input = n + (1 if spec.music_path is not None else 0)
+        lw = int(min(W, H) * {"s": 0.16, "m": 0.22, "l": 0.30}[wm.size]) // 2 * 2
+        mx, my = int(W * 0.04), int(H * (0.05 if H > W else 0.05))
+        # stay out of the Shorts/TikTok side buttons and bottom captions on vertical video
+        pos = {"tl": (f"{mx}", f"{my}"), "tr": (f"W-w-{mx}", f"{my}"),
+               "bl": (f"{mx}", f"H-h-{int(H * (0.22 if H > W else 0.06))}"),
+               "br": (f"W-w-{int(W * (0.16 if H > W else 0.04))}", f"H-h-{int(H * (0.22 if H > W else 0.06))}")}[wm.position]
+        graph.append("[vj]" + (",".join(post) if post else "null") + "[vpre]")
+        graph.append(f"[{logo_input}:v]scale={lw}:-2,format=rgba,colorchannelmixer=aa={wm.opacity:.2f}[logo]")
+        graph.append(f"[vpre][logo]overlay={pos[0]}:{pos[1]}:shortest=1," + ",".join(finish) + "[vout]")
+    else:
+        graph.append("[vj]" + ",".join(post + finish) + "[vout]")
 
     # ---- audio finishing: cleanup, music with ducking, loudness
     speech = ["highpass=f=70"]
@@ -238,6 +273,8 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
     else:
         venc = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "27", "-g", str(fps)]
         aenc = ["-c:a", "aac", "-b:a", "128k"]
+    if logo_input is not None:  # after the music input, matching the index used in the graph
+        args += ["-loop", "1", "-i", str(spec.logo_path)]
     args += ["-filter_complex", ";".join(graph), "-map", "[vout]", "-map", "[aout]", *venc,
              "-pix_fmt", "yuv420p", "-r", str(fps), *aenc, "-ar", "48000", "-t", f"{total:.3f}",
              "-movflags", "+faststart", str(out_path)]

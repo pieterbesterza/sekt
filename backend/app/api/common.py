@@ -85,6 +85,7 @@ def export_out(e: dict, project_name: str = "") -> dict:
         "height": e.get("height", 0), "size_bytes": e.get("size_bytes", 0),
         "render_seconds": e.get("render_seconds", 0), "created_at": e.get("created_at"), "job_id": e.get("job_id"),
         "file": media_url("xfile", e["id"], e["uid"]) if done else None,
+        "share_token": e.get("share_token"),
         "watch": media_url("xwatch", e["id"], e["uid"]) if done else None,
         "thumb": media_url("xthumb", e["id"], e["uid"]) if done and e.get("thumb_key") else None,
     }

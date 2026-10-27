@@ -1,0 +1,106 @@
+"""Hands-on editing, transcript, brand kit and share links (API level)."""
+from __future__ import annotations
+
+import subprocess
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import services
+from app.config import PRIVACY_VERSION, TERMS_VERSION, settings
+from app.main import create_app
+from app.security import limiter
+from app.store import ASSETS, EXPORTS, SqliteStore, db, now_iso
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch, index):
+    monkeypatch.setattr(services, "project_index", lambda assets: index)
+    monkeypatch.setattr(services, "beats_for", lambda pid, t: [])
+    app = create_app(workers=False, store=SqliteStore(tmp_path / "t.db"))
+    with TestClient(app) as c:
+        yield c
+    limiter.reset()
+
+
+def user(c, uid):
+    h = {"Authorization": f"Bearer test:{uid}:{uid}@example.com"}
+    c.get("/api/me", headers=h)
+    c.post("/api/consent", headers=h, json={"accept_terms": True, "accept_privacy": True,
+                                            "terms_version": TERMS_VERSION, "privacy_version": PRIVACY_VERSION})
+    return h
+
+
+def edited_project(c, h, uid, index):
+    pid = c.post("/api/projects", headers=h, json={"name": "Clip test"}).json()["id"]
+    for aid in index.assets:
+        db().put(ASSETS, aid, {"uid": uid, "project_id": pid, "filename": f"{aid}.mp4", "status": "ready",
+                               "kind": "video", "original_key": "x", "created_at": now_iso()})
+    assert c.post(f"/api/projects/{pid}/style", headers=h, json={"style": "talking"}).status_code == 200
+    return pid
+
+
+def test_direct_edits_make_free_undoable_versions(client, index):
+    h = user(client, "ed")
+    pid = edited_project(client, h, "ed", index)
+    n_before = len(client.get(f"/api/projects/{pid}", headers=h).json()["plan"]["segments"])
+    r = client.post(f"/api/projects/{pid}/edit", headers=h, json={"ops": [{"op": "split", "at": 1.0}],
+                                                                  "label": "Split clip 1"})
+    assert r.status_code == 200, r.text
+    assert r.json()["current_version"] == 2 and r.json()["messages"][0]["data"]["source"] == "manual"
+    st = client.get(f"/api/projects/{pid}", headers=h).json()
+    assert len(st["plan"]["segments"]) == n_before + 1
+    r = client.post(f"/api/projects/{pid}/edit", headers=h, json={"ops": [{"op": "delete", "segments": [1]}]})
+    assert r.status_code == 200 and r.json()["current_version"] == 3
+    # only editing ops are allowed here, and impossible edits explain themselves
+    assert client.post(f"/api/projects/{pid}/edit", headers=h,
+                       json={"ops": [{"op": "assemble", "target_seconds": 9}]}).status_code == 400
+    assert client.post(f"/api/projects/{pid}/edit", headers=h,
+                       json={"ops": [{"op": "split", "at": 9999}]}).status_code == 400
+
+
+def test_transcript_and_caption_fixes(client, index):
+    h = user(client, "tx")
+    pid = edited_project(client, h, "tx", index)
+    words = client.get(f"/api/projects/{pid}/transcript", headers=h).json()["words"]
+    assert words and {"text", "start", "end", "asset_id", "t"} <= set(words[0])
+    w = words[0]
+    r = client.post(f"/api/projects/{pid}/edit", headers=h, json={
+        "ops": [{"op": "fix_caption", "asset_id": w["asset_id"], "t": w["t"], "text": "Howdy"}], "label": "Fixed"})
+    assert r.status_code == 200
+    again = client.get(f"/api/projects/{pid}/transcript", headers=h).json()["words"]
+    assert again[0]["text"] == "Howdy" and again[0]["fixed"]
+    # text-based cutting: removing a word's span shortens the video
+    total = client.get(f"/api/projects/{pid}", headers=h).json()["total_duration"]
+    cut = {"op": "cut_range", "start": again[1]["start"], "end": again[2]["end"]}
+    assert client.post(f"/api/projects/{pid}/edit", headers=h, json={"ops": [cut]}).status_code == 200
+    assert client.get(f"/api/projects/{pid}", headers=h).json()["total_duration"] < total
+
+
+def test_brand_logo_and_colour(client, tmp_path):
+    h = user(client, "br")
+    png = tmp_path / "logo.png"
+    subprocess.run([settings.ffmpeg, "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=0x88C5EC:s=400x120",
+                    "-frames:v", "1", str(png)], check=True)
+    r = client.post("/api/brand/logo", headers=h, files={"file": ("logo.png", png.read_bytes(), "image/png")})
+    assert r.status_code == 200 and r.json()["logo"].startswith("/api/m/blogo/br?")
+    assert client.get(r.json()["logo"]).status_code == 200  # the signed link serves it
+    bad = client.post("/api/brand/logo", headers=h, files={"file": ("x.png", b"not an image", "image/png")})
+    assert bad.status_code == 415
+    assert client.put("/api/brand", headers=h, json={"color": "#88c5ec"}).json()["color"] == "#88C5EC"
+    assert client.put("/api/brand", headers=h, json={"color": "blue"}).status_code == 422
+    assert client.delete("/api/brand/logo", headers=h).json()["logo"] is None
+
+
+def test_share_links_can_be_watched_and_revoked(client):
+    h = user(client, "sh")
+    db().put(EXPORTS, "e1", {"uid": "sh", "project_id": "p1", "version": 1, "preset": "tiktok", "status": "done",
+                             "key": "x.mp4", "created_at": now_iso(), "job_id": ""})
+    assert client.post("/api/exports/e1/share", headers=user(client, "other")).status_code == 404  # not yours
+    token = client.post("/api/exports/e1/share", headers=h).json()["token"]
+    assert client.post("/api/exports/e1/share", headers=h).json()["token"] == token  # same link again
+    pub = client.get(f"/api/share/{token}")  # no sign-in needed
+    assert pub.status_code == 200 and pub.json()["video"].startswith("/api/m/xwatch/e1?")
+    client.delete("/api/exports/e1/share", headers=h)
+    assert client.get(f"/api/share/{token}").status_code == 404
+    assert client.get("/api/share/nonsense-token").status_code == 404

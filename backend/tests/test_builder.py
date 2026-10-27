@@ -51,7 +51,7 @@ def test_vertical_crop_follows_face(index):
     cmd = build(p, index, sources(index), RenderSpec(short_side=540), Path("/o.mp4"))
     graph = cmd.args[cmd.args.index("-filter_complex") + 1]
     assert "crop=w='trunc(ih*0.562500/2)*2'" in graph
-    assert "0.7000*iw-ow/2" in graph  # clip2 has its face at x=0.7
+    assert "(0.7000)*iw-ow/2" in graph  # clip2 has its face at x=0.7
     assert "scale=540:960" in graph
 
 
@@ -164,3 +164,66 @@ def test_every_style_builds_a_valid_edit(index):
         assert plan.segments, sid
         assert plan.reframe.aspect == st.aspect, sid
     assert has_speech(index)
+
+
+def test_new_colour_looks_render(index):
+    for look, needle in (("teal_orange", "colorbalance=rs=-0.10"), ("vintage", "curves=preset=vintage"),
+                         ("vibrant", "vibrance=intensity")):
+        p = plan3()
+        p.color.preset = look
+        graph = build(p, index, sources(index), RenderSpec(), Path("/o.mp4")).args
+        assert needle in graph[graph.index("-filter_complex") + 1], look
+
+
+def test_crop_pans_with_a_tracked_subject(index):
+    from app.render.builder import track_expr
+    expr = track_expr([(0.0, 0.3), (1.0, 0.5), (2.0, 0.7)])
+    assert expr.startswith("if(lt(t,0.000),0.3000,") and "0.5000" in expr and expr.count("if(") == 3
+    p = plan3()
+    p.reframe.aspect = "9:16"
+    spec = RenderSpec(tracks={p.segments[0].id: [(0.0, 0.3), (2.0, 0.7)]})
+    graph = build(p, index, sources(index), spec, Path("/o.mp4")).args
+    assert "if(lt(t,2.000),0.3000+(0.4000)*(t-0.000)/2.000" in graph[graph.index("-filter_complex") + 1]
+
+
+def test_watermark_overlays_the_brand_logo(index):
+    p = plan3()
+    p.watermark.enabled, p.watermark.position = True, "bl"
+    cmd = build(p, index, sources(index), RenderSpec(logo_path=Path("/brand/logo.png")), Path("/o.mp4"))
+    graph = cmd.args[cmd.args.index("-filter_complex") + 1]
+    assert "colorchannelmixer=aa=0.85[logo]" in graph and "[vpre][logo]overlay=" in graph
+    assert cmd.args[cmd.args.index("/brand/logo.png") - 2:cmd.args.index("/brand/logo.png")] == ["1", "-i"]
+    # no logo in the brand kit: the plan's watermark is ignored rather than failing
+    graph = build(p, index, sources(index), RenderSpec(), Path("/o.mp4")).args
+    assert "[logo]" not in graph[graph.index("-filter_complex") + 1]
+
+
+def test_pop_captions_and_corrections(index):
+    p = plan3()
+    p.captions.enabled, p.captions.style = True, "pop"
+    ass = build_ass(p, index, 1080, 1920)
+    assert r"\fscx70\fscy70\t(0,90,\fscx112\fscy112)" in ass
+    from app.render.captions import output_word_refs
+    w = output_word_refs(p, index)[0]
+    p2 = apply_ops(p, parse_ops([{"op": "fix_caption", "asset_id": w["asset_id"], "t": w["t"], "text": "SEKT"}]),
+                   Context(index))
+    refs = output_word_refs(p2, index)
+    assert refs[0]["text"] == "SEKT" and refs[0]["fixed"] and refs[0]["original"] == w["original"]
+    assert output_words(p2, index)[0][0] == "SEKT"
+    p3 = apply_ops(p2, parse_ops([{"op": "fix_caption", "asset_id": w["asset_id"], "t": w["t"], "text": ""}]),
+                   Context(index))
+    assert len(p3.captions.corrections) == 1 and output_words(p3, index)[0][0] != "SEKT"  # hidden, not duplicated
+
+
+def test_hook_split_and_watermark_ops(index):
+    p = plan3()
+    total = p.total_duration()
+    p2 = apply_ops(p, parse_ops([{"op": "split", "at": 1.0}]), Context(index))
+    assert len(p2.segments) == len(p.segments) + 1 and abs(p2.total_duration() - total) < 0.05
+    with pytest.raises(Exception):
+        apply_ops(p, parse_ops([{"op": "split", "at": 999}]), Context(index))
+    ctx = Context(index)
+    p3 = apply_ops(p, parse_ops([{"op": "hook"}]), ctx)
+    assert sorted(s.id for s in p3.segments) == sorted(s.id for s in p.segments) and ctx.notes
+    p4 = apply_ops(p, parse_ops([{"op": "watermark", "position": "tl", "size": "l"}]), Context(index))
+    assert p4.watermark.enabled and p4.watermark.position == "tl" and p4.watermark.size == "l"

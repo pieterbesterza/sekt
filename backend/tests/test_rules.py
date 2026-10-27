@@ -61,3 +61,35 @@ def test_parse_time():
     assert parse_time("1:02.5") == 62.5
     assert parse_time("12s") == 12
     assert parse_time("abc") is None
+
+
+@pytest.mark.parametrize("msg,expected", [
+    ("captions at the top", [{"op": "captions", "enabled": True, "position": "top"}]),
+    ("move the subtitles to the middle", [{"op": "captions", "enabled": True, "position": "middle"}]),
+    ("pop captions", [{"op": "captions", "enabled": True, "style": "pop"}]),
+    ("tiktok captions", [{"op": "captions", "enabled": True, "style": "pop"}]),
+    ("louder music", [{"op": "music", "volume": 0.65}]),
+    ("make the music quieter", [{"op": "music", "volume": 0.15}]),
+    ("add some chill music", [{"op": "music", "mood": "chill"}]),
+    ("speed it up", [{"op": "speed", "factor": 1.25}]),
+    ("slow motion", [{"op": "speed", "factor": 0.5}]),
+    ("remove the title", [{"op": "remove_text", "kind": "title"}]),
+    ("zoom transitions", [{"op": "transition", "type": "zoom"}]),
+    ("dip to black", [{"op": "transition", "type": "dip_black"}]),
+    ("start with the best moment", [{"op": "hook"}]),
+    ("add my logo", [{"op": "watermark", "enabled": True}]),
+    ("remove the watermark", [{"op": "watermark", "enabled": False}]),
+    ("vintage look", [{"op": "color", "preset": "vintage"}]),
+    ("teal and orange", [{"op": "color", "preset": "teal_orange"}]),
+    ("make it vibrant", [{"op": "color", "preset": "vibrant"}]),
+])
+def test_editing_upgrade_rules(msg, expected):
+    res = try_rules(msg, 3)
+    assert res is not None and res.ops == expected, (msg, res and res.ops)
+
+
+def test_quoted_titles_keep_their_capitals():
+    res = try_rules('add a title "Summer Sale 2026"', 3)
+    assert res.ops == [{"op": "remove_text", "kind": "title"}, {"op": "add_text", "kind": "title", "text": "Summer Sale 2026"}]
+    res = try_rules("end card 'Follow for more'", 3)
+    assert res.ops == [{"op": "add_text", "kind": "end_card", "text": "Follow for more", "at": "end"}]

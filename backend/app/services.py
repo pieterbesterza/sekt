@@ -166,6 +166,32 @@ def _music_path(project_id: str, track: str | None) -> Path | None:
     return music.path_for(track)
 
 
+def subject_tracks(plan: EditPlan, index, sources: dict, out_aspect: float, ctx) -> dict:
+    """For vertical (narrower) crops in subject mode: follow the main face through each clip that has one."""
+    tracks: dict = {}
+    if plan.reframe.mode != "subject":
+        return tracks
+    for seg in plan.segments:
+        src = sources.get(seg.asset_id)
+        a = index.assets.get(seg.asset_id)
+        if not src or src.kind != "video" or not a or not src.width or not src.height:
+            continue
+        if src.width / src.height <= out_aspect + 0.02:
+            continue  # nothing is cropped from the sides
+        if not any(sh.faces > 0.2 for sh in a.shots_in(seg.start, seg.end)):
+            continue  # analysis saw no face here: keep the static framing
+        try:
+            pts = an.track_subject(Path(src.path), seg.start, seg.src_duration)
+        except Exception:  # noqa: BLE001 - tracking is a nicety; the static crop is the fallback
+            log.exception("subject tracking failed for %s", seg.id)
+            continue
+        if pts:
+            tracks[seg.id] = [(round(t / seg.speed, 3), x) for t, x in pts]
+        if ctx.canceled():
+            break
+    return tracks
+
+
 def render(ctx: jobs.JobContext, plan: EditPlan, *, quality: str, out_key: str, short_side: int,
            aspect_override: str | None = None, fps: int = 30) -> dict:
     t_start = time.monotonic()
@@ -192,6 +218,11 @@ def render(ctx: jobs.JobContext, plan: EditPlan, *, quality: str, out_key: str, 
         W, H = builder.output_dims(plan, index, short_side, aspect_override)
         spec = builder.RenderSpec(short_side=short_side, fps=fps, quality=quality, music_path=music_path,
                                   aspect_override=aspect_override)
+        if plan.watermark.enabled:  # the brand kit logo, when the user has one
+            logo_key = f"users/{ctx.uid}/brand/logo.png"
+            if storage.exists(logo_key):
+                spec.logo_path = storage.local_path(logo_key)
+        spec.tracks = subject_tracks(plan, index, sources, W / H, ctx)
         if plan.captions.enabled or plan.texts:
             ass = work / "overlay.ass"
             ass.write_text(build_ass(plan, index, W, H), encoding="utf-8")

@@ -137,8 +137,13 @@ def _clause(c: str, res: PlannerResult) -> bool:
         (r"(make it |a bit |slightly |more )*(warmer|warm)( colou?rs?| tones?| look)?", {"preset": "warm"}),
         (r"(make it |a bit |slightly |more )*(cooler|cool|colder)( colou?rs?| tones?| look)?", {"preset": "cool"}),
         (r"(make it )?(black and white|b&w|b/w|monochrome|grayscale|greyscale)", {"preset": "bw"}),
-        (r"(make it |a )?(film look|filmic|cinematic colou?rs?|vintage( look)?)", {"preset": "film"}),
-        (r"(make it )?(more )?(punchy|punchier|vibrant|more vivid|vivid)( colou?rs?)?", {"preset": "punchy"}),
+        (r"(make it |a )?(film look|filmic|cinematic colou?rs?)", {"preset": "film"}),
+        (r"(make it |a |give it a )?(vintage|retro|faded|old film|old school)( look| colou?rs?| feel)?",
+         {"preset": "vintage"}),
+        (r"(make it |a |give it a )?(teal and orange|teal & orange|orange and teal|blockbuster|hollywood|movie)"
+         r"( look| colou?rs?| grade)?", {"preset": "teal_orange"}),
+        (r"(make it )?(more )?(vibrant|more vivid|vivid|colou?rful|more colou?rful)( colou?rs?)?", {"preset": "vibrant"}),
+        (r"(make it )?(more )?(punchy|punchier)( colou?rs?)?", {"preset": "punchy"}),
         (r"(make it )?(golden( hour)?)( look)?", {"preset": "golden"}),
         (r"(make it )?(moody|dark and moody)( look)?", {"preset": "moody"}),
         (r"(reset|remove|no) (the )?(colou?r|grade|grading|filter)( grade| grading)?|original colou?rs?",
@@ -148,6 +153,8 @@ def _clause(c: str, res: PlannerResult) -> bool:
         if re.fullmatch(pat, lc):
             res.ops.append({"op": "color", **op})
             return True
+    if _clause_extra(c, lc, res):
+        return True
     if re.fullmatch(r"(make it )?(a bit |slightly |much )?(brighter|lighter)", lc):
         res.ops.append({"op": "color", "brightness": 0.08, "relative": True})
         return True
@@ -249,3 +256,86 @@ def try_rules(message: str, n_segments: int) -> PlannerResult | None:
         # e.g. "add captions and export for tiktok": apply the edits, then export
         res.action["after_ops"] = True
     return res
+
+
+def _quoted(c: str, pattern: str) -> str | None:
+    """Text in quotes after `pattern` in the ORIGINAL clause (titles keep their capitals)."""
+    m = re.fullmatch(pattern + r"\s*[\"“'‘](.+?)[\"”'’]\s*", c.strip(), flags=re.I)
+    return m.group(1).strip() if m else None
+
+
+def _clause_extra(c: str, lc: str, res: PlannerResult) -> bool:
+    """Instant edits added in the editing upgrade: captions position and pop style, music level, speed, titles,
+    transitions, the hook and the brand watermark."""
+    m = re.fullmatch(r"(?:move |put |place )?(?:the )?(?:captions|subtitles|subs) (?:at |to |on |in )?(?:the )?"
+                     r"(top|middle|centre|center|bottom)(?: of the (?:screen|video|frame))?", lc)
+    if m:
+        pos = {"centre": "middle", "center": "middle"}.get(m.group(1), m.group(1))
+        res.ops.append({"op": "captions", "enabled": True, "position": pos})
+        return True
+    if re.fullmatch(r"(?:use |add |switch to |make (?:them|the captions) )?(?:pop|tiktok|animated|bouncy|popping)"
+                    r"(?: style)?(?: captions| subtitles| subs)?", lc):
+        res.ops.append({"op": "captions", "enabled": True, "style": "pop"})
+        return True
+    if re.fullmatch(r"(?:make the |turn (?:up|the) )?music (?:a bit |much )?(?:louder|up)|(?:louder|turn up the) music", lc):
+        res.ops.append({"op": "music", "volume": 0.65})
+        return True
+    if re.fullmatch(r"(?:make the |turn (?:down|the) )?music (?:a bit |much )?(?:quieter|softer|lower|down)"
+                    r"|(?:quieter|softer|lower|turn down the) music", lc):
+        res.ops.append({"op": "music", "volume": 0.15})
+        return True
+    m = re.fullmatch(r"add (?:some |a |an )?(upbeat|happy|energetic|chill|calm|relaxed|cinematic|epic|emotional|lofi)?"
+                     r" ?(?:background )?(?:music|track|song|soundtrack)", lc)
+    if m:
+        res.ops.append({"op": "music", "mood": m.group(1) or "upbeat"})
+        return True
+    if re.fullmatch(r"(?:speed (?:it|this|everything) up|make it faster|faster|speed up|1\.5x(?: speed)?)", lc):
+        res.ops.append({"op": "speed", "factor": 1.25})
+        return True
+    if re.fullmatch(r"(?:2x|double)(?: speed)?|twice as fast", lc):
+        res.ops.append({"op": "speed", "factor": 2.0})
+        return True
+    if re.fullmatch(r"(?:slow (?:it|this|everything) down|make it slower|slower|slow down)", lc):
+        res.ops.append({"op": "speed", "factor": 0.8})
+        return True
+    if re.fullmatch(r"(?:make it |in )?slow ?mo(?:tion)?", lc):
+        res.ops.append({"op": "speed", "factor": 0.5})
+        return True
+    if re.fullmatch(r"(?:normal|original|regular) speed|reset (?:the )?speed", lc):
+        res.ops.append({"op": "speed", "factor": 1.0})
+        return True
+    if re.fullmatch(r"(?:remove|delete|drop|take out|no) (?:the )?(?:title|titles|title card)", lc):
+        res.ops.append({"op": "remove_text", "kind": "title"})
+        return True
+    if re.fullmatch(r"(?:remove|delete|drop|no) (?:the )?end ?card", lc):
+        res.ops.append({"op": "remove_text", "kind": "end_card"})
+        return True
+    text = _quoted(c, r"(?:please )?(?:add |put |use )?(?:an? )?end ?card(?: that says| saying| reading|:)?")
+    if text:
+        res.ops.append({"op": "add_text", "kind": "end_card", "text": text[:120], "at": "end"})
+        return True
+    text = _quoted(c, r"(?:please )?(?:add |put |use |change the title to |set the title to )?(?:an? )?"
+                      r"(?:title|heading)?(?: card)?(?: at the (?:start|beginning))?(?: that says| saying| reading|:)?")
+    if text and re.search(r"title|heading", lc):
+        res.ops.append({"op": "remove_text", "kind": "title"})
+        res.ops.append({"op": "add_text", "kind": "title", "text": text[:120]})
+        return True
+    transitions = [(r"zoom(?:ing)?", "zoom"), (r"(?:dip|fade)s? (?:to|through) black|black fades?", "dip_black"),
+                   (r"(?:white )?flash(?:es)?|(?:dip|fade)s? to white", "dip_white"), (r"slides?|sliding", "slide"),
+                   (r"wipes?", "wipe")]
+    for pat, kind in transitions:
+        if re.fullmatch(r"(?:use |add |with )?(?:" + pat + r")(?: transitions?)?(?: between(?: the)? clips)?", lc):
+            res.ops.append({"op": "transition", "type": kind})
+            return True
+    if re.fullmatch(r"(?:start|open|begin|lead) with (?:the |my )?(?:best|strongest|most exciting) (?:moment|shot|part|bit|clip)"
+                    r"|(?:add a |make a )?hook(?: first| at the start)?|best (?:moment|shot) first", lc):
+        res.ops.append({"op": "hook"})
+        return True
+    if re.fullmatch(r"(?:add|put|show|use) (?:my|the|our) (?:brand )?logo(?: watermark)?(?: on (?:it|the video))?"
+                    r"|(?:add a )?watermark(?: it| the video)?", lc):
+        res.ops.append({"op": "watermark", "enabled": True})
+        return True
+    if re.fullmatch(r"(?:remove|hide|no|drop) (?:my |the |our )?(?:brand )?(?:logo|watermark)", lc):
+        res.ops.append({"op": "watermark", "enabled": False})
+        return True
+    return False

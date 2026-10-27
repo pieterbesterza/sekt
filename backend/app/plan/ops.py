@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from . import auto
 from .footage import FootageIndex
-from .schema import EditPlan, Segment, TextItem
+from .schema import CaptionFix, EditPlan, Segment, TextItem
 
 SegRef = Union[str, int]
 
@@ -141,7 +141,7 @@ class Reframe(Op):
 class CaptionsOp(Op):
     op: Literal["captions"]
     enabled: bool | None = None
-    style: Literal["bold", "clean", "boxed", "karaoke", "minimal"] | None = None
+    style: Literal["bold", "clean", "boxed", "karaoke", "minimal", "pop"] | None = None
     color: str | None = None
     highlight: str | None = None
     size: Literal["s", "m", "l", "xl"] | None = None
@@ -207,7 +207,7 @@ class AudioOp(Op):
 
 class ColorOp(Op):
     op: Literal["color"]
-    preset: Literal["none", "natural", "warm", "cool", "bw", "film", "punchy", "golden", "moody"] | None = None
+    preset: Literal["none", "natural", "warm", "cool", "bw", "film", "punchy", "golden", "moody", "teal_orange", "vintage", "vibrant"] | None = None
     brightness: float | None = Field(None, ge=-0.5, le=0.5)
     contrast: float | None = Field(None, ge=0.5, le=2)
     saturation: float | None = Field(None, ge=0, le=3)
@@ -225,16 +225,44 @@ class Length(Op):
     seconds: float = Field(ge=2, le=1800)
 
 
+class Hook(Op):
+    """Open with the strongest moment: move the best-scoring clip to the front."""
+    op: Literal["hook"]
+
+
+class Split(Op):
+    """Cut a clip in two at an output time (seconds into the video)."""
+    op: Literal["split"]
+    at: float = Field(gt=0)
+
+
+class FixCaption(Op):
+    """Correct (or hide, with empty text) one transcript word in the captions."""
+    op: Literal["fix_caption"]
+    asset_id: str
+    t: float = Field(ge=0)
+    text: str = Field("", max_length=60)
+
+
+class WatermarkOp(Op):
+    op: Literal["watermark"]
+    enabled: bool = True
+    position: Literal["tl", "tr", "bl", "br"] | None = None
+    size: Literal["s", "m", "l"] | None = None
+
+
 AnyOp = Annotated[Union[
     Assemble, SetSegments, SelectBest, Trim, CutRange, KeepRange, CutSource, CutText, RemoveFillers,
     RemoveSilences, Reorder, Move, Swap, Replace, Insert, Duplicate, Delete, Reframe, CaptionsOp, AddText,
-    UpdateText, RemoveText, TransitionOp, MusicOp, Speed, AudioOp, ColorOp, Stabilize, Length,
+    UpdateText, RemoveText, TransitionOp, MusicOp, Speed, AudioOp, ColorOp, Stabilize, Length, Hook, Split,
+    FixCaption, WatermarkOp,
 ], Field(discriminator="op")]
 
 OpsAdapter = TypeAdapter(list[AnyOp])
 
 STRUCTURAL = {"assemble", "set_segments", "select_best", "trim", "cut_range", "keep_range", "cut_source",
-              "cut_text", "reorder", "move", "swap", "replace", "insert", "duplicate", "delete", "speed"}
+              "cut_text", "reorder", "move", "swap", "replace", "insert", "duplicate", "delete", "speed", "hook",
+              "split"}
 
 
 class OpError(ValueError):
@@ -565,6 +593,46 @@ def _length(p: EditPlan, op: Length, ctx: Context) -> None:
     p.target_duration = op.seconds
 
 
+def _hook(p: EditPlan, op: Hook, ctx: Context) -> None:
+    if len(p.segments) < 2:
+        return
+    best = max(p.segments, key=lambda s: auto.segment_score(ctx.index, s))
+    if p.segments[0] is best:
+        ctx.notes.append("the strongest shot already opens the video")
+        return
+    p.segments.remove(best)
+    p.segments.insert(0, best)
+    ctx.notes.append(f"opened with the strongest shot ({ctx.index.get(best.asset_id).name})")
+
+
+def _split(p: EditPlan, op: Split, ctx: Context) -> None:
+    for i, (s, t0) in enumerate(p.timeline()):
+        if t0 < op.at < t0 + s.duration:
+            cut = round(s.start + (op.at - t0) * s.speed, 3)
+            if cut - s.start < 0.15 or s.end - cut < 0.15:
+                raise OpError("too close to the edge of the clip to split there")
+            second = s.model_copy(update={"id": p.new_id(), "start": cut})
+            s.end = cut
+            p.segments.insert(i + 1, second)
+            return
+    raise OpError(f"there's no clip at {op.at:.1f}s to split")
+
+
+def _fix_caption(p: EditPlan, op: FixCaption, ctx: Context) -> None:
+    ctx.index.get(op.asset_id)  # must be a clip of this project
+    fixes = [f for f in p.captions.corrections if not (f.asset_id == op.asset_id and abs(f.t - op.t) < 0.01)]
+    fixes.append(CaptionFix(asset_id=op.asset_id, t=round(op.t, 3), text=op.text.strip()))
+    p.captions.corrections = fixes[-500:]
+
+
+def _watermark(p: EditPlan, op: WatermarkOp, ctx: Context) -> None:
+    p.watermark.enabled = op.enabled
+    if op.position:
+        p.watermark.position = op.position
+    if op.size:
+        p.watermark.size = op.size
+
+
 _APPLY: dict[str, Callable] = {
     "assemble": _assemble, "set_segments": _set_segments, "select_best": _select_best, "trim": _trim,
     "cut_range": _cut_range, "keep_range": _keep_range, "cut_source": _cut_source, "cut_text": _cut_text,
@@ -572,7 +640,8 @@ _APPLY: dict[str, Callable] = {
     "swap": _swap, "replace": _replace, "insert": _insert, "duplicate": _duplicate, "delete": _delete,
     "reframe": _reframe, "captions": _captions, "add_text": _add_text, "update_text": _update_text,
     "remove_text": _remove_text, "transition": _transition, "music": _music, "speed": _speed, "audio": _audio,
-    "color": _color, "stabilize": _stabilize, "length": _length,
+    "color": _color, "stabilize": _stabilize, "length": _length, "hook": _hook, "split": _split,
+    "fix_caption": _fix_caption, "watermark": _watermark,
 }
 
 

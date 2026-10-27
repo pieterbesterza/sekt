@@ -48,7 +48,16 @@ def esc(text: str) -> str:
 # -------------------------------------------------------------- words on the output timeline
 
 def output_words(plan: EditPlan, index: FootageIndex) -> list[tuple[str, float, float]]:
-    words: list[tuple[str, float, float]] = []
+    """(text, output start, output end) for every spoken word in the edit, with the user's corrections applied
+    (a correction with empty text hides the word)."""
+    return [(w["text"], w["start"], w["end"]) for w in output_word_refs(plan, index) if w["text"]]
+
+
+def output_word_refs(plan: EditPlan, index: FootageIndex) -> list[dict]:
+    """Every spoken word in the edit, where it sits in the output and which source word it is (for the transcript
+    editor: corrections are keyed by asset id + source start time)."""
+    fixes = {(f.asset_id, round(f.t, 2)): f.text for f in plan.captions.corrections}
+    words: list[dict] = []
     for seg, t0 in plan.timeline():
         if seg.muted:
             continue
@@ -64,8 +73,12 @@ def output_words(plan: EditPlan, index: FootageIndex) -> list[tuple[str, float, 
             e = t0 + (min(w.e, seg.end) - seg.start) / seg.speed
             if e - s < 0.04:
                 e = s + 0.04
-            words.append((w.w.strip(), s, min(e, seg_end_out)))
-    words.sort(key=lambda x: x[1])
+            original = w.w.strip()
+            text = fixes.get((seg.asset_id, round(w.s, 2)), original)
+            words.append({"text": text, "original": original, "start": round(s, 3), "end": round(min(e, seg_end_out), 3),
+                          "asset_id": seg.asset_id, "t": round(w.s, 3), "segment": seg.id,
+                          "fixed": text != original})
+    words.sort(key=lambda x: x["start"])
     return words
 
 
@@ -129,6 +142,10 @@ def build_ass(plan: EditPlan, index: FootageIndex, width: int, height: int) -> s
         styles.append(_style_line("Cap", font, int(base), ass_color(c.highlight), black,
                                   ass_color("#000000", 0x60), True, 1, max(2, short * 0.005), 1, align, mv,
                                   side, side, secondary=white))
+    elif c.style == "pop":
+        # TikTok-style: one or two big words at a time, the current word in the highlight colour, popping in
+        styles.append(_style_line("Cap", font, int(base * 1.35), white, black, ass_color("#000000", 0x40), True, 1,
+                                  max(3, short * 0.008 * scale), max(1, short * 0.004), align, mv, side, side))
     else:  # minimal
         styles.append(_style_line("Cap", font, int(base * 0.7), white, ass_color("#000000", 0x50),
                                   ass_color("#000000", 0x90), False, 1, max(1, short * 0.002), 1, align,
@@ -168,8 +185,9 @@ def build_ass(plan: EditPlan, index: FootageIndex, width: int, height: int) -> s
 
 
 def _caption_events(c: Captions, words: list, vertical: bool) -> list[tuple[float, float, str, str]]:
-    max_words = {"bold": 3 if vertical else 4, "karaoke": 5, "clean": 7, "boxed": 6, "minimal": 8}[c.style]
-    max_chars = {"bold": 18 if vertical else 26, "karaoke": 30, "clean": 42, "boxed": 36, "minimal": 50}[c.style]
+    max_words = {"bold": 3 if vertical else 4, "karaoke": 5, "clean": 7, "boxed": 6, "minimal": 8, "pop": 2}[c.style]
+    max_chars = {"bold": 18 if vertical else 26, "karaoke": 30, "clean": 42, "boxed": 36, "minimal": 50,
+                 "pop": 14}[c.style]
     hl = ass_color(c.highlight)
     events = []
     chunks = chunk_words(words, max_words, max_chars)
@@ -177,7 +195,7 @@ def _caption_events(c: Captions, words: list, vertical: bool) -> list[tuple[floa
         start = ch[0][1]
         nxt = chunks[i + 1][0][1] if i + 1 < len(chunks) else ch[-1][2] + 0.6
         end = min(ch[-1][2] + 0.35, nxt)
-        texts = [esc(w[0].upper() if c.uppercase and c.style in ("bold", "karaoke", "boxed") else w[0])
+        texts = [esc(w[0].upper() if c.uppercase and c.style in ("bold", "karaoke", "boxed", "pop") else w[0])
                  for w in ch]
         if c.style == "bold":
             # one event per word: the whole line, current word highlighted and popped slightly
@@ -192,6 +210,19 @@ def _caption_events(c: Captions, words: list, vertical: bool) -> list[tuple[floa
                         parts.append(tx)
                 pop = r"{\fad(40,0)}" if j == 0 else ""
                 events.append((ws, we, "Cap", f"{pop}{' '.join(parts)}"))
+        elif c.style == "pop":
+            # each word pops in (scale 70% -> 112% -> 100%) in the highlight colour; earlier words stay white
+            for j, w in enumerate(ch):
+                ws = w[1]
+                we = ch[j + 1][1] if j + 1 < len(ch) else end
+                shown = []
+                for k in range(j + 1):
+                    if k == j:
+                        shown.append(r"{\c" + hl + r"&\fscx70\fscy70\t(0,90,\fscx112\fscy112)"
+                                     r"\t(90,160,\fscx100\fscy100)}" + texts[k] + r"{\r}")
+                    else:
+                        shown.append(texts[k])
+                events.append((ws, we, "Cap", " ".join(shown)))
         elif c.style == "karaoke":
             parts = []
             for j, w in enumerate(ch):

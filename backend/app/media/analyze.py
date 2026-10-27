@@ -113,6 +113,41 @@ def detect_faces(path: Path, duration: float) -> list[tuple[float, float, float,
     return out
 
 
+def track_subject(path: Path, start: float, duration: float, fps: float = 2.0) -> list[tuple[float, float]]:
+    """Where the main face is horizontally (0..1) through one clip range: (seconds from `start`, x), smoothed and
+    with the pan speed limited so the virtual camera moves like an operator, not a jitter. Empty if no face."""
+    import cv2
+
+    cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+    W, H = 320, 180
+    r = ff.run([settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-ss", f"{start:.3f}",
+                "-t", f"{duration:.3f}", "-i", str(path), "-vf",
+                f"fps={fps},scale={W}:{H}:force_original_aspect_ratio=disable,format=gray", "-f", "rawvideo", "-"],
+               timeout=max(60, int(duration * 4)))
+    raw = np.frombuffer(r.stdout, dtype=np.uint8)
+    n = raw.size // (W * H)
+    hits: list[tuple[float, float]] = []
+    for i in range(n):
+        img = raw[i * W * H:(i + 1) * W * H].reshape(H, W)
+        faces = cascade.detectMultiScale(img, scaleFactor=1.15, minNeighbors=5, minSize=(16, 16))
+        if len(faces):
+            x, y, w, h = max(faces, key=lambda f: f[2] * f[3])
+            hits.append(((i + 0.5) / fps, (x + w / 2) / W))
+    if len(hits) < max(2, n // 3):  # a face in under a third of the frames: not worth following
+        return []
+    xs = np.array([x for _, x in hits])
+    ts = [t for t, _ in hits]
+    xs = np.array([float(np.median(xs[max(0, i - 1):i + 2])) for i in range(len(xs))])  # drop one-frame misdetections
+    out = [(0.0, float(xs[0]))]
+    max_step = 0.35  # at most a third of the frame per second
+    for t, x in zip(ts, xs):
+        pt, px = out[-1]
+        dt = max(1e-3, t - pt)
+        step = max(-max_step * dt, min(max_step * dt, x - px))
+        out.append((round(float(t), 3), round(float(px + 0.6 * step), 4)))  # ease towards the face
+    return out[:24]
+
+
 def audio_envelope(path: Path, duration: float, wav_out: Path | None = None) -> tuple[np.ndarray, int]:
     """Mono 16 kHz PCM as float32 (and optionally saved as WAV for whisper)."""
     sr = 16000

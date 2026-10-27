@@ -25,6 +25,8 @@ KINDS = {
     "xwatch": (EXPORTS, lambda d: d.get("key", ""), "video/mp4", False),
     "xfile": (EXPORTS, lambda d: d.get("key", ""), "video/mp4", True),
     "xthumb": (EXPORTS, lambda d: d.get("thumb_key", ""), "image/jpeg", False),
+    "blogo": (USERS, lambda d: f"users/{d['id']}/brand/logo.png" if (d.get("brand") or {}).get("logo_at") else "",
+              "image/png", False),
 }
 
 
@@ -40,7 +42,7 @@ def media(kind: str, doc_id: str, u: str, exp: str, sig: str):
         raise HTTPException(403, "This link has expired. Reload the page.")
     coll, key_fn, ctype, download = KINDS[kind]
     d = db().get(coll, doc_id)
-    if not d or d.get("uid") != u:
+    if not d or d.get("uid", d.get("id") if coll == USERS else None) != u:
         raise HTTPException(404, "Not found")
     key = key_fn(d)
     if not key or not storage.exists(key):

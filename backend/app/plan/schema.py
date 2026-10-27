@@ -11,8 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 Aspect = Literal["source", "16:9", "9:16", "1:1", "4:5"]
 ASPECT_RATIOS: dict[str, float] = {"16:9": 16 / 9, "9:16": 9 / 16, "1:1": 1.0, "4:5": 4 / 5}
 TRANSITIONS = ("cut", "crossfade", "dip_black", "dip_white", "slide", "wipe", "zoom")
-COLOR_PRESETS = ("none", "natural", "warm", "cool", "bw", "film", "punchy", "golden", "moody")
-CAPTION_STYLES = ("bold", "clean", "boxed", "karaoke", "minimal")
+COLOR_PRESETS = ("none", "natural", "warm", "cool", "bw", "film", "punchy", "golden", "moody", "teal_orange", "vintage", "vibrant")
+CAPTION_STYLES = ("bold", "clean", "boxed", "karaoke", "minimal", "pop")
 
 
 class Strict(BaseModel):
@@ -56,12 +56,13 @@ class Reframe(Strict):
 
 class Captions(Strict):
     enabled: bool = False
-    style: Literal["bold", "clean", "boxed", "karaoke", "minimal"] = "bold"
+    style: Literal["bold", "clean", "boxed", "karaoke", "minimal", "pop"] = "bold"
     color: str = "#FFFFFF"
     highlight: str = "#FFE14D"
     size: Literal["s", "m", "l", "xl"] = "m"
     position: Literal["bottom", "middle", "top"] = "bottom"
     uppercase: bool = True
+    corrections: list[CaptionFix] = Field(default_factory=list, max_length=500)
 
     @field_validator("color", "highlight")
     @classmethod
@@ -70,6 +71,21 @@ class Captions(Strict):
         if not (len(v) == 7 and v.startswith("#") and all(c in "0123456789abcdefABCDEF" for c in v[1:])):
             raise ValueError("colours must be #RRGGBB")
         return v.upper()
+
+
+class CaptionFix(Strict):
+    """A corrected word in the captions: the transcript word of `asset_id` that starts at source time `t`."""
+    asset_id: str
+    t: float = Field(ge=0)
+    text: str = Field("", max_length=60)  # empty = hide the word in captions
+
+
+class Watermark(Strict):
+    """The user's brand logo over the video (the image comes from their brand kit at render time)."""
+    enabled: bool = False
+    position: Literal["tl", "tr", "bl", "br"] = "tr"
+    size: Literal["s", "m", "l"] = "m"
+    opacity: float = Field(0.85, ge=0.1, le=1.0)
 
 
 class TextItem(Strict):
@@ -91,7 +107,7 @@ class Music(Strict):
 
 
 class Color(Strict):
-    preset: Literal["none", "natural", "warm", "cool", "bw", "film", "punchy", "golden", "moody"] = "none"
+    preset: Literal["none", "natural", "warm", "cool", "bw", "film", "punchy", "golden", "moody", "teal_orange", "vintage", "vibrant"] = "none"
     brightness: float = Field(0.0, ge=-0.5, le=0.5)
     contrast: float = Field(1.0, ge=0.5, le=2.0)
     saturation: float = Field(1.0, ge=0.0, le=3.0)
@@ -124,6 +140,7 @@ class EditPlan(Strict):
     audio: Audio = Field(default_factory=Audio)
     cleanup: Cleanup = Field(default_factory=Cleanup)
     stabilize: bool = False
+    watermark: Watermark = Field(default_factory=Watermark)
     target_duration: float | None = None
     next_id: int = 1
 
