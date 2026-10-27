@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, timeAgo } from "../api";
 import { useApp } from "../App";
 
-type Overview = { takedowns: any[]; reports: any[]; users: any[]; audit: any[] };
+type Overview = { takedowns: any[]; reports: any[]; users: any[]; audit: any[]; ai?: { free_grants_today: number; free_grants_cap: number; free_spend_today: number; free_budget: number; paid_spend_today: number; paid_budget: number; paid_key_separate: boolean } };
 
 export default function Admin() {
   const { toast } = useApp();
@@ -25,6 +25,14 @@ export default function Admin() {
   return (
     <>
       <div className="topbar"><div className="grow"><h1>Admin</h1><div className="muted">Takedowns, abuse reports, users and the audit log.</div></div></div>
+      {d?.ai && (
+        <div className="stats" style={{ marginBottom: 16 }}>
+          <div className="glass stat"><div className="label">Free credit grants today</div><div className="value">{d.ai.free_grants_today}</div><div className="sub">cap {d.ai.free_grants_cap} a day · 2 per IP</div></div>
+          <div className="glass stat"><div className="label">Free pool AI spend today</div><div className="value">${d.ai.free_spend_today.toFixed(2)}</div><div className="sub">pauses at ${d.ai.free_budget.toFixed(2)}</div></div>
+          <div className="glass stat"><div className="label">Paid pool AI spend today</div><div className="value">${d.ai.paid_spend_today.toFixed(2)}</div><div className="sub">pauses at ${d.ai.paid_budget.toFixed(2)}</div></div>
+          <div className="glass stat"><div className="label">Paid pool key</div><div className="value" style={{ fontSize: 20 }}>{d.ai.paid_key_separate ? "Separate" : "Shared"}</div><div className="sub">{d.ai.paid_key_separate ? "own Anthropic key" : "uses the free key"}</div></div>
+        </div>
+      )}
       <div className="seg-toggle" style={{ marginBottom: 14 }}>
         {(["takedowns", "reports", "users", "audit"] as const).map((t) => (
           <button key={t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>{t} {d ? `(${(d as any)[t].length})` : ""}</button>

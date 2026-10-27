@@ -81,11 +81,16 @@ class Settings:
     strikes_to_suspend: int = 3
 
     # AI
-    # SEKT's own Anthropic key: AI edits are paid for with credits (1 per Sonnet edit, 2 per Opus edit)
-    anthropic_key: str = _env("SEKT_ANTHROPIC_KEY")
+    # SEKT's own Anthropic keys: AI edits are paid for with credits (1 per Sonnet edit, 2 per Opus edit).
+    # Free (sign-up) credits and paid credits run in separate pools, each with its own key and daily budget, so
+    # abuse of free credits can never pause AI for paying users.
+    anthropic_key: str = _env("SEKT_ANTHROPIC_KEY")  # free pool (and paid, until a paid key is set)
+    anthropic_paid_key: str = _env("SEKT_ANTHROPIC_PAID_KEY")
     signup_credits: int = int(_env("SEKT_SIGNUP_CREDITS", "5"))
-    signup_grants_per_day: int = int(_env("SEKT_SIGNUP_GRANTS_PER_DAY", "100"))  # caps free-credit farming
-    ai_daily_budget_usd: float = float(_env("SEKT_AI_DAILY_BUDGET", "3"))  # pauses AI edits for everyone above this
+    signup_grants_per_day: int = int(_env("SEKT_SIGNUP_GRANTS_PER_DAY", "100"))
+    signup_grants_per_ip_per_day: int = int(_env("SEKT_SIGNUP_GRANTS_PER_IP", "2"))
+    free_ai_daily_budget_usd: float = float(_env("SEKT_FREE_AI_DAILY_BUDGET", "0.5"))
+    ai_daily_budget_usd: float = float(_env("SEKT_AI_DAILY_BUDGET", "3"))  # paid pool
     planner: str = _env("SEKT_PLANNER", "claude_cli" if _env("SEKT_BACKEND", "local") == "local" else "credits")
     planner_model: str = _env("SEKT_PLANNER_MODEL", "sonnet")  # for the local claude CLI only
     default_model: str = _env("SEKT_DEFAULT_MODEL", "claude-sonnet-5-5")

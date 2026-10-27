@@ -9,6 +9,13 @@ import { logOut } from "../firebase";
 
 type Usage = { storage_bytes: number; storage_limit: number };
 
+const SIGNUP_NOTE: Record<string, string> = {
+  disposable_email: "Free sign-up credits aren't available for temporary email addresses. Instant edits and styles still work, and you can buy credits or pick a plan.",
+  inbox_already_used: "This email inbox already received free sign-up credits on another account. You can buy credits or pick a plan.",
+  ip_limit: "Free sign-up credits are limited per network each day. Yours will be added on a later visit.",
+  daily_limit: "Today's free sign-up credits have run out. Yours will be added on a later visit.",
+};
+
 export default function Settings() {
   const { me, setMe, models, toast } = useApp();
   const [usage, setUsage] = useState<Usage | null>(null);
@@ -58,7 +65,9 @@ export default function Settings() {
                 <select className="input" value={me.settings.model} onChange={(e) => patch({ model: e.target.value })}>
                   {models.map((m) => <option key={m.id} value={m.id}>{m.label} · {m.credits} credit{m.credits === 1 ? "" : "s"} per edit</option>)}
                 </select>
+                <span className="tiny faint">Free sign-up credits always use Sonnet.</span>
               </label>
+              {me.credits.signup && SIGNUP_NOTE[me.credits.signup] && <div className="hint-box small"><Icon name="alert" size={16} /><div>{SIGNUP_NOTE[me.credits.signup]}</div></div>}
               <Packs canBuy={me.can_checkout} />
             </>
           ) : (

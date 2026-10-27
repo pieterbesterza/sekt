@@ -37,9 +37,9 @@ def user_out(u: dict) -> dict:
 
 
 @router.get("/me")
-def me(u: dict = Depends(signed_in)) -> dict:
+def me(request: Request, u: dict = Depends(signed_in)) -> dict:
     out = user_out(u)
-    out["credits"] = credits.balance(u) if settings.anthropic_key and consent_ok(u) else None
+    out["credits"] = credits.balance(u, client_ip(request)) if settings.anthropic_key and consent_ok(u) else None
     return {"user": out, "models": [{"id": k, "label": MODELS[k][0], "credits": c}
                                     for k, c in credits.MODEL_COST.items()]}
 
@@ -62,7 +62,9 @@ def consent(body: ConsentIn, request: Request, u: dict = Depends(signed_in)) -> 
     db().update(USERS, u["id"], {"consent": c})
     audit(u["id"], "consent.accepted", {"terms": TERMS_VERSION, "privacy": PRIVACY_VERSION}, client_ip(request))
     u["consent"] = c
-    return {"user": user_out(u)}
+    out = user_out(u)
+    out["credits"] = credits.balance(u, client_ip(request)) if settings.anthropic_key else None
+    return {"user": out}
 
 
 class SettingsIn(BaseModel):

@@ -24,7 +24,7 @@ export type Me = {
   verify_mode: "code" | "link"; plan: string;
   settings: { model: string };
   ai_available: boolean; can_checkout: boolean;
-  credits: { plan: number; free: number; topup: number; total: number; allowance: number } | null;
+  credits: { plan: number; free: number; topup: number; total: number; allowance: number; signup?: string | null } | null;
 };
 export type Model = { id: string; label: string; credits: number };
 

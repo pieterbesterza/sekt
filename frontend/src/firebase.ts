@@ -1,6 +1,7 @@
 import { initializeApp } from "firebase/app";
 import {
-  GoogleAuthProvider, browserLocalPersistence, createUserWithEmailAndPassword, getAuth, onIdTokenChanged,
+  GoogleAuthProvider, browserLocalPersistence, createUserWithEmailAndPassword, getAuth, initializeRecaptchaConfig,
+  onIdTokenChanged,
   sendEmailVerification, sendPasswordResetEmail, setPersistence, signInWithEmailAndPassword, signInWithPopup,
   signOut, updateProfile, type User,
 } from "firebase/auth";
@@ -9,6 +10,9 @@ import { firebaseConfig } from "./config";
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 setPersistence(auth, browserLocalPersistence).catch(() => {});
+// Bot check on email sign-up and sign-in (reCAPTCHA Enterprise, enforced by Identity Platform). Loaded up front so
+// the first attempt isn't rejected; a failure here just means the SDK fetches it on demand.
+initializeRecaptchaConfig(auth).catch(() => {});
 
 // Local development only: the test scripts sign in with a fake token that the server accepts only when it runs with
 // SEKT_AUTH=test (never in production). Ignored on any non-localhost host.

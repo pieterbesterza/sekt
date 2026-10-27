@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from .. import credits, jobs, music, services
@@ -15,7 +15,7 @@ from ..plan.diff import fmt_t, summarize
 from ..plan.ops import Context, OpError, apply_ops, parse_ops
 from ..plan.schema import EditPlan
 from ..plan.styles import STYLES, public_styles, style_ops
-from ..security import current_user, limiter
+from ..security import client_ip, current_user, limiter
 from ..store import EXPORTS, MESSAGES, PROJECTS, VERSIONS, db, new_id, now_iso
 from ..storage import storage
 from .common import (active_jobs, check_job_limits, export_out, job_out, own_export, own_job, own_project,
@@ -46,15 +46,20 @@ NO_AI_REPLY = ("AI editing isn't switched on here. Simple commands work: “make
                "the ums”, “make it 30 seconds”, “warmer”, “undo”, “export for YouTube”.")
 
 
-def planner_for(u: dict):
-    """(planner, why_not): SEKT's key, paid for with the user's credits."""
+def planner_for(u: dict, ip: str = ""):
+    """(planner, why_not): SEKT's key for the pool that pays (paid credits first, then sign-up credits)."""
     if settings.anthropic_key:
-        model = credits.model_for(u)
-        if credits.balance(u)["total"] < credits.cost_of(model):
+        credits.balance(u, ip, grant=bool(ip))  # sign-up credits need the client's IP (per-IP limit)
+        fund = credits.funding(u)
+        if fund is None:
             return None, "no_credits"
-        if credits.ai_paused():
+        pool, model = fund
+        if credits.pool_paused(pool):
+            log.warning("ai_pool_paused pool=%s", pool)  # counted by a log-based metric (alert)
             return None, "paused"
-        return AnthropicPlanner(settings.anthropic_key, model, "medium"), None
+        planner = AnthropicPlanner(credits.key_for(pool), model, "medium")
+        planner.pool = pool  # type: ignore[attr-defined]
+        return planner, None
     if settings.planner == "claude_cli" and settings.backend == "local":
         return ClaudeCLIPlanner(), None  # developer's own CLI, local development only
     return None, "no_planner"
@@ -120,7 +125,7 @@ def _msg_out(m: dict) -> dict:
 
 
 @router.post("/projects/{pid}/chat")
-def chat(pid: str, body: ChatIn, u: dict = Depends(current_user)) -> dict:
+def chat(pid: str, body: ChatIn, request: Request, u: dict = Depends(current_user)) -> dict:
     limiter.hit(f"chat:{u['id']}", 40, 600)
     p = own_project(u, pid)
     assets = services.project_assets(pid)
@@ -162,7 +167,7 @@ def chat(pid: str, body: ChatIn, u: dict = Depends(current_user)) -> dict:
             raise OpError("that edit would leave nothing in the video")
         holder.update(plan=new_plan, notes=ctx.notes)
 
-    planner, why_not = planner_for(u)
+    planner, why_not = planner_for(u, client_ip(request))
     req = PlannerRequest(
         message=body.message.strip(), plan=plan, index=index, version=p.get("current_version", 0),
         versions=[{"v": v["number"], "prompt": v.get("prompt", "")[:80],
@@ -183,7 +188,7 @@ def chat(pid: str, body: ChatIn, u: dict = Depends(current_user)) -> dict:
         return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", AI_DOWN_REPLY, {"kind": "error"}))]}
     except OpError as e:
         if isinstance(planner, AnthropicPlanner):  # failed edits are on us: usage recorded, no credits taken
-            record_usage(u["id"], pid, planner.usage)
+            record_usage(u["id"], pid, planner.usage | {"pool": getattr(planner, "pool", "paid")})
         return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", str(e), {"kind": "error"}))]}
     except Exception as e:  # noqa: BLE001 - planner problems shouldn't 500 the UI
         log.exception("planner crashed")
@@ -192,7 +197,7 @@ def chat(pid: str, body: ChatIn, u: dict = Depends(current_user)) -> dict:
         return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", text, {"kind": "error"}))]}
 
     used_ai = res.source == "claude" and isinstance(planner, AnthropicPlanner)
-    record_usage(u["id"], pid, res.usage)
+    record_usage(u["id"], pid, res.usage | ({"pool": planner.pool} if used_ai else {}))  # type: ignore[union-attr]
     data: dict = {"source": res.source, "planner_seconds": res.seconds}
     if res.question:
         data.update(kind="question", question=res.question)
@@ -247,7 +252,8 @@ def chat(pid: str, body: ChatIn, u: dict = Depends(current_user)) -> dict:
     if used_ai and (new_plan is not None or t in ("undo", "redo", "revert", "export")):
         price = credits.cost_of(planner.model)
         try:  # only edits that change something cost credits; questions and failures are free
-            left = credits.spend(u, price, project_id=pid, model=planner.model, version=p.get("current_version"))
+            left = credits.spend(u, price, pool=planner.pool, project_id=pid, model=planner.model,  # type: ignore
+                                 version=p.get("current_version"))
             data.update(credits_used=price, credits_left=sum(left[b] for b in credits.BUCKETS))
         except credits.OutOfCredits:
             log.warning("user %s ran out of credits mid-edit", u["id"])

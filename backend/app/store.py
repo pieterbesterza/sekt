@@ -23,6 +23,7 @@ USAGE, TAKEDOWNS, REPORTS, AUDIT = "usage", "takedowns", "reports", "audit"
 EMAIL_CODES = "email_codes"
 SUBSCRIPTIONS, PAYMENTS = "subscriptions", "payments"
 CREDITS, ORDERS = "credits", "orders"  # credit ledger, one-off purchases (top-ups)
+SIGNUP_GRANTS = "signup_grants"  # one free-credit grant per real inbox (id: hash of the normalised address)
 
 
 def now_iso() -> str:

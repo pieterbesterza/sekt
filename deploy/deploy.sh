@@ -51,7 +51,11 @@ fi
 if gcloud secrets describe sekt-anthropic-key --project $P >/dev/null 2>&1; then
   API_SECRETS="$API_SECRETS,SEKT_ANTHROPIC_KEY=sekt-anthropic-key:latest"
 fi
-AI_DAILY_BUDGET=${AI_DAILY_BUDGET:-1}
+if gcloud secrets describe sekt-anthropic-paid-key --project $P >/dev/null 2>&1; then
+  API_SECRETS="$API_SECRETS,SEKT_ANTHROPIC_PAID_KEY=sekt-anthropic-paid-key:latest"  # paying users' own pool
+fi
+AI_DAILY_BUDGET=${AI_DAILY_BUDGET:-1}  # paid pool, USD a day
+FREE_AI_DAILY_BUDGET=${FREE_AI_DAILY_BUDGET:-0.5}  # free sign-up credits pool, USD a day
 # PayFast details: payfast-* secrets for live, payfast-sandbox-* for the sandbox (your own free sandbox account)
 PF=payfast; [[ $PAYFAST_MODE == sandbox ]] && PF=payfast-sandbox
 if gcloud secrets describe $PF-passphrase --project $P >/dev/null 2>&1; then
@@ -61,18 +65,18 @@ fi
 # API: public, light, scales to zero
 gcloud run deploy sekt-api "${COMMON[@]}" --set-secrets "$API_SECRETS" --allow-unauthenticated \
   --cpu 1 --memory 2Gi --concurrency 20 --timeout 300 --cpu-boost \
-  --set-env-vars "^|^SEKT_ROLE=api|SEKT_SERVICE_ACCOUNT=$SA|SEKT_WORKER_URL=$WORKER_URL|SEKT_BUCKET=$BUCKET|SEKT_ORIGINS=$ORIGINS|SEKT_PUBLIC_API=$API_URL|SEKT_PAYFAST=$PAYFAST_MODE|SEKT_AI_DAILY_BUDGET=$AI_DAILY_BUDGET|SEKT_BILLING=$BILLING" \
+  --set-env-vars "^|^SEKT_ROLE=api|SEKT_SERVICE_ACCOUNT=$SA|SEKT_WORKER_URL=$WORKER_URL|SEKT_BUCKET=$BUCKET|SEKT_ORIGINS=$ORIGINS|SEKT_PUBLIC_API=$API_URL|SEKT_PAYFAST=$PAYFAST_MODE|SEKT_AI_DAILY_BUDGET=$AI_DAILY_BUDGET|SEKT_FREE_AI_DAILY_BUDGET=$FREE_AI_DAILY_BUDGET|SEKT_BILLING=$BILLING" \
   --quiet
 
 # Website
 # OWN_AUTH_DOMAIN=1 once https://sektvideo.com/__/auth/handler is on the Google OAuth client's redirect URIs
 (cd frontend && VITE_API_BASE=$API_URL VITE_OWN_AUTH_DOMAIN=${OWN_AUTH_DOMAIN:-0} npm run build)
-CSP="default-src 'self'; script-src 'self' https://apis.google.com https://www.gstatic.com; \
+CSP="default-src 'self'; script-src 'self' https://apis.google.com https://www.gstatic.com https://www.google.com https://www.recaptcha.net; \
 style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; \
 img-src 'self' data: blob: $API_URL https://storage.googleapis.com https://*.googleusercontent.com; \
 media-src 'self' blob: $API_URL https://storage.googleapis.com; \
-connect-src 'self' $API_URL https://storage.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com; \
-frame-src https://sekt-ai.firebaseapp.com https://accounts.google.com https://apis.google.com; \
+connect-src 'self' $API_URL https://storage.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://www.google.com https://recaptchaenterprise.googleapis.com; \
+frame-src https://sekt-ai.firebaseapp.com https://sektvideo.com https://www.sektvideo.com https://accounts.google.com https://apis.google.com https://www.google.com https://recaptcha.google.com https://www.recaptcha.net; \
 frame-ancestors 'none'; base-uri 'self'; form-action 'self' https://sandbox.payfast.co.za https://www.payfast.co.za; object-src 'none'"
 cat > firebase.json <<EOF
 {
