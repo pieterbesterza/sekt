@@ -8,6 +8,13 @@ const PORTRAIT = new Set([1, 2, 5, 6, 9, 10, 11, 12, 19, 20, 21, 22, 23, 24]);
 export const CLIPS = Array.from({ length: 24 }, (_, i) => `${BASE}c${String(i + 1).padStart(2, "0")}.jpg`);
 export const isPortrait = (src: string) => PORTRAIT.has(parseInt(src.slice(-6, -4), 10));
 
+// The generated photograph (Qwen-Image; prompt embedded beside the file) and its chroma-key green screen, measured
+// from the pixels: corners tl, tr, br, bl as fractions of the image's width and height.
+const BACKDROP = {
+  src: "/landing/hero-phone.webp", width: 1664, height: 928, focusX: 0.68,
+  screen: [[0.6064, 0.1952], [0.75891, 0.19063], [0.76091, 0.80302], [0.60549, 0.79664]] as [number, number][],
+};
+
 function webglOk() {
   try {
     const c = document.createElement("canvas");
@@ -38,7 +45,7 @@ export default function Hero() {
       if (!reduced) vids[0].play().catch(() => {});
       try {
         stop = start({
-          canvas: canvas.current, host: host.current, clips: CLIPS, portrait: new Set(CLIPS.filter(isPortrait)),
+          canvas: canvas.current, host: host.current, clips: CLIPS, portrait: new Set(CLIPS.filter(isPortrait)), backdrop: BACKDROP,
           edits: vids.map((video, i) => ({ video, poster: i === 0 ? "/landing/edit-city.jpg" : "/landing/edit-gym.jpg" })), tags: [kept.current!, dropped.current!], reducedMotion: reduced,
         });
         setMode("3d");
@@ -55,11 +62,10 @@ export default function Hero() {
         <canvas ref={canvas} />
         <span className="lp-tag kept" ref={kept}><Icon name="check" size={12} /> Kept · sharp and steady</span>
         <span className="lp-tag dropped" ref={dropped}>Dropped · shaky, too dark</span>
-        {/* the finished edits that play in the phone; also the flat fallback without WebGL */}
-        <div className="lp-flat">
-          {CLIPS.slice(0, 6).map((src, i) => <img key={src} src={src} alt="" className={`lp-flat-card c${i}`} />)}
-          <div className="lp-flat-phone"><video ref={city} src="/landing/edit-city.mp4" poster="/landing/edit-city.jpg" muted playsInline loop preload="auto" /></div>
-        </div>
+        {/* without WebGL (and while the scene loads): the photograph on its own */}
+        <img className="lp-flat" src={BACKDROP.src} alt="" />
+        {/* the finished edits; the scene plays them on the phone's screen */}
+        <video ref={city} className="lp-hidden-video" src="/landing/edit-city.mp4" muted playsInline loop preload="auto" />
         <video ref={gym} className="lp-hidden-video" src="/landing/edit-gym.mp4" muted playsInline loop preload="auto" />
       </div>
       <div className="lp-hero-copy">

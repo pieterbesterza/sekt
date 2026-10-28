@@ -6,6 +6,7 @@ import { Icon } from "../components/Icon";
 import Logo from "../components/Logo";
 import Hero, { CLIPS } from "../landing/Hero";
 import { readRequest } from "../landing/plan";
+import { startBackdrop } from "../landing/backdrop";
 import { useTitle } from "../title";
 import "../landing/landing.css";
 
@@ -207,11 +208,19 @@ function CloseForm() {
   );
 }
 
+/** The darkroom behind the whole page (a fixed WebGL canvas; plain black if WebGL is missing). */
+function PageBackdrop() {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => ref.current ? startBackdrop(ref.current, matchMedia("(prefers-reduced-motion: reduce)").matches) : undefined, []);
+  return <canvas ref={ref} className="lp-bg" aria-hidden="true" />;
+}
+
 export default function Landing() {
   useTitle("");
   useReveal();
   return (
     <div className="public lp">
+      <PageBackdrop />
       <header className="lp-nav">
         <Link to="/" className="lp-brand" aria-label="SEKT home"><Logo size={30} /></Link>
         <nav>

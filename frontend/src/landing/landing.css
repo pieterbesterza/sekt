@@ -6,10 +6,13 @@
   --step-l: var(--step-xl);
   --step-m: clamp(26px, 2.7vw, 42px);
   --body: 18px;
-  background: var(--bg);
+  position: relative;
+  isolation: isolate;
+  background: transparent; /* the darkroom canvas shows through */
   color: var(--text);
   overflow-x: clip;
 }
+.lp-bg { position: fixed; inset: 0; z-index: -1; width: 100%; height: 100%; display: block; background: var(--bg); }
 .lp ::selection { background: var(--accent); color: var(--accent-ink); }
 .lp input { caret-color: var(--accent); }
 .lp a:focus-visible, .lp button:focus-visible, .lp input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
@@ -54,19 +57,11 @@
 .lp-tag.kept { background: var(--accent); color: var(--accent-ink); }
 .lp-tag.dropped { background: var(--raised); color: var(--muted); }
 
-/* without WebGL (and while the scene loads): the same idea, still */
-.lp-flat { position: absolute; inset: 0 0 0 46%; perspective: 1200px; transition: opacity 0.8s; }
+/* without WebGL (and while the scene loads): the photograph, the phone kept in view */
+.lp-flat { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 68% 50%; transition: opacity 0.8s;
+  -webkit-mask-image: linear-gradient(90deg, rgba(0, 0, 0, 0.16) 18%, #000 66%); mask-image: linear-gradient(90deg, rgba(0, 0, 0, 0.16) 18%, #000 66%); /* taste-skill-ignore: neutral scrim over the photo, under the headline */ }
+@media (max-width: 899px) { .lp-flat { -webkit-mask-image: none; mask-image: none; } }
 .lp-stage[data-mode="3d"] .lp-flat { opacity: 0; pointer-events: none; }
-.lp-flat-card { position: absolute; width: 190px; border-radius: 8px; }
-.lp-flat-card.c0 { left: 4%; top: 12%; transform: rotateY(28deg) rotateZ(-5deg); }
-.lp-flat-card.c1 { left: 70%; top: 8%; width: 120px; transform: rotateY(-30deg); opacity: 0.6; }
-.lp-flat-card.c2 { left: 2%; top: 58%; transform: rotateY(32deg) rotateZ(4deg); }
-.lp-flat-card.c3 { left: 72%; top: 52%; transform: rotateY(-26deg) rotateZ(-3deg); }
-.lp-flat-card.c4 { left: 20%; top: 82%; width: 110px; opacity: 0.4; transform: rotateX(40deg); }
-.lp-flat-card.c5 { left: 60%; top: 84%; width: 130px; opacity: 0.5; transform: rotateX(30deg) rotateZ(8deg); }
-.lp-flat-phone { position: absolute; left: 36%; top: 12%; width: min(250px, 24vw); aspect-ratio: 9 / 18.5; border-radius: 34px; overflow: hidden;
-  background: var(--surface); border: 9px solid var(--raised); transform: rotateY(-16deg) rotateX(4deg); }
-.lp-flat-phone video { width: 100%; height: 100%; object-fit: cover; display: block; }
 .lp-hidden-video { position: absolute; width: 1px; height: 1px; /* taste-skill-ignore: an off-screen video source, not a rule */ opacity: 0; pointer-events: none; }
 
 /* ---------------------------------------------------------------- try a prompt */
@@ -99,11 +94,11 @@
 
 /* ---------------------------------------------------------------- how it works: drag through the stages */
 .lp-stages { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr auto; min-height: 88svh; }
-.lp-stage-text { background: var(--surface); padding: clamp(56px, 7vw, 110px) var(--m) 40px; }
+.lp-stage-text { background: rgba(20, 20, 21, 0.78); padding: clamp(56px, 7vw, 110px) var(--m) 40px; }
 .lp-stage-clause { margin: 0; font-size: var(--step-xl); line-height: 1; letter-spacing: -0.04em; font-weight: 800; max-width: 11em; animation: lp-in 0.5s var(--ease-out) both; }
-.lp-stage-ui { background: var(--raised); display: grid; place-items: center; padding: 56px var(--m) 40px; }
+.lp-stage-ui { background: rgba(28, 28, 31, 0.78); display: grid; place-items: center; padding: 56px var(--m) 40px; }
 .lp-fade { animation: lp-in 0.45s var(--ease-out) both; width: min(460px, 100%); }
-.lp-slider { grid-column: 1 / -1; padding: 28px var(--m) 40px; background: var(--surface); box-shadow: inset -50vw 0 0 var(--raised); /* taste-skill-ignore: a fill, the two fields continue under the slider */ }
+.lp-slider { grid-column: 1 / -1; padding: 28px var(--m) 40px; background: rgba(20, 20, 21, 0.78); box-shadow: inset -50vw 0 0 rgba(28, 28, 31, 0.78); /* taste-skill-ignore: a fill, the two fields continue under the slider */ }
 .lp-slider input { width: 100%; appearance: none; height: 32px; background: transparent; cursor: pointer; }
 .lp-slider input::-webkit-slider-runnable-track { height: 8px; border-radius: 4px; background: var(--active); }
 .lp-slider input::-moz-range-track { height: 8px; border-radius: 4px; background: var(--active); }
@@ -154,8 +149,8 @@
 .lp-field { position: relative; min-height: 76svh; padding: 56px var(--m); display: grid; grid-template-columns: repeat(12, 1fr); grid-template-rows: auto 1fr auto; }
 .lp-field.accent { background: var(--accent); color: var(--accent-ink); }
 .lp-field.paper { background: var(--primary); color: var(--primary-ink); }
-.lp-field.surface { background: var(--surface); }
-.lp-field.raised { background: var(--active); }
+.lp-field.surface { background: rgba(20, 20, 21, 0.7); }
+.lp-field.raised { background: rgba(42, 42, 47, 0.72); }
 .lp-field-text { grid-column: 8 / span 4; grid-row: 1; align-self: start; margin: 0; font-size: var(--body); line-height: 1.55; max-width: 30ch; }
 .lp-field-phrase { grid-column: 1 / -1; grid-row: 3; margin: 0; font-size: clamp(56px, 9vw, 130px); line-height: 0.9; letter-spacing: -0.05em; font-weight: 800; max-width: 9.5em; }
 .lp-field.mirror .lp-field-text { grid-column: 2 / span 4; }
@@ -212,7 +207,7 @@
 .lp-faq-row p { grid-column: 8 / span 5; margin: 0; font-size: var(--body); line-height: 1.55; max-width: 40ch; }
 
 /* ---------------------------------------------------------------- the closing sentence with a blank */
-.lp-close { padding: clamp(80px, 10vw, 160px) var(--m); background: var(--surface); }
+.lp-close { padding: clamp(80px, 10vw, 160px) var(--m); background: rgba(20, 20, 21, 0.6); }
 .lp-close-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25em 0.3em; font: 800 var(--step-l)/1.05 var(--font); letter-spacing: -0.045em; max-width: 15em; }
 .lp-blank input { width: 7.2em; height: 1.08em; border: 0; border-radius: 6px; padding: 0 0.2em; background: var(--active); color: var(--text);
   font: inherit; letter-spacing: -0.03em; vertical-align: baseline; }
@@ -256,8 +251,6 @@
   .lp-hero h1 { font-size: clamp(34px, 8.9vw, 72px); }
   .lp-hero-copy > p:first-of-type { margin-top: 20px; font-size: 18px; }
   .lp-stage { position: relative; order: 2; height: 64svh; min-height: 440px; margin-top: 8px; }
-  .lp-flat { inset: 0; }
-  .lp-flat-phone { left: 50%; top: 8%; width: 44vw; transform: translateX(-50%) rotateY(-12deg); }
   .lp-try-body { grid-template-columns: 1fr; }
   .lp-shape { height: 420px; }
   .lp-frame { width: 236px; height: 420px; }
