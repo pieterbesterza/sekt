@@ -20,3 +20,10 @@ firebase.json
 
 # raw recordings for the YouTube video (large, private)
 /Youtube Vid/
+
+# design-skill working files (the surface brief in .impeccable/surfaces is committed)
+/.impeccable/mocks/
+/.impeccable/review/
+/.impeccable/questions/
+/.taste-skill/
+.playwright-cli/

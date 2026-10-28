@@ -173,7 +173,7 @@ kbd { display: inline-block; min-width: 118px; padding: 3px 8px; border-radius: 
 .check { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; line-height: 1.5; cursor: pointer; }
 .check input { margin-top: 3px; width: 16px; height: 16px; flex: none; }
 .link { color: var(--accent); font-weight: 600; }
-a:not(.btn):not(.nav-item):not(.brand):not(.step-item):not(.beta-card):not(.upsell-card):not(.community):not(.wallet-chip) { color: var(--accent); }
+a:not(.btn):not(.nav-item):not(.brand):not(.step-item):not(.beta-card):not(.upsell-card):not(.community):not(.wallet-chip):not(.lp *) { color: var(--accent); }
 .table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .table th { text-align: left; color: var(--faint); font-weight: 550; font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .table td { padding: 8px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }

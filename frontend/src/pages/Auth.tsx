@@ -9,7 +9,8 @@ import { useTitle } from "../title";
 export default function AuthPage({ mode }: { mode: "login" | "signup" | "reset" }) {
   useTitle(mode === "signup" ? "Start free" : mode === "reset" ? "Reset password" : "Sign in");
   const { toast } = useApp();
-  const [email, setEmail] = useState("");
+  // the landing page's closing form hands the address over in session storage (never in the URL)
+  const [email, setEmail] = useState(() => { try { return sessionStorage.getItem("sekt-signup-email") || ""; } catch { return ""; } });
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
   const [err, setErr] = useState("");
