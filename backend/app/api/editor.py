@@ -57,7 +57,7 @@ def planner_for(u: dict, ip: str = ""):
         if credits.pool_paused(pool):
             log.warning("ai_pool_paused pool=%s", pool)  # counted by a log-based metric (alert)
             return None, "paused"
-        planner = AnthropicPlanner(credits.key_for(pool), model, "medium")
+        planner = AnthropicPlanner(credits.key_for(pool), model, "high")
         planner.pool = pool  # type: ignore[attr-defined]
         return planner, None
     if settings.planner == "claude_cli" and settings.backend == "local":
@@ -139,6 +139,11 @@ def chat(pid: str, body: ChatIn, request: Request, u: dict = Depends(current_use
 
     scope = body.scope_asset_id if body.scope_asset_id and any(a["id"] == body.scope_asset_id for a in assets) \
         else None
+    if settings.anthropic_key:
+        try:
+            services.describe_missing(assets, u["id"])
+        except Exception:  # noqa: BLE001 - the edit works without descriptions
+            log.exception("vision backfill failed")
     index = services.project_index(assets)
     versions = services.project_versions(pid)
     cur_v = next((v for v in versions if v["number"] == p.get("current_version")), None)
@@ -199,6 +204,8 @@ def chat(pid: str, body: ChatIn, request: Request, u: dict = Depends(current_use
     used_ai = res.source == "claude" and isinstance(planner, AnthropicPlanner)
     record_usage(u["id"], pid, res.usage | ({"pool": planner.pool} if used_ai else {}))  # type: ignore[union-attr]
     data: dict = {"source": res.source, "planner_seconds": res.seconds}
+    if res.suggestions:
+        data["suggestions"] = res.suggestions
     if res.question:
         data.update(kind="question", question=res.question)
         reply = _say(u, pid, "assistant", res.reply or res.question.get("text", ""), data)

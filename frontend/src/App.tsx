@@ -159,7 +159,7 @@ function AccountError({ message, retry }: { message: string; retry: () => Promis
 }
 
 function Aurora() {
-  return <div className="aurora" aria-hidden="true"><i /><i /><i /></div>;
+  return null; // the old animated background; the flat theme has none
 }
 
 export function Footer() {

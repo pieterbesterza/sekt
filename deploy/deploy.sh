@@ -40,8 +40,13 @@ COMMON=(--project $P --region $R --image "$IMG" --service-account $SA --executio
 SECRETS="SEKT_APP_SECRET=sekt-app-secret:latest"
 ENVS="SEKT_SERVICE_ACCOUNT=$SA,SEKT_WORKER_URL=$WORKER_URL,SEKT_BUCKET=$BUCKET"
 
-# Worker: private, one heavy job at a time per instance, long timeout (Cloud Tasks waits up to 30 min)
-gcloud run deploy sekt-worker "${COMMON[@]}" --set-secrets "$SECRETS" --no-allow-unauthenticated \
+# Worker: private, one heavy job at a time per instance, long timeout (Cloud Tasks waits up to 30 min).
+# It also gets the AI key: after analysis it asks Claude Haiku what is in each shot (ai/vision.py, ~$0.001 a clip).
+WORKER_SECRETS=$SECRETS
+if gcloud secrets describe sekt-anthropic-key --project $P >/dev/null 2>&1; then
+  WORKER_SECRETS="$WORKER_SECRETS,SEKT_ANTHROPIC_KEY=sekt-anthropic-key:latest"
+fi
+gcloud run deploy sekt-worker "${COMMON[@]}" --set-secrets "$WORKER_SECRETS" --no-allow-unauthenticated \
   --cpu 4 --memory 8Gi --concurrency 1 --timeout 3600 \
   --set-env-vars "SEKT_ROLE=worker,$ENVS" --quiet
 gcloud run services add-iam-policy-binding sekt-worker --project $P --region $R \

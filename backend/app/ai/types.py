@@ -26,6 +26,7 @@ class PlannerResult:
     ops: list[dict[str, Any]] = field(default_factory=list)
     action: dict[str, Any] | None = None  # {"type": "undo"|"redo"|"revert"|"export", ...}
     question: dict[str, Any] | None = None  # {"text": str, "options": [str, ...]}
+    suggestions: list[str] = field(default_factory=list)  # next steps the AI proposes, shown as chips
     source: str = "llm"
     seconds: float = 0.0
     usage: dict[str, Any] = field(default_factory=dict)

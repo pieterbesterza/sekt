@@ -1,14 +1,14 @@
 export type Asset = {
   id: string; filename: string; kind: string; status: string; error: string; duration: number; width: number;
   height: number; fps: number; has_audio: boolean; flags: string[]; size_bytes: number; position: number;
-  thumb: string | null; proxy: string | null; original_expires?: string | null;
+  thumb: string | null; proxy: string | null; original_expires?: string | null; description?: string;
 };
 export type Version = {
   number: number; parent: number; prompt: string; summary: string[]; duration: number; segments: number;
   aspect: string; preview: string | null; created_at: string;
 };
 export type Seg = {
-  id: string; asset_id: string; clip: string; start: number; end: number; speed: number; muted: boolean; note: string;
+  id: string; asset_id: string; clip: string; start: number; end: number; speed: number; muted: boolean; volume?: number; note: string;
   out_start: number; duration: number; thumb: string;
 };
 export type Msg = { id: string; role: string; text: string; data: any; created_at: string };

@@ -31,6 +31,8 @@ class Shot(BaseModel):
     loudness: float = -60.0
     score: float = 0.5
     flags: list[str] = Field(default_factory=list)
+    desc: str = ""  # what is in the shot, from the vision pass (ai/vision.py)
+    hook: float | None = None  # 0-1: how well it would open a short video (vision pass)
 
     @property
     def duration(self) -> float:

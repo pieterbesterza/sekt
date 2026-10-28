@@ -1,22 +1,34 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { api, uploadFile } from "../api";
+import { api, fmtTime, uploadFile } from "../api";
 import { useApp } from "../App";
 import { useConfirm } from "../components/Confirm";
 import { Icon } from "../components/Icon";
 import Modal from "../components/Modal";
 import { WalletChip } from "../wallet/Wallet";
 import ActivityBar from "../editor/ActivityBar";
-import Bin from "../editor/Bin";
+import Bin, { type MediaTab } from "../editor/Bin";
 import Chat from "../editor/Chat";
 import ExportModal from "../editor/ExportModal";
-import MusicModal from "../editor/MusicModal";
+import Player, { type PlayerApi } from "../editor/Player";
 import RightsModal from "../editor/RightsModal";
-import Stage from "../editor/Stage";
 import Timeline from "../editor/Timeline";
 import type { Job, Msg, ProjectState } from "../editor/types";
 
-export type Uploading = { key: string; name: string; progress: number; error?: string };
+export type Uploading = { key: string; name: string; progress: number; intent: "footage" | "music"; error?: string };
+type Pending = { file: File; intent: "footage" | "music" };
+type MobileTab = "chat" | "tl" | "media";
+
+const LAYOUT = "sekt-editor-layout";
+const isAudio = (f: File) => f.type.startsWith("audio/") || /\.(mp3|m4a|wav|aac|ogg|flac|opus)$/i.test(f.name);
+
+function loadLayout(): { chatW: number; mediaOpen: boolean } {
+  try {
+    return { chatW: 360, mediaOpen: true, ...JSON.parse(localStorage.getItem(LAYOUT) || "{}") };
+  } catch {
+    return { chatW: 360, mediaOpen: true };
+  }
+}
 
 export default function Editor() {
   const { id = "" } = useParams();
@@ -29,23 +41,33 @@ export default function Editor() {
   const [scope, setScope] = useState<string | null>(null);
   const [uploads, setUploads] = useState<Uploading[]>([]);
   const [showExport, setShowExport] = useState(false);
-  const [showMusic, setShowMusic] = useState(false);
-  const [binOpen, setBinOpen] = useState(true);
+  const [mediaTab, setMediaTab] = useState<MediaTab>("footage");
+  const [mTab, setMTab] = useState<MobileTab>("chat");
+  const [layout, setLayout] = useState(loadLayout);
   const [name, setName] = useState("");
   const [playhead, setPlayhead] = useState(0);
-  const seekRef = useRef<(t: number) => void>(() => {});
-  const playRef = useRef<() => void>(() => {});
+  const player = useRef<PlayerApi | null>(null);
+  const chatInput = useRef<HTMLTextAreaElement>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
   const [showKeys, setShowKeys] = useState(false);
+  const [showVersions, setShowVersions] = useState(false);
   const [brand, setBrand] = useState<{ color: string | null; logo: string | null } | null>(null);
   const [dialog, confirm] = useConfirm();
+  const files = useRef<Map<string, Pending>>(new Map()); // kept so a failed upload can be retried
+  // music uploaded by the user: used as soon as it's ready (kept across reloads, per project)
+  const autoKey = `sekt-auto-music-${id}`;
+  const autoUse = useRef<Set<string>>(new Set((() => { try { return JSON.parse(sessionStorage.getItem(autoKey) || "[]"); } catch { return []; } })()));
+  const saveAuto = () => { try { sessionStorage.setItem(autoKey, JSON.stringify([...autoUse.current])); } catch { /* ignore */ } };
 
   useEffect(() => {
     api("/api/brand").then(setBrand).catch(() => {});
   }, []);
+  useEffect(() => {
+    try { localStorage.setItem(LAYOUT, JSON.stringify(layout)); } catch { /* private mode */ }
+  }, [layout]);
 
   const load = useCallback(async () => {
     try {
@@ -107,8 +129,8 @@ export default function Editor() {
     }
   };
 
-  /** Hands-on edits from the timeline, transcript and quick actions: no AI, no credits, one version each. */
-  const edit = async (ops: object[], label: string) => {
+  /** Hands-on edits from the timeline, transcript, viewer and music panel: no AI, no credits, one version each. */
+  const edit = useCallback(async (ops: object[], label: string) => {
     if (editing || thinking) return;
     setEditing(true);
     try {
@@ -119,7 +141,7 @@ export default function Editor() {
     } finally {
       setEditing(false);
     }
-  };
+  }, [editing, thinking, id, load, toast]);
 
   const applyStyle = async (style: string) => {
     if (thinking) return;
@@ -145,33 +167,71 @@ export default function Editor() {
     applyStyle(st.project.style);
   }); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const [pendingFiles, setPendingFiles] = useState<File[] | null>(null);
-  const addFiles = (files: FileList | File[]) => {
-    const list = Array.from(files);
-    if (list.length) setPendingFiles(list); // ask for the rights confirmation first
+  // a track uploaded from the Music tab goes into the edit as soon as it's analysed (and there's an edit)
+  useEffect(() => {
+    if (!st || !st.current_version || editing || thinking) return;
+    const readyTrack = st.assets.find((a) => autoUse.current.has(a.id) && a.status === "ready");
+    if (readyTrack) {
+      autoUse.current.delete(readyTrack.id);
+      saveAuto();
+      edit([{ op: "music", track: `asset:${readyTrack.id}` }], `Music: ${readyTrack.filename}`);
+      toast(`“${readyTrack.filename}” is now the music`, "ok");
+    }
+    for (const a of st.assets) if (autoUse.current.has(a.id) && a.status === "failed") autoUse.current.delete(a.id);
+  }, [st, editing, thinking, edit, toast]);
+
+  const [pendingFiles, setPendingFiles] = useState<Pending[] | null>(null);
+  /** Every way in (drop anywhere, the viewer, either media tab) ends here. Without an explicit intent, files are
+   *  sorted by type: songs go to Music, everything else to Footage. */
+  const addFiles = (list: FileList | File[], intent?: "footage" | "music") => {
+    const arr = Array.from(list);
+    if (!arr.length) return;
+    const items = arr.map((file) => ({ file, intent: intent ?? (isAudio(file) ? "music" : "footage") } as Pending));
+    const wrong = items.filter((p) => (p.intent === "music") !== isAudio(p.file));
+    if (wrong.length) {
+      toast(intent === "music" ? `${wrong[0].file.name} isn't an audio file. Add videos under Footage.` : `${wrong[0].file.name} is audio: it was added to Music instead.`, intent === "music" ? "error" : "ok");
+      if (intent === "music") return;
+      wrong.forEach((p) => (p.intent = "music"));
+    }
+    setMediaTab(items.every((p) => p.intent === "music") ? "music" : "footage");
+    setPendingFiles(items); // ask for the rights confirmation first
   };
-  const startUploads = (list: File[]) => {
-    setPendingFiles(null);
-    const queue = list.map((f, i) => ({ f, key: `${Date.now()}-${i}-${f.name}` }));
-    setUploads((u) => [...u, ...queue.map((q) => ({ key: q.key, name: q.f.name, progress: 0 }))]);
+  const runUploads = (queue: { key: string; p: Pending }[]) => {
     // two uploads at a time keeps the browser responsive and the disk happy
     let next = 0;
     const worker = async () => {
       while (next < queue.length) {
-        const q = queue[next++];
+        const { key, p } = queue[next++];
         try {
-          await uploadFile(id, q.f, (p) =>
-            setUploads((u) => u.map((x) => (x.key === q.key ? { ...x, progress: p } : x))));
-          setUploads((u) => u.filter((x) => x.key !== q.key));
+          const r = await uploadFile(id, p.file, (f) => setUploads((u) => u.map((x) => (x.key === key ? { ...x, progress: f } : x))));
+          if (p.intent === "music" && r?.asset?.id) { autoUse.current.add(r.asset.id); saveAuto(); }
+          files.current.delete(key);
+          setUploads((u) => u.filter((x) => x.key !== key));
           load();
         } catch (e: any) {
-          setUploads((u) => u.map((x) => (x.key === q.key ? { ...x, error: e.message } : x)));
-          toast(e.message, "error");
+          setUploads((u) => u.map((x) => (x.key === key ? { ...x, error: e.message || "Upload failed" } : x)));
         }
       }
     };
     worker();
     worker();
+  };
+  const startUploads = (list: Pending[]) => {
+    setPendingFiles(null);
+    const queue = list.map((p, i) => ({ p, key: `${Date.now()}-${i}-${p.file.name}` }));
+    queue.forEach((q) => files.current.set(q.key, q.p));
+    setUploads((u) => [...u, ...queue.map((q) => ({ key: q.key, name: q.p.file.name, progress: 0, intent: q.p.intent }))]);
+    runUploads(queue);
+  };
+  const retryUpload = (key: string) => {
+    const p = files.current.get(key);
+    if (!p) return setUploads((u) => u.filter((x) => x.key !== key));
+    setUploads((u) => u.map((x) => (x.key === key ? { ...x, error: undefined, progress: 0 } : x)));
+    runUploads([{ key, p }]);
+  };
+  const dismissUpload = (key: string) => {
+    files.current.delete(key);
+    setUploads((u) => u.filter((x) => x.key !== key));
   };
 
   const rename = async () => {
@@ -181,6 +241,7 @@ export default function Editor() {
   };
 
   const activate = async (n: number) => {
+    setShowVersions(false);
     await api(`/api/projects/${id}/versions/${n}/activate`, { method: "POST" });
     load();
   };
@@ -190,6 +251,12 @@ export default function Editor() {
     return () => { document.title = "SEKT · AI video editor"; };
   }, [st?.project.name]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const cur = st?.versions.find((v) => v.number === st.current_version);
+  const undoTo = cur?.parent || 0;
+  const redoTo = st ? st.versions.filter((v) => v.parent === st.current_version).sort((a, b) => b.number - a.number)[0]?.number ?? 0 : 0;
+  const seek = useCallback((t: number) => player.current?.seek(t), []);
+  const openMusic = () => { setLayout((l) => ({ ...l, mediaOpen: true })); setMediaTab("music"); setMTab("media"); };
+
   // keyboard shortcuts (ignored while typing in a field)
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e: KeyboardEvent) => {
@@ -197,31 +264,54 @@ export default function Editor() {
     const el = e.target instanceof HTMLElement ? e.target : document.body;
     if (el.closest("input, textarea, select, [contenteditable=true]") || document.querySelector(".overlay")) return;
     const mod = e.metaKey || e.ctrlKey;
-    const cur = st.versions.find((v) => v.number === st.current_version);
-    if (mod && e.key.toLowerCase() === "z") {
+    const k = e.key.toLowerCase();
+    const p = player.current;
+    if (mod && k === "z") {
       e.preventDefault();
-      if (e.shiftKey) {
-        const next = st.versions.filter((v) => v.parent === st.current_version).sort((a, b) => b.number - a.number)[0];
-        if (next) activate(next.number);
-      } else if (cur?.parent) activate(cur.parent);
+      if (e.shiftKey) { if (redoTo) activate(redoTo); } else if (undoTo) activate(undoTo);
     } else if (mod) {
       return;
-    } else if (e.key === " " && !el.closest("button, video")) {
+    } else if (e.key === " " && !el.closest("button, [role=slider]")) {
       e.preventDefault();
-      playRef.current();
+      p?.toggle();
+    } else if (k === "k") {
+      p?.shuttle(0);
+    } else if (k === "l") {
+      p?.shuttle(1);
+    } else if (k === "j") {
+      p?.shuttle(-1);
+    } else if (e.key === "ArrowLeft" && !el.closest("[role=slider]")) {
+      e.preventDefault();
+      p?.step(e.shiftKey ? -1 : -1 / 30);
+    } else if (e.key === "ArrowRight" && !el.closest("[role=slider]")) {
+      e.preventDefault();
+      p?.step(e.shiftKey ? 1 : 1 / 30);
+    } else if (e.key === "Home") {
+      p?.seek(0);
+    } else if (e.key === "End") {
+      p?.seek(st.total_duration);
+    } else if (k === "s" && st.timeline.length) {
+      const t = playhead;
+      const seg = st.timeline.find((s) => t > s.out_start + 0.15 && t < s.out_start + s.duration - 0.15);
+      if (seg) edit([{ op: "split", at: Math.round(t * 100) / 100 }], `Split clip ${st.timeline.indexOf(seg) + 1}`);
     } else if (e.key === "/") {
       e.preventDefault();
-      document.getElementById("chat-input")?.focus();
-    } else if (e.key.toLowerCase() === "e" && st.current_version) {
+      setMTab("chat");
+      chatInput.current?.focus();
+    } else if (k === "e" && st.current_version) {
       setShowExport(true);
-    } else if (e.key.toLowerCase() === "m") {
-      setShowMusic(true);
+    } else if (k === "m") {
+      openMusic();
+    } else if (k === "f") {
+      const v = document.querySelector(".ed-view");
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); else v?.requestFullscreen?.().catch(() => {});
     } else if ((e.key === "Delete" || e.key === "Backspace") && selected && st.timeline.length > 1) {
       e.preventDefault();
       const n = st.timeline.findIndex((x) => x.id === selected) + 1;
       edit([{ op: "delete", segments: [selected] }], `Deleted clip ${n}`);
     } else if (e.key === "Escape") {
       setSelected(null);
+      setShowVersions(false);
     } else if (e.key === "?") {
       setShowKeys(true);
     }
@@ -232,68 +322,122 @@ export default function Editor() {
     return () => window.removeEventListener("keydown", h);
   }, []);
 
+  // drag the chat's right edge to resize it
+  const startResize = (e: React.PointerEvent) => {
+    const x0 = e.clientX, w0 = layout.chatW;
+    const move = (ev: PointerEvent) => setLayout((l) => ({ ...l, chatW: Math.max(300, Math.min(560, w0 + ev.clientX - x0)) }));
+    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
   const messages = useMemo(() => [...(st?.messages ?? []), ...pending], [st, pending]);
   const previewJob = jobs.find((j) => j.kind === "preview");
   const exportJobs = jobs.filter((j) => j.kind === "export");
 
-  if (!st) return <div className="editor" style={{ placeItems: "center", display: "grid" }}><span className="spinner" /></div>;
+  if (!st) return <div style={{ height: "100%", display: "grid", placeItems: "center" }}><span className="spinner" /></div>;
+  const versionsDesc = [...st.versions].sort((a, b) => b.number - a.number);
 
   return (
-    <div className="editor"
+    <div className={`editor ${layout.mediaOpen ? "" : "media-closed"}`} data-m={mTab}
+      style={{ ["--chat-w" as any]: `${layout.chatW}px` }}
       onDragEnter={(e) => { if (e.dataTransfer.types.includes("Files")) { dragDepth.current++; setDragging(true); } }}
       onDragLeave={() => { dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragging(false); }}
       onDragOver={(e) => { e.preventDefault(); }}
+      onDropCapture={() => { dragDepth.current = 0; setDragging(false); }}
       onDrop={(e) => { e.preventDefault(); dragDepth.current = 0; setDragging(false); if (e.dataTransfer.files?.length) addFiles(e.dataTransfer.files); }}>
-      <div className="glass ed-top">
-        <button className="btn sm icon ghost" onClick={() => nav("/")} title="Back to dashboard"><Icon name="back" /></button>
-        <img src="/sekt-icon-192.png" alt="" width={24} height={24} />
+      <header className="ed-top">
+        <button className="btn sm icon ghost" onClick={() => nav("/")} title="Back to dashboard" aria-label="Back to dashboard"><Icon name="back" /></button>
+        <img className="logo" src="/sekt-icon-192.png" alt="" width={22} height={22} />
         <input className="name" value={name} onChange={(e) => setName(e.target.value)} onBlur={rename}
           onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()} aria-label="Project name" />
-        <span className="chip">{st.assets.length} clip{st.assets.length === 1 ? "" : "s"}</span>
-        {st.current_version > 0 && <span className="chip violet">v{st.current_version} · {Math.round(st.total_duration)}s</span>}
-        <WalletChip compact />
-        <div className="grow" />
-        {exportJobs.length > 0 && <span className="chip cyan"><span className="spinner" style={{ width: 11, height: 11 }} /> Exporting {Math.round(exportJobs[0].progress * 100)}%</span>}
-        <button className="btn sm icon ghost hide-sm" onClick={() => setShowKeys(true)} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
-        <button className="btn sm" onClick={() => setShowMusic(true)} title="Music: your own tracks or the library"><Icon name="music" size={15} /><span className="hide-sm"> Music</span></button>
-        <button className="btn sm" onClick={() => setBinOpen((b) => !b)} title="Toggle media bin"><Icon name="panel" size={16} /> Media</button>
-        <button className="btn sm primary" onClick={() => setShowExport(true)} disabled={!st.current_version} title="Export (E)"><Icon name="download" size={15} /> Export</button>
+        <span className="top-sep hide-sm" />
+        <button className="btn sm icon ghost" disabled={!undoTo} onClick={() => activate(undoTo)} title="Undo (Ctrl/⌘ Z)" aria-label="Undo"><Icon name="undo" size={16} /></button>
+        <button className="btn sm icon ghost" disabled={!redoTo} onClick={() => activate(redoTo)} title="Redo (Ctrl/⌘ Shift Z)" aria-label="Redo"><Icon name="redo" size={16} /></button>
+        {st.versions.length > 0 && (
+          <div className="menu-wrap">
+            <button className="btn sm ghost" onClick={() => setShowVersions((s) => !s)} aria-expanded={showVersions} aria-haspopup="menu" title="Version history">
+              <span className="tc">v{st.current_version}</span><span className="faint tc hide-sm">· {fmtTime(st.total_duration)}</span><Icon name="chevdown" size={13} />
+            </button>
+            {showVersions && (
+              <>
+                <div style={{ position: "fixed", inset: 0, zIndex: 39 }} onClick={() => setShowVersions(false)} />
+                <div className="menu" role="menu" aria-label="Versions">
+                  <div className="tiny faint" style={{ padding: "4px 10px 6px" }}>Every change is a version. Pick one to go back to it.</div>
+                  {versionsDesc.map((v) => (
+                    <button key={v.number} role="menuitem" className={`menu-item ${v.number === st.current_version ? "on" : ""}`} onClick={() => activate(v.number)}>
+                      <span className="vn">v{v.number}</span>
+                      <span className="grow">
+                        <span className="vt" style={{ display: "block" }}>{v.prompt || v.summary[0] || "Edit"}</span>
+                        <span className="vs tc">{fmtTime(v.duration)} · {v.aspect} · {new Date(v.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+                      </span>
+                      {v.number === st.current_version && <Icon name="check" size={14} />}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        )}
         <ActivityBar uploads={uploads} jobs={jobs} />
+        {editing && <span className="save-state"><span className="spinner" style={{ width: 12, height: 12 }} /> <span className="hide-sm">Saving</span></span>}
+        <div className="grow" />
+        <span className="hide-sm"><WalletChip compact /></span>
+        <button className="btn sm icon ghost hide-sm" onClick={() => setShowKeys(true)} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts"><Icon name="keyboard" size={16} /></button>
+        <button className={`btn sm icon ${layout.mediaOpen ? "on" : "ghost"} hide-sm`} onClick={() => setLayout((l) => ({ ...l, mediaOpen: !l.mediaOpen }))} aria-pressed={layout.mediaOpen} title="Show or hide the media panel" aria-label="Media panel"><Icon name="panel" size={16} /></button>
+        <button className="btn sm primary" onClick={() => setShowExport(true)} disabled={!st.current_version} title="Export (E)">
+          <Icon name="download" size={15} /> Export{exportJobs.length > 0 && <span className="tc"> {Math.round(exportJobs[0].progress * 100)}%</span>}
+        </button>
+      </header>
+
+      <Chat messages={messages} thinking={thinking} onSend={send} onStyle={applyStyle} st={st} scope={scope} setScope={setScope}
+        onActivate={activate} jobs={jobs} playhead={playhead} onSeek={seek} onEdit={edit} brand={brand} inputRef={chatInput} />
+
+      <Player st={st} previewJob={previewJob} apiRef={player} onTime={setPlayhead} busy={editing || thinking}
+        scopeAsset={scope ? st.assets.find((a) => a.id === scope) ?? null : null} onFiles={(f) => addFiles(f, "footage")} onEdit={edit}
+        onRender={async (n) => { await api(`/api/projects/${id}/versions/${n}/render`, { method: "POST" }); load(); }} />
+
+      <nav className="ed-mtabs" aria-label="Editor panels">
+        <button className={`tab ${mTab === "chat" ? "on" : ""}`} onClick={() => setMTab("chat")}>Assistant</button>
+        <button className={`tab ${mTab === "tl" ? "on" : ""}`} onClick={() => setMTab("tl")}>Timeline</button>
+        <button className={`tab ${mTab === "media" ? "on" : ""}`} onClick={() => setMTab("media")}>Media</button>
+      </nav>
+
+      <Bin st={st} jobs={jobs} uploads={uploads} scope={scope} setScope={setScope} tab={mediaTab} setTab={setMediaTab} busy={editing || thinking}
+        onFiles={addFiles} onRetry={retryUpload} onDismiss={dismissUpload} onEdit={edit}
+        onDelete={async (aid) => {
+          const a = st.assets.find((x) => x.id === aid);
+          const music = a?.kind === "audio";
+          if (!(await confirm({ title: music ? "Delete this track?" : "Remove this clip?", body: music ? `${a?.filename ?? "The track"} is deleted. If it's the music of an edit, that edit plays without it.` : `${a?.filename ?? "The clip"} leaves the project. Edits that use it skip it.`, confirm: music ? "Delete" : "Remove", danger: true }))) return;
+          await api(`/api/assets/${aid}`, { method: "DELETE" });
+          if (scope === aid) setScope(null);
+          load();
+        }} />
+
+      <Timeline st={st} playhead={playhead} onSeek={seek} selected={selected} onSelect={setSelected}
+        onEdit={edit} busy={editing || thinking} onMusic={openMusic} />
+
+      <div className="ed-resize-host" style={{ display: "contents" }}>
+        <span className="ed-resize" style={{ left: `calc(${layout.chatW}px - 3px)`, right: "auto", position: "fixed", top: 49, bottom: 0 }}
+          onPointerDown={startResize} onDoubleClick={() => setLayout((l) => ({ ...l, chatW: 360 }))} title="Drag to resize · double-click to reset" aria-hidden="true" />
       </div>
 
-      <div className={`ed-body ${binOpen ? "bin-open-sm" : "bin-closed"}`}>
-        <Chat messages={messages} thinking={thinking} onSend={send} onStyle={applyStyle} st={st} scope={scope} setScope={setScope}
-          onActivate={activate} jobs={jobs} playhead={playhead} onSeek={(t) => seekRef.current(t)} onEdit={edit} brand={brand} />
-        <div className="stage">
-          <Stage st={st} previewJob={previewJob} onActivate={activate} seekRef={seekRef} onTime={setPlayhead}
-            scopeAsset={scope ? st.assets.find((a) => a.id === scope) ?? null : null} onFiles={addFiles} playRef={playRef}
-            onRender={async (n) => { await api(`/api/projects/${id}/versions/${n}/render`, { method: "POST" }); load(); }} />
-          <Timeline st={st} playhead={playhead} onSeek={(t) => seekRef.current(t)} selected={selected} onSelect={setSelected}
-            onEdit={edit} busy={editing || thinking} />
-        </div>
-        <Bin st={st} jobs={jobs} uploads={uploads} scope={scope} setScope={setScope} onFiles={addFiles}
-          onDelete={async (aid) => {
-            const a = st.assets.find((x) => x.id === aid);
-            if (!(await confirm({ title: "Remove this clip?", body: `${a?.filename ?? "The clip"} leaves the project. Edits that use it skip it.`, confirm: "Remove", danger: true }))) return;
-            await api(`/api/assets/${aid}`, { method: "DELETE" });
-            if (scope === aid) setScope(null);
-            load();
-          }} />
-      </div>
-      {pendingFiles && <RightsModal files={pendingFiles} limits={st.limits} onCancel={() => setPendingFiles(null)} onConfirm={() => startUploads(pendingFiles)} />}
-      {dragging && <div className="drop-overlay"><div><Icon name="upload" size={34} /><b>Drop clips to upload</b><span className="small muted">Video, photos or music</span></div></div>}
+      {pendingFiles && <RightsModal files={pendingFiles.map((p) => p.file)} music={pendingFiles.every((p) => p.intent === "music")} limits={st.limits}
+        onCancel={() => setPendingFiles(null)} onConfirm={() => startUploads(pendingFiles)} />}
+      {dragging && <div className="drop-overlay"><div><Icon name="upload" size={30} /><b>Drop to upload</b><span className="small muted">Videos and photos go to Footage, songs to Music</span></div></div>}
       {showKeys && <KeysModal onClose={() => setShowKeys(false)} />}
       {dialog}
-      {showMusic && <MusicModal st={st} busy={editing || thinking} onClose={() => setShowMusic(false)} onEdit={edit} onFiles={addFiles} />}
       {showExport && <ExportModal st={st} jobs={exportJobs} onClose={() => setShowExport(false)} onChange={load} />}
     </div>
   );
 }
 
 const KEYS: [string, string][] = [
-  ["Space", "Play / pause"], ["Ctrl/⌘ Z", "Undo (previous version)"], ["Ctrl/⌘ Shift Z", "Redo"],
-  ["/", "Type in the chat"], ["↑ / ↓", "Earlier prompts (in the chat box)"], ["Click a clip", "Select it on the timeline"],
-  ["Delete", "Remove the selected clip"], ["Esc", "Deselect / leave the chat box"], ["E", "Export"], ["M", "Music"], ["?", "This list"],
+  ["Space", "Play / pause"], ["J · K · L", "Rewind · stop · fast forward"], ["← / →", "One frame back / forward"],
+  ["Shift ← / →", "One second back / forward"], ["Home / End", "Start / end"], ["S", "Split the clip at the playhead"],
+  ["Delete", "Remove the selected clip"], ["Ctrl/⌘ Z", "Undo"], ["Ctrl/⌘ Shift Z", "Redo"],
+  ["/", "Type in the chat"], ["↑ / ↓", "Earlier prompts (in the chat box)"], ["M", "Music"], ["F", "Full-screen preview"],
+  ["E", "Export"], ["Esc", "Deselect"], ["?", "This list"],
 ];
 
 function KeysModal({ onClose }: { onClose: () => void }) {

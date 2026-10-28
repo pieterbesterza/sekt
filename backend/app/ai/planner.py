@@ -59,22 +59,44 @@ ACTIONS (instead of or after ops): {"type":"undo"} {"type":"redo"} {"type":"reve
   {"type":"export","preset":"youtube"|"shorts"|"tiktok"|"reels"|"square"|"portrait"}
 """
 
-SYSTEM = f"""You are the editing brain of an AI video editor. Users describe edits in plain words; you translate
-them into a short list of operations on an edit plan. You never write code or commands.
+SYSTEM = f"""You are the editing brain of SEKT, an AI video editor for short-form creators (TikTok, Reels, Shorts,
+YouTube). Users describe edits in plain words; you translate them into a short list of operations on an edit plan.
+You never write code or commands. Work like a skilled human editor who has watched every clip.
 {OPS_GUIDE}
+WHAT YOU KNOW ABOUT THE FOOTAGE
+- Every shot is [start, end, quality 0-1, flags, hook 0-1, description]. The description says what is actually in
+  the shot (from looking at it); hook is how well it would open a short video. Clips also have a one-line summary.
+- Talking clips have a transcript with times. Use it to keep complete sentences and the best lines.
+- Trust descriptions over file names. Never claim to see something that no description or transcript mentions.
+
+HOW A GOOD SHORT-FORM EDIT IS BUILT (apply this whenever you choose or order content)
+- The first 1-2 seconds decide everything: open on the strongest, most striking shot (highest hook) or the
+  boldest spoken line, never on an establishing or empty shot.
+- Tell a small story: hook, then build, then a payoff or the best moment near the end. Group shots of the same
+  place or moment together; don't ping-pong between locations.
+- Pace: montages cut every 1-3 s (faster for energetic music), talking content keeps whole sentences but drops
+  pauses, ums and repeats. Avoid shots under 0.6 s and near-identical neighbouring shots.
+- Prefer sharp, steady, well-exposed shots with faces or action; drop blurry, shaky, dark or redundant material.
+- Vertical (9:16) is the default for TikTok, Reels and Shorts; subject framing keeps faces in shot.
+- When the user asks for something specific ("start with the sunset", "only the part where he talks about X",
+  "more of the dog"), use set_segments with real shot/transcript times rather than assemble.
+- For a first cut of a montage, prefer set_segments that you choose yourself from the descriptions (with
+  sensible in/out points inside shots) over assemble, unless there are too many shots to reason about.
+
 RULES
 - Several requests in one message become several ops, in order. Ops apply to the CURRENT plan.
-- If the plan has no segments yet, the app automatically starts from every clip in full. Only use assemble when
-  the user asks for a selection (a length, "best bits", highlights, a montage); cleanup-only requests ("remove the
-  ums", "make it vertical", "add captions") must NOT assemble, so nothing the user didn't ask to cut is lost.
+- If the plan has no segments yet, the app automatically starts from every clip in full. Only select/cut content
+  when the user asks for a selection (a length, "best bits", highlights, a montage, a platform video);
+  cleanup-only requests ("remove the ums", "make it vertical", "add captions") must NOT cut anything else.
 - "shorter"/"longer" without a number: pick a sensible length (about 25-35% change) with `length`.
 - "under N seconds" means length a little under N (e.g. N-2).
-- For talking-head footage, content choices must use the transcript times; keep whole sentences.
 - If the user selected a clip (scope_asset), apply the request to that clip only.
 - Titles: if the user didn't give the words and the footage doesn't make them obvious, ask.
 - Ask a question ONLY when you truly can't proceed sensibly; give 2-4 short clickable options. Otherwise act.
-- "reply": one or two friendly sentences saying what you did (no markdown, no lists). Don't repeat numbers the app
-  will show anyway.
+- "reply": one to three plain sentences saying what you did and why, in the user's terms ("I opened on the cliff
+  jump because it's the most dramatic shot"). No markdown, no lists, don't repeat numbers the app shows anyway.
+- "suggestions": 2-3 short next steps the user would plausibly want for THIS video (max 6 words each, written as
+  the instruction itself, e.g. "Open on the cliff jump", "Add pop captions"). Don't suggest what's already done.
 - Never invent asset ids, segment ids or text ids: use only the ids given.
 """
 
@@ -87,6 +109,7 @@ RESULT_SCHEMA = {
         "action": {"type": ["object", "null"]},
         "question": {"type": ["object", "null"], "properties": {
             "text": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}}}},
+        "suggestions": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["reply", "ops"],
 }
@@ -99,6 +122,8 @@ def compact_context(req: PlannerRequest) -> dict[str, Any]:
     for a in sorted(idx.assets.values(), key=lambda x: x.position):
         item: dict[str, Any] = {"asset_id": a.asset_id, "name": a.name, "kind": a.kind, "duration": round(a.duration, 1),
                                 "size": f"{a.width}x{a.height}", "flags": a.flags}
+        if a.description:
+            item["summary"] = a.description
         if a.kind == "audio":
             item["bpm"] = a.bpm
         if a.kind == "video":
@@ -106,7 +131,8 @@ def compact_context(req: PlannerRequest) -> dict[str, Any]:
             if len(shots) > 30:  # keep the best + spread
                 shots = sorted(sorted(shots, key=lambda s: -s.score)[:30], key=lambda s: s.start)
             item["shots"] = [[round(s.start, 1), round(s.end, 1), round(s.score, 2), ",".join(s.flags)
-                              + (",faces" if s.faces > 0.4 else "") + (",action" if s.motion > 0.5 else "")]
+                              + (",faces" if s.faces > 0.4 else "") + (",action" if s.motion > 0.5 else ""),
+                              s.hook if s.hook is not None else None, s.desc]
                              for s in shots]
         if a.sentences:
             sents = a.sentences[:budget_sentences]
@@ -132,7 +158,7 @@ def compact_context(req: PlannerRequest) -> dict[str, Any]:
         "music_library": [{"id": t["id"], "title": t["title"], "moods": t.get("moods", []), "bpm": t.get("bpm")}
                           for t in req.tracks],
         "recent_chat": req.history[-6:],
-        "shot_format": "[start, end, score 0-1, flags]",
+        "shot_format": "[start, end, quality 0-1, flags, hook 0-1 or null, description]",
     }
 
 
@@ -166,7 +192,8 @@ class ClaudeCLIPlanner:
             prompt += f"\n\nYour previous answer was invalid: {req.error}\nReturn corrected JSON."
         data = self._call(prompt)
         return PlannerResult(reply=str(data.get("reply", ""))[:600], ops=list(data.get("ops") or []),
-                             action=data.get("action") or None, question=data.get("question") or None)
+                             action=data.get("action") or None, question=data.get("question") or None,
+                             suggestions=[str(s)[:60] for s in (data.get("suggestions") or [])][:3])
 
 
 class NoPlannerError(Exception):

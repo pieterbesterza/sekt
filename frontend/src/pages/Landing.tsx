@@ -44,9 +44,13 @@ export default function Landing() {
           <div className="hero-demo glass strong" aria-hidden="true">
             <div className="demo-chat">
               <div className="msg user">Make a 45-second vertical video from these, best shots only, upbeat music cut to the beat.</div>
-              <div className="msg assistant">Built a 45-second vertical edit from your 8 clips. I dropped the dark, shaky beach shot, cut on the beat of “Sunny Drive”, and added a title.
-                <div className="changes"><div className="title"><span>What I changed · v1</span></div>
-                  <ul><li>Built a 0:45.0 edit from 14 shots across 7 clips</li><li>Reframed to vertical 9:16 (following the subject)</li><li>Music: “Sunny Drive”, cut to the beat</li></ul>
+              <div className="msg assistant">
+                <span className="mark"><Icon name="sparkles" size={13} /></span>
+                <div className="body">I opened on the cliff jump because it's the most striking shot, then built a 45-second vertical edit from your 8 clips. I dropped the dark, shaky beach shot and cut on the beat of “Sunny Drive”.
+                  <details className="changes" open>
+                    <summary><span className="vtag">v1</span><span>3 changes</span></summary>
+                    <ul><li>Built a 0:45.0 edit from 14 shots across 7 clips</li><li>Reframed to vertical 9:16 (following the subject)</li><li>Music: “Sunny Drive”, cut to the beat</li></ul>
+                  </details>
                 </div>
               </div>
               <div className="msg user">Shorter, 30 seconds, and add captions.</div>

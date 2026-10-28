@@ -78,19 +78,27 @@ def _units_for(a: AssetIndex, order: int, unit_len: float) -> list[Unit]:
         lo, hi = sh.start + min(0.3, sh.duration * 0.1), sh.end - min(0.2, sh.duration * 0.05)
         if hi - lo < 0.8:
             continue
+        sc = _pick_score(sh)
         if hi - lo <= unit_len * 1.6:
-            units.append(Unit(a.asset_id, lo, hi, sh.score, order, _shot_note(sh)))
+            units.append(Unit(a.asset_id, lo, hi, sc, order, _shot_note(sh)))
             continue
         # long shot: offer a few windows spread across it
         n = min(4, int((hi - lo) // (unit_len * 1.5)) + 1)
         step = (hi - lo - unit_len) / max(1, n - 1)
         for k in range(n):
             s = lo + k * step
-            units.append(Unit(a.asset_id, s, min(hi, s + unit_len), sh.score - 0.02 * k, order, _shot_note(sh)))
+            units.append(Unit(a.asset_id, s, min(hi, s + unit_len), sc - 0.02 * k, order, _shot_note(sh)))
     return units
 
 
+def _pick_score(sh: Shot) -> float:
+    """Technical quality, nudged by how striking the shot looked to the vision pass when there was one."""
+    return sh.score if sh.hook is None else round(0.7 * sh.score + 0.3 * sh.hook, 3)
+
+
 def _shot_note(sh: Shot) -> str:
+    if sh.desc:
+        return sh.desc[:80]
     bits = []
     if sh.faces > 0.4:
         bits.append("faces")
@@ -113,6 +121,9 @@ def assemble(plan: EditPlan, index: FootageIndex, target: float | None, *, strat
     speech_assets = [a for a in assets if a.is_speech]
     if target is None:
         target = min(60.0, max(10.0, raw_total * 0.4)) if not speech_assets else min(raw_total, 90.0)
+    # never ask for more than the footage holds: padding a short clip out to 45 s meant showing it twice
+    usable = sum(a.duration if a.kind == "video" else 4.0 for a in assets)
+    target = min(target, max(3.0, usable * 0.92))
     unit_len = {"fast": 1.8, "medium": 2.8, "slow": 4.5}.get(pace, 2.8)
     if beats and len(beats) > 4:
         beat = _median_interval(beats)
@@ -129,6 +140,17 @@ def assemble(plan: EditPlan, index: FootageIndex, target: float | None, *, strat
     else:
         chosen = _best_fill(units, target, len(assets))
     chosen.sort(key=lambda u: (u.order, u.start))
+    seen = any(sh.hook is not None for a in assets for sh in a.shots)
+    if strategy == "best" and seen and not speech_assets and len(chosen) > 2:
+        # open on the most attention-grabbing moment (as judged by the vision pass): the first second decides
+        # whether people keep watching
+        hooks = {a.asset_id: a for a in assets}
+        def grab(u: Unit) -> float:
+            sh = hooks[u.asset_id].shot_at((u.start + u.end) / 2)
+            return (sh.hook if sh and sh.hook is not None else 0.0) * 2 + u.score
+        best = max(chosen, key=grab)
+        chosen.remove(best)
+        chosen.insert(0, best)
 
     plan.segments = []
     for u in chosen:
@@ -141,6 +163,14 @@ def assemble(plan: EditPlan, index: FootageIndex, target: float | None, *, strat
             end = u.end
         plan.segments.append(Segment(id=plan.new_id(), asset_id=u.asset_id, start=round(u.start, 3),
                                      end=round(end, 3), note=u.note))
+    # windows taken from one long shot can overlap a little: trim so no frame is shown twice (a visible stutter)
+    for i, s in enumerate(plan.segments):
+        for o in plan.segments[:i]:
+            if o.asset_id == s.asset_id and o.start < s.end and s.start < o.end:
+                if s.start >= o.start:
+                    s.start = round(min(o.end, s.end - MIN_PIECE), 3)
+                else:
+                    s.end = round(max(o.start, s.start + MIN_PIECE), 3)
     plan.target_duration = target
     return fit_length(plan, index, target)
 
@@ -380,8 +410,14 @@ def _grow(plan: EditPlan, index: FootageIndex, missing: float) -> bool:
                 s.end = round(s.end + per, 3)
                 grown += per
             continue
-        room_after = a.duration - s.end
-        room_before = s.start
+        # never grow into material another piece of the same clip already shows (that read as a repeat)
+        others = [o for o in plan.segments if o is not s and o.asset_id == s.asset_id]
+        limit_after = min([o.start for o in others if o.start >= s.end - 0.01] + [a.duration])
+        limit_before = max([o.end for o in others if o.end <= s.start + 0.01] + [0.0])
+        if any(o.start < s.end and s.start < o.end for o in others):
+            continue
+        room_after = max(0.0, limit_after - s.end)
+        room_before = max(0.0, s.start - limit_before)
         want = per * s.speed
         add_after = min(room_after, want / 2 + max(0.0, want / 2 - room_before))
         add_before = min(room_before, want - add_after)

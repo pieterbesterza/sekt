@@ -35,6 +35,20 @@ const P: Record<string, string> = {
   share: "M18 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm12 7a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM8.6 13.5l6.8 4M15.4 6.5l-6.8 4",
   keyboard: "M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M7 14h10",
   mic: "M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3",
+  volume: "M11 5 6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13",
+  mute: "M11 5 6 9H3v6h3l5 4zM22 9l-6 6M16 9l6 6",
+  loop: "M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3",
+  expand: "M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7",
+  skipback: "M19 20 9 12l10-8zM5 19V5",
+  skipfwd: "m5 4 10 8-10 8zM19 5v14",
+  chevdown: "m6 9 6 6 6-6",
+  frame: "M4 7V4h3M17 4h3v3M20 17v3h-3M7 20H4v-3",
+  phone: "M7 2h10a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1zM11 18h2",
+  gauge: "M12 14l4-4M3.5 18a9 9 0 1 1 17 0",
+  copy: "M9 9h11v11H9zM5 15H4V4h11v1",
+  grip: "M9 5h.01M9 12h.01M9 19h.01M15 5h.01M15 12h.01M15 19h.01",
+  text: "M4 6V4h16v2M12 4v16M8 20h8",
+  dot: "M12 12h.01",
 };
 
 export function Icon({ name, size = 18, className = "" }: { name: string; size?: number; className?: string }) {

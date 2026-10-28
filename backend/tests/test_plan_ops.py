@@ -36,6 +36,31 @@ def test_assemble_hits_target_and_uses_good_shots(index):
     assert order == sorted(order)
 
 
+def test_assemble_opens_on_the_strongest_hook(index):
+    # once the vision pass has rated the shots, the most striking one opens the video; the rest stay in order
+    late = index.get("clip3").shots[-1]
+    for a in index.assets.values():
+        for sh in a.shots:
+            sh.hook = 0.2
+    late.hook, late.desc = 0.95, "a surfer drops into a huge wave"
+    p = run(EditPlan(), index, [{"op": "assemble", "target_seconds": 20, "asset_ids": ["clip1", "clip2", "clip3"]}])
+    first = p.segments[0]
+    assert first.asset_id == "clip3" and late.start <= first.start < late.end
+    assert first.note == "a surfer drops into a huge wave"
+    rest = [(int(s.asset_id[-1]), s.start) for s in p.segments[1:]]
+    assert rest == sorted(rest)
+
+
+def test_assemble_never_repeats_short_footage(index):
+    # asking for more than a clip holds used to stretch pieces into each other, showing the same shot twice
+    a = index.get("clip1")
+    p = run(EditPlan(), index, [{"op": "assemble", "target_seconds": a.duration * 4, "strategy": "chronological",
+                                 "pace": "fast", "asset_ids": ["clip1"]}])
+    segs = sorted(p.segments, key=lambda s: s.start)
+    assert all(x.end <= y.start + 1e-6 for x, y in zip(segs, segs[1:]))
+    assert p.total_duration() <= a.duration
+
+
 def test_length_fit_shorter_and_longer(index):
     p = run(montage(index), index, [{"op": "length", "seconds": 18}])
     assert abs(p.total_duration() - 18) <= 0.35

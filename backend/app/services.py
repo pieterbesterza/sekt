@@ -8,13 +8,15 @@ import time
 from pathlib import Path
 
 from . import jobs, music
+from .ai import vision
+from .config import settings
 from .media import analyze as an
 from .media import ffmpeg as ff
 from .plan.footage import AssetIndex, FootageIndex
 from .plan.schema import EditPlan
 from .render import builder
 from .render.captions import build_ass
-from .store import ASSETS, EXPORTS, PROJECTS, VERSIONS, db, now_iso
+from .store import ASSETS, EXPORTS, PROJECTS, USAGE, VERSIONS, db, new_id, now_iso
 from .storage import asset_prefix, project_prefix, storage
 
 log = logging.getLogger(__name__)
@@ -82,6 +84,40 @@ def project_index(assets: list[dict]) -> FootageIndex:
     return fi
 
 
+def describe_missing(assets: list[dict], uid: str) -> int:
+    """Vision pass for clips analysed before it existed (or when it failed at upload): run once per clip, in
+    parallel, right before the planner needs it. Returns how many clips were described."""
+    todo = [a for a in assets if a.get("status") == "ready" and a.get("kind") in ("video", "image")
+            and not a.get("vision") and storage.exists(index_key(a))]
+    if not todo or not settings.anthropic_key or settings.anthropic_key.startswith("local-placeholder"):
+        return 0
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(a: dict) -> bool:
+        idx = load_asset_index(a)
+        if not idx:
+            return False
+        work = Path("/tmp") / f"sekt-vision-{a['id']}"
+        work.mkdir(parents=True, exist_ok=True)
+        try:
+            usage = vision.describe(idx, source_path(a, prefer_proxy=True), work)
+        finally:
+            for f in work.glob("*"):
+                f.unlink(missing_ok=True)
+            work.rmdir()
+        db().update(ASSETS, a["id"], {"vision": True})  # tried once; never block the chat on it again
+        if not usage:
+            return False
+        db().update(ASSETS, a["id"], {"description": idx.description})
+        storage.local_path(index_key(a)).write_text(idx.model_dump_json())
+        db().put(USAGE, new_id(), {"uid": uid, "project_id": a.get("project_id", ""), "day": now_iso()[:10],
+                                   "created_at": now_iso(), "pool": "vision", **usage})
+        return True
+
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        return sum(ex.map(one, todo[:40]))
+
+
 def source_path(a: dict, prefer_proxy: bool) -> Path:
     """Original for export; proxy for previews, or when the original has expired (retention policy)."""
     has_original = a.get("original_key") and storage.exists(a["original_key"])
@@ -105,6 +141,14 @@ def handle_analyze(ctx: jobs.JobContext) -> dict:
     try:
         idx, timings = an.analyze(aid, a["filename"], a.get("position", 0), src, workdir,
                                   lambda f, m: ctx.progress(f, m), ctx.canceled)
+        if idx.kind in ("video", "image"):
+            ctx.progress(0.97, "Looking at what's in each shot")
+            seen = workdir / "proxy.mp4"
+            usage = vision.describe(idx, seen if seen.exists() else src, workdir)
+            a["vision"] = True
+            if usage:
+                db().put(USAGE, new_id(), {"uid": ctx.uid, "project_id": a.get("project_id", ""), "day": now_iso()[:10],
+                                           "created_at": now_iso(), "pool": "vision", **usage})
         for name, key in (("proxy.mp4", proxy_key(a)), ("thumb.jpg", thumb_key(a))):
             f = workdir / name
             if f.exists():
@@ -122,7 +166,8 @@ def handle_analyze(ctx: jobs.JobContext) -> dict:
     storage.local_path(index_key(a)).write_text(idx.model_dump_json())
     db().update(ASSETS, aid, {
         "status": "ready", "kind": idx.kind, "duration": idx.duration, "width": idx.width, "height": idx.height,
-        "fps": idx.fps, "has_audio": idx.has_audio, "flags": idx.flags, "error": ""})
+        "fps": idx.fps, "has_audio": idx.has_audio, "flags": idx.flags, "error": "", "vision": bool(a.get("vision")),
+        "description": idx.description})
     return {"timings": timings, "duration": idx.duration, "words": len(idx.words), "shots": len(idx.shots)}
 
 

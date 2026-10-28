@@ -1,26 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApp } from "../App";
 import { Icon } from "../components/Icon";
-import { StyleChips, StyleGrid } from "./Styles";
+import { StyleGrid } from "./Styles";
 import Transcript from "./Transcript";
 import type { Job, Msg, ProjectState } from "./types";
 
-const MONTAGE_CHIPS = [
-  "Make a 45-second vertical video from these, best shots only, upbeat music cut to the beat",
-  "Turn these into a 1-minute YouTube video with smooth crossfades",
-  "Add captions, big and yellow",
-  "Warmer colours",
-];
-const TALK_CHIPS = [
-  "Remove the ums and pauses, make it vertical with captions",
-  "Keep only the best 60 seconds",
-  "Add a title card at the start",
-  "Make the audio even and remove background hiss",
-];
-const NEXT_CHIPS = ["Start with the best moment", "Pop captions", "Teal & orange look", "Shorter, 30 seconds",
-  "Smooth crossfades", "Make it vertical", "Captions at the top", "Vintage look", "Export for YouTube"];
+const MONTAGE_CHIPS = ["30-second vertical montage, best shots, on the beat", "Open on the most dramatic shot", "Add pop captions", "Warmer colours"];
+const TALK_CHIPS = ["Remove the ums and pauses", "Keep the best 60 seconds", "Vertical with captions", "Add a title at the start"];
+const NEXT_CHIPS = ["Make it punchier", "Pop captions", "Shorter, 30 seconds", "Teal & orange look", "Smooth crossfades"];
 const HISTORY_KEY = "sekt-prompt-history";
+const STEPS = ["Reading your request", "Looking through your footage", "Choosing the shots", "Building the edit", "Checking the result"];
 
 function loadHistory(): string[] {
   try {
@@ -34,25 +24,33 @@ type Props = {
   messages: Msg[]; thinking: boolean; onSend: (m: string) => void; onStyle: (id: string) => void; st: ProjectState; scope: string | null;
   setScope: (s: string | null) => void; onActivate: (n: number) => void; jobs: Job[];
   playhead: number; onSeek: (t: number) => void; onEdit: (ops: object[], label: string) => void;
-  brand: { color: string | null; logo: string | null } | null;
+  brand: { color: string | null; logo: string | null } | null; inputRef: React.RefObject<HTMLTextAreaElement>;
 };
 
-export default function Chat({ messages, thinking, onSend, onStyle, st, scope, setScope, onActivate, jobs, playhead, onSeek, onEdit, brand }: Props) {
-  const { me } = useApp();
+/** The assistant: describe the video, get a version. The conversation stays readable (no bubbles for the AI, the
+ *  list of changes folded away), and the box at the bottom always shows what a request costs. */
+export default function Chat({ messages, thinking, onSend, onStyle, st, scope, setScope, onActivate, jobs, playhead, onSeek, onEdit, brand, inputRef }: Props) {
+  const { me, models } = useApp();
   const [text, setText] = useState("");
   const [tab, setTab] = useState<"ai" | "text">("ai");
+  const [showStyles, setShowStyles] = useState(false);
   const history = useRef<string[]>(loadHistory());
   const hpos = useRef(-1);
   const logRef = useRef<HTMLDivElement>(null);
-  const taRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight, behavior: "smooth" });
-  }, [messages.length, thinking]);
+  }, [messages.length, thinking, tab]);
+  useLayoutEffect(() => { // grow the box with the text, up to its max height
+    const ta = inputRef.current;
+    if (!ta) return;
+    ta.style.height = "auto";
+    ta.style.height = `${Math.min(ta.scrollHeight, 180)}px`;
+  }, [text, inputRef]);
 
   const submit = (m?: string) => {
     const value = (m ?? text).trim();
-    if (!value) return;
+    if (!value || thinking) return;
     onSend(value);
     setText("");
     if (!m) { // typed prompts go into the ↑/↓ history (chips don't)
@@ -60,16 +58,22 @@ export default function Chat({ messages, thinking, onSend, onStyle, st, scope, s
       try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history.current)); } catch { /* ignore */ }
     }
     hpos.current = -1;
-    taRef.current?.focus();
+    inputRef.current?.focus();
   };
 
-  const ready = st.assets.filter((a) => a.status === "ready");
-  const analyzing = st.assets.filter((a) => a.status === "analyzing" || a.status === "uploaded");
+  const media = st.assets.filter((a) => a.kind !== "audio");
+  const ready = media.filter((a) => a.status === "ready");
+  const analyzing = media.filter((a) => a.status === "analyzing" || a.status === "uploaded" || a.status === "uploading");
   const hasSpeech = ready.some((a) => a.flags.includes("speech"));
-  const chips = st.current_version ? NEXT_CHIPS : hasSpeech ? TALK_CHIPS : MONTAGE_CHIPS;
+  const lastAi = [...messages].reverse().find((m) => m.role === "assistant");
+  const aiSuggest: string[] = lastAi?.data?.suggestions ?? [];
+  const chips = aiSuggest.length ? aiSuggest : st.current_version ? NEXT_CHIPS : hasSpeech ? TALK_CHIPS : MONTAGE_CHIPS;
   const scoped = scope ? st.assets.find((a) => a.id === scope) : null;
-  const analyzeJobs = jobs.filter((j) => j.kind === "analyze");
+  const audioIds = new Set(st.assets.filter((a) => a.kind === "audio").map((a) => a.id));
+  const analyzeJobs = jobs.filter((j) => j.kind === "analyze" && !audioIds.has(j.payload?.asset_id));
   const credits = me?.credits?.total;
+  const chosen = (me as any)?.settings?.model as string | undefined;
+  const price = models.find((m) => m.id === chosen)?.credits ?? 1;
   const lowCredits = credits !== undefined && credits <= 2;
   const recall = (dir: 1 | -1) => {
     const h = history.current;
@@ -88,130 +92,168 @@ export default function Chat({ messages, thinking, onSend, onStyle, st, scope, s
   if (st.current_version && brand?.logo && !st.plan?.watermark?.enabled)
     quick.push({ label: "Add my logo", run: () => onEdit([{ op: "watermark", enabled: true }], "Added your logo") });
   if (st.current_version && brand?.color && st.plan?.captions?.highlight !== brand.color)
-    quick.push({ label: "Use my brand colour", run: () => onEdit([{ op: "captions", enabled: true, highlight: brand.color }], "Captions in your brand colour") });
+    quick.push({ label: "Captions in my brand colour", run: () => onEdit([{ op: "captions", enabled: true, highlight: brand.color }], "Captions in your brand colour") });
 
   return (
-    <section className="glass chat">
-      <div className="chat-head">
-        <span style={{ color: "var(--violet-2)", display: "flex" }}><Icon name="sparkles" /></span>
-        <div className="grow"><div style={{ fontWeight: 650 }}>{tab === "ai" ? "Edit with AI" : "Edit by text"}</div><div className="tiny faint">{tab === "ai" ? "Every change is a version" : "Cut words, fix captions"}</div></div>
-        <div className="seg-toggle" role="tablist">
-          <button role="tab" aria-selected={tab === "ai"} className={tab === "ai" ? "on" : ""} onClick={() => setTab("ai")}>Chat</button>
-          <button role="tab" aria-selected={tab === "text"} className={tab === "text" ? "on" : ""} onClick={() => setTab("text")}>Transcript</button>
+    <section className="chat ed-chat" aria-label="Assistant">
+      <div className="panel-head">
+        <div className="tabs" role="tablist">
+          <button role="tab" aria-selected={tab === "ai"} className={`tab ${tab === "ai" ? "on" : ""}`} onClick={() => setTab("ai")}>Assistant</button>
+          <button role="tab" aria-selected={tab === "text"} className={`tab ${tab === "text" ? "on" : ""}`} onClick={() => setTab("text")}>Transcript</button>
         </div>
+        <span className="grow" />
+        {tab === "ai" && st.current_version > 0 && (
+          <button className={`btn xs ${showStyles ? "on" : "ghost"}`} onClick={() => setShowStyles((s) => !s)} aria-expanded={showStyles} title="Start over in another style">
+            <Icon name="layers" size={13} /> Styles
+          </button>
+        )}
       </div>
       {tab === "text" ? <Transcript st={st} playhead={playhead} onSeek={onSeek} onEdit={onEdit} busy={thinking} /> : <>
-      <div className="chat-log scroll" ref={logRef}>
-        {messages.length === 0 && (
-          <div className="msg assistant">
-            {st.assets.length === 0
-              ? "Hi! Drop your raw clips on the right (or anywhere on this page). Once I've watched them, tell me what you want: the length, the vibe, the platform."
-              : analyzing.length
-                ? `I'm watching your footage now (${analyzing.length} file${analyzing.length > 1 ? "s" : ""} left). You can type your request already.`
-                : `I've watched your ${ready.length} clip${ready.length > 1 ? "s" : ""}. Pick a style to get a first cut in one click, or tell me what you want.`}
-          </div>
-        )}
-        {!st.current_version && st.assets.length > 0 && (
-          <div className="chat-styles">
-            <div className="tiny faint" style={{ marginBottom: 8 }}>What are you making?</div>
-            <StyleGrid value={st.project.style} onPick={onStyle} disabled={thinking || ready.length === 0} />
-          </div>
-        )}
-        {messages.map((m) => <Bubble key={m.id} m={m} onPick={submit} onActivate={onActivate} current={st.current_version}
-          onRetry={retryOf[m.id] && !thinking ? () => onSend(retryOf[m.id]) : undefined} />)}
-        {thinking && <div className="msg assistant"><span className="typing"><i /><i /><i /></span></div>}
-        {analyzeJobs.length > 0 && (
-          <div className="glass" style={{ padding: "10px 12px", borderRadius: 12 }}>
-            <div className="row small"><span className="spinner" /> <span className="grow">Analysing {analyzeJobs.length} clip{analyzeJobs.length > 1 ? "s" : ""}…</span></div>
-            {analyzeJobs.slice(0, 3).map((j) => (
-              <div key={j.id} style={{ marginTop: 6 }}>
-                <div className="tiny faint">{j.message}</div>
-                <div className={`progress ${j.status === "queued" ? "indeterminate" : ""}`}><i style={{ width: `${j.progress * 100}%` }} /></div>
+        <div className="chat-log scroll" ref={logRef} aria-live="polite">
+          {showStyles && st.current_version > 0 && (
+            <div className="chat-styles">
+              <div className="tiny faint" style={{ marginBottom: 8 }}>Start over in a style. Your current version stays in the history.</div>
+              <StyleGrid value={st.project.style} onPick={(id) => { setShowStyles(false); onStyle(id); }} disabled={thinking || ready.length === 0} />
+            </div>
+          )}
+          {messages.length === 0 && (
+            <div className="msg assistant">
+              <span className="mark"><Icon name="sparkles" size={13} /></span>
+              <div className="welcome">
+                <p>{st.assets.length === 0
+                  ? "Add your raw clips on the right (or drop them anywhere). Once I've watched them, tell me what to make: the length, the vibe, the platform."
+                  : analyzing.length
+                    ? `I'm watching your footage (${analyzing.length} file${analyzing.length > 1 ? "s" : ""} to go). You can already tell me what you want.`
+                    : `I've watched your ${ready.length} clip${ready.length === 1 ? "" : "s"}. Pick a style for a first cut in one click, or describe the video you want.`}</p>
+                {!st.current_version && ready.length > 0 && <StyleGrid value={st.project.style} onPick={onStyle} disabled={thinking} />}
               </div>
-            ))}
-          </div>
-        )}
-      </div>
-      <div className="chat-foot">
-        {ready.length > 0 && st.current_version > 0 && <StyleChips value={st.project.style} onPick={onStyle} disabled={thinking} />}
-        {lowCredits && (
-          <div className="credit-nudge small">
-            <Icon name="wand" size={14} />
-            <span className="grow">{credits === 0 ? "You're out of AI credits. Instant edits (⚡) and the timeline still work for free." : `${credits} AI credit${credits === 1 ? "" : "s"} left. Instant edits (⚡) are free.`}</span>
-            <Link to="/wallet" className="btn sm">Top up</Link>
-          </div>
-        )}
-        {!thinking && ready.length > 0 && (
-          <div className="chips">
-            {quick.map((q) => <span key={q.label} className="chip click violet" onClick={q.run}>{q.label}</span>)}
-            {chips.map((c) => <span key={c} className="chip click" onClick={() => submit(c)}>{c}</span>)}
-          </div>
-        )}
-        {scoped && (
-          <div className="row small">
-            <span className="chip violet">Only: {scoped.filename}</span>
-            <button className="btn sm ghost" onClick={() => setScope(null)}><Icon name="x" size={13} /> whole video</button>
-          </div>
-        )}
-        <div className="prompt-box">
-          <textarea ref={taRef} id="chat-input" className="input" rows={2} value={text} placeholder={scoped ? `What should I do with ${scoped.filename}?` : "e.g. Make a 60-second TikTok, best moments, captions…"}
-            onChange={(e) => setText(e.target.value)} disabled={thinking}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
-              // ↑/↓ walk through earlier prompts while the box is empty or showing one of them
-              else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && (!text || hpos.current >= 0) && !e.shiftKey) {
-                e.preventDefault();
-                recall(e.key === "ArrowUp" ? 1 : -1);
-              } else if (e.key === "Escape") (e.target as HTMLTextAreaElement).blur();
-            }} />
-          <button className="btn primary icon send" onClick={() => submit()} disabled={thinking || !text.trim()} title="Send (Enter)"><Icon name="send" size={16} /></button>
+            </div>
+          )}
+          {messages.map((m) => <Bubble key={m.id} m={m} onPick={submit} onActivate={onActivate} current={st.current_version}
+            onRetry={retryOf[m.id] && !thinking ? () => onSend(retryOf[m.id]) : undefined} />)}
+          {thinking && <Thinking clips={ready.length} />}
+          {analyzeJobs.length > 0 && (
+            <div className="msg assistant">
+              <span className="mark"><span className="spinner" style={{ width: 11, height: 11 }} /></span>
+              <div>
+                <div className="small">Watching {analyzeJobs.length} clip{analyzeJobs.length > 1 ? "s" : ""}…</div>
+                {analyzeJobs.slice(0, 3).map((j) => (
+                  <div key={j.id} style={{ marginTop: 6 }}>
+                    <div className="tiny faint">{j.message}</div>
+                    <div className={`progress ${j.status === "queued" ? "indeterminate" : ""}`}><i style={{ width: `${j.progress * 100}%` }} /></div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
-      </div>
+        <div className="chat-foot">
+          {lowCredits && (
+            <div className="credit-nudge small">
+              <Icon name="wand" size={14} />
+              <span className="grow">{credits === 0 ? "You're out of AI credits. The timeline, music and quick edits still work for free." : `${credits} AI credit${credits === 1 ? "" : "s"} left. Hands-on edits are always free.`}</span>
+              <Link to="/wallet" className="btn xs">Top up</Link>
+            </div>
+          )}
+          {!thinking && ready.length > 0 && (
+            <div className="suggest" aria-label="Suggestions">
+              {quick.map((q) => <button key={q.label} className="chip click accent" onClick={q.run}>{q.label}</button>)}
+              {chips.slice(0, 5).map((c) => <button key={c} className="chip click" onClick={() => submit(c)}>{c}</button>)}
+            </div>
+          )}
+          <div className="composer">
+            {scoped && (
+              <div style={{ padding: "8px 10px 0" }}>
+                <span className="scope-pill"><span className="ellipsis">Only {scoped.filename}</span><button onClick={() => setScope(null)} aria-label="Edit the whole video"><Icon name="x" size={12} /></button></span>
+              </div>
+            )}
+            <textarea ref={inputRef} id="chat-input" rows={1} value={text}
+              placeholder={scoped ? `What should I do with ${scoped.filename}?` : st.current_version ? "Ask for a change… e.g. open on the drone shot" : "Describe your video… e.g. a 30-second TikTok of the best moments"}
+              onChange={(e) => setText(e.target.value)} disabled={thinking} aria-label="Message the assistant"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
+                // ↑/↓ walk through earlier prompts while the box is empty or showing one of them
+                else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && (!text || hpos.current >= 0) && !e.shiftKey) {
+                  e.preventDefault();
+                  recall(e.key === "ArrowUp" ? 1 : -1);
+                } else if (e.key === "Escape") (e.target as HTMLTextAreaElement).blur();
+              }} />
+            <div className="composer-bar">
+              <span className="cost grow">{credits === undefined ? "Enter to send · Shift+Enter for a new line" : `${price} credit${price > 1 ? "s" : ""} per AI edit · ${credits} left · simple edits are free`}</span>
+              <button className="btn primary icon send" onClick={() => submit()} disabled={thinking || !text.trim()} title="Send (Enter)" aria-label="Send"><Icon name="send" size={15} /></button>
+            </div>
+          </div>
+        </div>
       </>}
     </section>
   );
 }
 
+function Thinking({ clips }: { clips: number }) {
+  const [i, setI] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => setI((n) => Math.min(n + 1, STEPS.length - 1)), 4000);
+    return () => window.clearInterval(t);
+  }, []);
+  const step = i === 1 && clips ? `Looking through ${clips} clip${clips === 1 ? "" : "s"}` : STEPS[i];
+  return (
+    <div className="msg assistant">
+      <span className="mark"><span className="spinner" style={{ width: 11, height: 11 }} /></span>
+      <div className="thinking"><span key={i} className="step">{step}…</span></div>
+    </div>
+  );
+}
+
 function Bubble({ m, onPick, onActivate, current, onRetry }: { m: Msg; onPick: (s: string) => void; onActivate: (n: number) => void; current: number; onRetry?: () => void }) {
   const d = m.data || {};
+  if (m.role === "user") return <div className="msg user">{m.text}</div>;
   const isError = d.kind === "error";
+  const hasVersion = d.version > 0;
   return (
-    <div className={`msg ${m.role} ${isError ? "error" : ""}`}>
-      {m.text}
-      {d.summary && d.summary.length > 0 && (
-        <div className="changes">
-          <div className="title">
-            <span>{d.kind === "edit" ? `What I changed · v${d.version}` : `v${d.version}`}</span>
-            {d.kind === "edit" && d.previous > 0 && d.version === current && (
-              <button className="btn sm ghost" style={{ height: 24 }} onClick={() => onPick("undo")}><Icon name="undo" size={13} /> Undo</button>
-            )}
-            {d.version !== current && d.version > 0 && (
-              <button className="btn sm ghost" style={{ height: 24 }} onClick={() => onActivate(d.version)}>Use v{d.version}</button>
-            )}
+    <div className={`msg assistant ${isError ? "error" : ""}`}>
+      <span className="mark"><Icon name={isError ? "alert" : d.source === "manual" ? "scissors" : "sparkles"} size={13} /></span>
+      <div className="body" style={{ minWidth: 0 }}>
+        {m.text}
+        {d.summary && d.summary.length > 0 && (
+          <details className="changes" open={d.version === current && d.source !== "manual"}>
+            <summary>
+              {hasVersion && <span className="vtag">v{d.version}</span>}
+              <span>{d.summary.length} change{d.summary.length === 1 ? "" : "s"}</span>
+              <span className="chev"><Icon name="chevdown" size={13} /></span>
+            </summary>
+            <ul>{d.summary.map((s: string, i: number) => <li key={i}>{s}</li>)}</ul>
+            {(d.version !== current && hasVersion) || (d.kind === "edit" && d.previous > 0 && d.version === current) ? (
+              <div className="acts">
+                {d.kind === "edit" && d.previous > 0 && d.version === current && (
+                  <button className="btn xs" onClick={() => onActivate(d.previous)}><Icon name="undo" size={12} /> Undo</button>
+                )}
+                {d.version !== current && hasVersion && <button className="btn xs" onClick={() => onActivate(d.version)}>Go to v{d.version}</button>}
+              </div>
+            ) : null}
+          </details>
+        )}
+        {d.kind === "question" && d.question?.options?.length > 0 && (
+          <div className="chips" style={{ marginTop: 8 }}>
+            {d.question.options.map((o: string) => <button key={o} className="chip click accent" onClick={() => onPick(o)}>{o}</button>)}
           </div>
-          <ul>{d.summary.map((s: string, i: number) => <li key={i}>{s}</li>)}</ul>
-        </div>
-      )}
-      {d.kind === "question" && d.question?.options?.length > 0 && (
-        <div className="chips" style={{ marginTop: 9 }}>
-          {d.question.options.map((o: string) => <span key={o} className="chip click violet" onClick={() => onPick(o)}>{o}</span>)}
-        </div>
-      )}
-      {isError && onRetry && (
-        <div className="row" style={{ marginTop: 9 }}><button className="btn sm" onClick={onRetry}><Icon name="redo" size={13} /> Try again</button></div>
-      )}
-      {d.kind === "needs_credits" && (
-        <div className="row" style={{ marginTop: 9, gap: 8 }}>
-          <Link className="btn sm primary" to="/settings">Get credits</Link>
-          <Link className="btn sm" to="/pricing">See plans</Link>
-        </div>
-      )}
-      {m.role === "assistant" && (d.source || d.export_id) && (
-        <div className="meta">
-          {d.source === "manual" ? <span title="Edited by hand: free">✋ by hand</span> : d.source === "rules" ? <span title="Handled instantly without the AI">⚡ instant</span> : d.planner_seconds ? <span>AI · {d.planner_seconds}s{d.credits_used ? ` · ${d.credits_used} credit${d.credits_used > 1 ? "s" : ""} · ${d.credits_left} left` : d.cost_usd ? ` · ~$${d.cost_usd.toFixed(3)}` : ""}</span> : null}
-          {d.export_id && <span>· export queued</span>}
-        </div>
-      )}
+        )}
+        {isError && onRetry && (
+          <div className="row" style={{ marginTop: 8 }}><button className="btn xs" onClick={onRetry}><Icon name="redo" size={12} /> Try again</button></div>
+        )}
+        {d.kind === "needs_credits" && (
+          <div className="row" style={{ marginTop: 8, gap: 6 }}>
+            <Link className="btn xs primary" to="/wallet">Get credits</Link>
+            <Link className="btn xs" to="/pricing">See plans</Link>
+          </div>
+        )}
+        {(d.source || d.export_id) && (
+          <div className="meta">
+            {d.source === "manual" ? <span>By hand · free</span> : d.source === "rules" ? <span>Instant · free</span>
+              : d.planner_seconds ? <span className="tc">AI · {Math.round(d.planner_seconds)}s{d.credits_used ? ` · ${d.credits_used} credit${d.credits_used > 1 ? "s" : ""}` : ""}</span> : null}
+            {d.export_id && <span>· export queued</span>}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

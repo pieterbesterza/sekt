@@ -45,14 +45,15 @@ RESULT_SCHEMA = {
             "type": "object",
             "properties": {"text": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}}},
             "required": ["text", "options"], "additionalProperties": False}]},
+        "suggestions": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["reply", "ops", "action", "question"],
+    "required": ["reply", "ops", "action", "question", "suggestions"],
     "additionalProperties": False,
 }
 
 FORMAT_NOTE = ("\nOUTPUT FORMAT: each op is {\"op\": <name>, \"args\": <a JSON-encoded object of that op's fields, "
                "without the op name>}. Example: {\"op\": \"reframe\", \"args\": \"{\\\"aspect\\\": \\\"9:16\\\"}\"}. "
-               "Use null for action/question when not needed.")
+               "Use null for action/question when not needed; suggestions is always a list (may be empty).")
 
 
 class PlannerUnavailable(Exception):
@@ -69,11 +70,11 @@ def estimate_cost(model: str, usage: dict) -> float:
 class AnthropicPlanner:
     name = "anthropic"
 
-    def __init__(self, api_key: str, model: str, effort: str = "medium", max_tokens: int = 8000) -> None:
+    def __init__(self, api_key: str, model: str, effort: str = "high", max_tokens: int = 12000) -> None:
         self.client = anthropic.Anthropic(api_key=api_key, max_retries=2, timeout=110)
         self.max_tokens = max_tokens
         self.model = model if model in MODELS else "claude-sonnet-5-5"
-        self.effort = effort if effort in ("low", "medium", "high") else "medium"
+        self.effort = effort if effort in ("low", "medium", "high") else "high"
         self.usage: dict = {}
 
     def plan(self, req: PlannerRequest) -> PlannerResult:
@@ -136,4 +137,5 @@ class AnthropicPlanner:
         if action:
             action = {k: v for k, v in action.items() if v is not None}
         return PlannerResult(reply=str(data.get("reply", ""))[:600], ops=ops, action=action or None,
-                             question=data.get("question") or None, source="claude")
+                             question=data.get("question") or None, source="claude",
+                             suggestions=[str(s)[:60] for s in (data.get("suggestions") or [])][:3])

@@ -55,14 +55,14 @@ def test_parses_ops_and_tracks_usage(index):
     assert res.reply == "Vertical with captions." and res.source == "claude"
     call = msgs.calls[0]
     assert call["output_config"]["format"]["type"] == "json_schema"
-    assert call["output_config"]["effort"] == "medium"
+    assert call["output_config"]["effort"] == "high"
     assert call["fallbacks"] == "default" and "server-side-fallback-2026-07-01" in call["betas"]
     # footage index sits in the cached prefix, request after it
     blocks = call["messages"][0]["content"]
     assert blocks[0]["cache_control"] == {"type": "ephemeral"} and "FOOTAGE INDEX" in blocks[0]["text"]
     assert "make it vertical" in blocks[1]["text"]
     assert p.usage["cost_usd"] == pytest.approx((1200 * 4 + 300 * 20 + 8000 * 0.2) / 1e6)
-    assert call["max_tokens"] == 8000  # a hard cap on what one edit can cost
+    assert call["max_tokens"] == 12000  # a hard cap on what one edit can cost
 
 
 def test_haiku_has_no_fallback_param(index):

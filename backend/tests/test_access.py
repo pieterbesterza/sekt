@@ -110,6 +110,31 @@ def test_upload_flow_checks_content_rights_and_quota(client, tmp_path):
     assert db().get(ASSETS, r["asset"]["id"]) is None
 
 
+def test_music_does_not_use_the_daily_footage_allowance(client, tmp_path, monkeypatch):
+    import dataclasses
+    from app.api import projects as projects_api
+    h = as_user(client, "faye")
+    pid = client.post("/api/projects", headers=h, json={"name": "p"}).json()["id"]
+    real = projects_api.limits_for
+    monkeypatch.setattr(projects_api, "limits_for",  # under a second of footage a day
+                        lambda u: dataclasses.replace(real(u), raw_minutes_per_day=0.01))
+    song = tmp_path / "song.wav"
+    import subprocess
+    subprocess.run([settings.ffmpeg, "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
+                    str(song)], check=True)
+    init = {"filename": "song.wav", "size": song.stat().st_size, "content_type": "audio/wav", "rights_confirmed": True}
+    r = client.post(f"/api/projects/{pid}/assets/init", headers=h, json=init).json()
+    assert r["asset"]["kind"] == "audio"  # known from the start, so it lands in Music, not among the clips
+    client.put(r["upload"]["url"], content=song.read_bytes())
+    assert client.post(f"/api/assets/{r['asset']['id']}/complete", headers=h).status_code == 200
+    # the same allowance still stops video
+    v = tiny_video(tmp_path / "v.mp4")
+    r = client.post(f"/api/projects/{pid}/assets/init", headers=h,
+                    json=init | {"filename": "v.mp4", "size": v.stat().st_size, "content_type": "video/mp4"}).json()
+    client.put(r["upload"]["url"], content=v.read_bytes())
+    assert client.post(f"/api/assets/{r['asset']['id']}/complete", headers=h).status_code == 429
+
+
 def test_chat_without_ai_explains_simple_commands(client):
     h = as_user(client, "gina")
     pid = client.post("/api/projects", headers=h, json={"name": "p"}).json()["id"]

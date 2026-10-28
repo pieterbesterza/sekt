@@ -56,7 +56,7 @@ def asset_out(a: dict) -> dict:
         "error": a.get("error", ""), "duration": a.get("duration", 0), "width": a.get("width", 0),
         "height": a.get("height", 0), "fps": a.get("fps", 0), "has_audio": a.get("has_audio", False),
         "flags": a.get("flags") or [], "size_bytes": a.get("size_bytes", 0), "position": a.get("position", 0),
-        "original_expires": a.get("original_expires"),
+        "original_expires": a.get("original_expires"), "description": a.get("description", ""),
         "thumb": media_url("athumb", a["id"], a["uid"]) if a.get("has_thumb") or ready else None,
         "proxy": media_url("aproxy", a["id"], a["uid"]) if ready and a.get("kind") == "video" else None,
     }

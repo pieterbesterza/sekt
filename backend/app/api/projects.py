@@ -102,7 +102,7 @@ def get_project(pid: str, u: dict = Depends(current_user)) -> dict:
     thumbs = {a["id"]: asset_out(a)["thumb"] for a in assets}
     names = {a["id"]: a["filename"] for a in assets}
     timeline = [{"id": seg.id, "asset_id": seg.asset_id, "clip": names.get(seg.asset_id, "deleted clip"),
-                 "start": seg.start, "end": seg.end, "speed": seg.speed, "muted": seg.muted, "note": seg.note,
+                 "start": seg.start, "end": seg.end, "speed": seg.speed, "muted": seg.muted, "volume": seg.volume, "note": seg.note,
                  "out_start": round(t0, 3), "duration": round(seg.duration, 3), "thumb": thumbs.get(seg.asset_id)}
                 for seg, t0 in plan.timeline()]
     exports = newest(db().query(EXPORTS, project_id=pid))
@@ -178,7 +178,8 @@ def upload_init(pid: str, body: UploadInit, request: Request, u: dict = Depends(
     name = SAFE_NAME.sub("_", body.filename.split("/")[-1].split("\\")[-1])[:200] or "upload"
     aid = new_id()
     a = db().put(ASSETS, aid, {
-        "uid": u["id"], "project_id": pid, "position": len(existing), "filename": name, "kind": "video",
+        "uid": u["id"], "project_id": pid, "position": len(existing), "filename": name,
+        "kind": "audio" if ctype.startswith("audio/") else "image" if ctype.startswith("image/") else "video",
         "size_bytes": body.size, "content_type": ctype, "status": "uploading", "error": "", "duration": 0,
         "width": 0, "height": 0, "fps": 0, "has_audio": False, "flags": [], "created_at": now_iso(),
         "original_key": original_key(u["id"], aid, Path(name).suffix, lim.original_retention_days),
@@ -221,14 +222,16 @@ def upload_complete(aid: str, u: dict = Depends(current_user)) -> dict:
             raise ff.FFmpegError("shorter than 0.3 seconds")
     except ff.FFmpegError as e:
         reject(f"{a['filename']}: not a usable video, audio or image file ({e})")
-    # raw-footage allowance per day (and per month on paid plans); keeps the beta inside the free compute tier
+    # raw-footage allowance per day (and per month on paid plans); keeps the beta inside the free compute tier.
+    # Only video counts: music and photos are cheap to analyse (beats only / one frame) and never transcribed.
     day = today()
-    mine = [x for x in db().query(ASSETS, uid=u["id"]) if x.get("status") != "uploading" and x["id"] != aid]
+    mine = [x for x in db().query(ASSETS, uid=u["id"])
+            if x.get("status") != "uploading" and x["id"] != aid and x.get("kind", "video") == "video"]
     used = sum(x.get("duration", 0) for x in mine if (x.get("created_at") or "").startswith(day))
-    if pr.kind != "image" and (used + pr.duration) / 60 > lim.raw_minutes_per_day:
+    if pr.kind == "video" and (used + pr.duration) / 60 > lim.raw_minutes_per_day:
         reject(f"That would go over today's allowance of {lim.raw_minutes_per_day:.0f} minutes of raw "
                "footage. It resets at midnight UTC.", 429)
-    if pr.kind != "image" and lim.raw_minutes_per_month is not None:
+    if pr.kind == "video" and lim.raw_minutes_per_month is not None:
         month_used = sum(x.get("duration", 0) for x in mine if (x.get("created_at") or "").startswith(day[:7]))
         if (month_used + pr.duration) / 60 > lim.raw_minutes_per_month:
             reject(f"That would go over this month's allowance of {lim.raw_minutes_per_month:.0f} minutes of raw "
