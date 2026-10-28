@@ -186,3 +186,19 @@
 /* the shared footer forces muted links with !important; on the blue field they must be the dark ink */
 .lp .lp-foot .site-footer a { color: var(--accent-ink) !important; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: rgba(8, 21, 30, 0.35); }
 .lp .lp-foot .site-footer a:hover { text-decoration-color: currentColor; }
+
+/* ---------------------------------------------------------------- /for/<audience> pages */
+.lp-uc-hero { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); gap: clamp(32px, 5vw, 80px); align-items: center;
+  padding: clamp(48px, 6vw, 96px) var(--m) clamp(40px, 5vw, 72px); }
+.lp-uc-copy h1 { margin: 0; font-size: var(--step-xl); line-height: 0.98; letter-spacing: -0.045em; font-weight: 800; text-wrap: balance; }
+.lp-uc-lead { margin: 24px 0 0; font-size: 20px; line-height: 1.5; max-width: 32em; }
+.lp-uc-media { margin: 0; justify-self: center; }
+.lp-uc-media video { display: block; width: min(300px, 70vw); aspect-ratio: 9 / 16; object-fit: cover; border-radius: 14px; background: var(--surface); }
+.lp-uc-media figcaption { margin-top: 12px; text-align: center; font-size: 15px; color: var(--muted); }
+.lp-foot-for { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 28px; font-size: 15px; }
+.lp-foot-for span { font-weight: 700; }
+@media (max-width: 899px) {
+  .lp-uc-hero { grid-template-columns: 1fr; }
+  .lp-uc-copy h1 { font-size: clamp(36px, 10vw, 56px); }
+  .lp-uc-lead { font-size: 18px; }
+}

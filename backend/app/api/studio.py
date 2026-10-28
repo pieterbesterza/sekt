@@ -23,6 +23,7 @@ from ..security import audit, client_ip, current_user, limiter
 from ..plans import limits_for
 from ..store import ASSETS, EXPORTS, PROJECTS, SHARES, USERS, VERSIONS, db, now_iso
 from ..storage import ORIGINAL_PREFIXES, project_prefix, storage
+from .referrals import code_for
 from .common import media_url, own_export, own_project
 from .editor import _msg_out, _new_version, _queue_preview, _say
 
@@ -208,7 +209,7 @@ def view_share(token: str, request: Request) -> dict:
             "duration": e.get("duration", 0), "width": e.get("width", 0), "height": e.get("height", 0),
             "video": media_url("xwatch", e["id"], e["uid"], ttl=6 * 3600),
             "poster": media_url("xthumb", e["id"], e["uid"], ttl=6 * 3600) if e.get("thumb_key") else None,
-            "expires_at": s["expires_at"]}
+            "expires_at": s["expires_at"], "ref": code_for(e["uid"])}  # "Made with SEKT" links carry the owner's invite
 
 
 # ---------------------------------------------------------------- storage: what's using space, and freeing it

@@ -23,6 +23,8 @@ import Settings from "./pages/Settings";
 import Status from "./pages/Status";
 import Watch from "./pages/Watch";
 import { VerifyEmail, Welcome } from "./pages/Onboarding";
+import UseCase from "./pages/UseCase";
+import { claimReferral } from "./referral";
 
 export type Me = {
   id: string; email: string; name: string; email_verified: boolean; is_admin: boolean; suspended: boolean;
@@ -92,6 +94,13 @@ export default function App() {
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === "error" ? 6500 : 3500);
   }, []);
 
+  const gateNow = !signedIn || !me ? "out" : (me.require_verified && !me.email_verified) ? "verify" : !me.consent_ok ? "consent" : "in";
+  // an invite link this browser came in through: claimed once the account is fully set up
+  useEffect(() => {
+    if (gateNow !== "in") return;
+    claimReferral().then((n) => { if (n) { toast(`Welcome! Your friend's invite added ${n} free AI edits.`, "ok"); reloadMe(); } });
+  }, [gateNow, toast, reloadMe]);
+
   if (!ready) return <><Aurora /><div className="boot"><Logo size={40} /></div></>;
   if (signedIn && !me && meError) return <><Aurora /><AccountError message={meError} retry={reloadMe} /></>;
   const gate = !signedIn || !me ? "out" : (me.require_verified && !me.email_verified) ? "verify" : !me.consent_ok ? "consent" : "in";
@@ -122,6 +131,7 @@ export default function App() {
         <Route path="/report" element={<Public><ReportPage /></Public>} />
         <Route path="/status" element={<Public><Status /></Public>} />
         <Route path="/w/:token" element={<Public><Watch /></Public>} />
+        <Route path="/for/:slug" element={<UseCase />} />
         <Route path="*" element={<Public><NotFound /></Public>} />
       </Routes>
       <StorageNotice />
@@ -180,7 +190,7 @@ export function Footer() {
   );
 }
 
-function Public({ children }: { children: ReactNode }) {
+export function Public({ children }: { children: ReactNode }) {
   const { signedIn } = useApp();
   return (
     <div className="public">

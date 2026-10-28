@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "../api";
+import { Link } from "react-router-dom";
 import { useApp } from "../App";
 import { Icon } from "../components/Icon";
 import Modal from "../components/Modal";
@@ -12,7 +13,7 @@ const EVERY = ["youtube", "tiktok", "portrait"];
 const SHAPES: Record<string, [number, number]> = { "16:9": [48, 27], "9:16": [20, 36], "1:1": [30, 30], "4:5": [27, 34] };
 
 export default function ExportModal({ st, jobs, onClose, onChange }: { st: ProjectState; jobs: Job[]; onClose: () => void; onChange: () => void }) {
-  const { toast } = useApp();
+  const { toast, me } = useApp();
   const [watch, setWatch] = useState<ExportItem | null>(null);
   const [share, setShare] = useState<ExportItem | null>(null);
   const [last, setLast] = useState<string | null>(() => {
@@ -46,6 +47,12 @@ export default function ExportModal({ st, jobs, onClose, onChange }: { st: Proje
         <button className="btn sm icon ghost" onClick={onClose}><Icon name="x" /></button>
       </div>
       <div className="muted small" style={{ marginBottom: 16 }}>Full quality H.264 MP4, loudness set to −14 LUFS (what YouTube and TikTok expect). If the shape differs from your edit, I reframe it around the subject.</div>
+      {me?.plan === "free" && (
+        <div className="export-badge-note small">
+          <span>Free-plan videos carry a small <b>Made with SEKT</b> mark in the corner.</span>
+          <Link className="btn sm" to="/pricing">Remove it with Creator</Link>
+        </div>
+      )}
       <div className="presets">
         <button className="preset all" onClick={goAll} title="YouTube 16:9, vertical 9:16 (TikTok, Shorts, Reels) and 4:5 for feeds">
           <div className="row" style={{ gap: 4, marginBottom: 10, alignItems: "flex-end" }}>

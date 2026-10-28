@@ -8,6 +8,7 @@ import Hero, { CLIPS } from "../landing/Hero";
 import { readRequest } from "../landing/plan";
 import { startBackdrop } from "../landing/backdrop";
 import { useTitle } from "../title";
+import { USE_CASES } from "../landing/useCases";
 import "../landing/landing.css";
 
 const EXAMPLE = "30-second vertical, best moments, upbeat music";
@@ -33,7 +34,7 @@ const FAQ = [
 ];
 
 /** Enter elements once as they scroll into view (content stays visible if script or observers fail). */
-function useReveal() {
+export function useReveal() {
   useEffect(() => {
     if (matchMedia("(prefers-reduced-motion: reduce)").matches || !("IntersectionObserver" in window)) return;
     const els = Array.from(document.querySelectorAll<HTMLElement>(".lp [data-reveal]"));
@@ -46,8 +47,8 @@ function useReveal() {
   }, []);
 }
 
-function TryIt() {
-  const [text, setText] = useState(EXAMPLE);
+export function TryIt({ initial = EXAMPLE }: { initial?: string }) {
+  const [text, setText] = useState(initial);
   const plan = useMemo(() => readRequest(text), [text]);
   const input = useRef<HTMLTextAreaElement>(null);
   // the prompt wraps instead of truncating; grow the box to its text
@@ -87,7 +88,7 @@ function TryIt() {
   );
 }
 
-function CloseForm() {
+export function CloseForm() {
   const nav = useNavigate();
   const [email, setEmail] = useState("");
   const submit = (e: FormEvent) => {
@@ -111,19 +112,26 @@ function CloseForm() {
 }
 
 /** The darkroom behind the whole page (a fixed WebGL canvas; plain black if WebGL is missing). */
-function PageBackdrop() {
+export function PageBackdrop() {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => ref.current ? startBackdrop(ref.current, matchMedia("(prefers-reduced-motion: reduce)").matches) : undefined, []);
   return <canvas ref={ref} className="lp-bg" aria-hidden="true" />;
 }
 
-export default function Landing() {
-  useTitle("");
-  useReveal();
+export function HowItWorks() {
   return (
-    <div className="public lp">
-      <PageBackdrop />
-      <header className="lp-nav">
+    <section id="how" className="lp-steps" aria-labelledby="how-h">
+          <h2 id="how-h" data-reveal>How it works</h2>
+          <div className="lp-steps-row">
+            {STEPS.map(([t, d]) => <div key={t} data-reveal><h3>{t}</h3><p>{d}</p></div>)}
+          </div>
+        </section>
+  );
+}
+
+export function LandingNav() {
+  return (
+    <header className="lp-nav">
         <Link to="/" className="lp-brand" aria-label="SEKT home"><Logo size={30} /></Link>
         <nav>
           <a href="#try">Try it</a>
@@ -133,15 +141,41 @@ export default function Landing() {
         </nav>
         <Link className="lp-btn primary sm" to="/signup">Start free</Link>
       </header>
+  );
+}
+
+export function LandingFooter() {
+  return (
+      <footer className="lp-foot">
+        <div className="lp-foot-top">
+          <p>SEKT is an AI video editor for short-form creators: raw clips in, finished TikToks, Shorts and Reels out.</p>
+          <p>{COMMUNITY.youtube && <a href={COMMUNITY.youtube} target="_blank" rel="noopener noreferrer">YouTube</a>}
+            {COMMUNITY.reddit && <a href={COMMUNITY.reddit} target="_blank" rel="noopener noreferrer">Reddit</a>}
+            <Link to="/support">Support</Link></p>
+          <a href="#top" onClick={(e) => { e.preventDefault(); scrollTo({ top: 0, behavior: "smooth" }); }}>Back to top</a>
+        </div>
+        <a className="lp-foot-mail" href={`mailto:${BRAND.support}`}>{BRAND.support.split("@")[0]}<wbr />@{BRAND.support.split("@")[1]}</a>
+        <nav className="lp-foot-for" aria-label="SEKT for">
+          <span>SEKT for</span>
+          {USE_CASES.map((u) => <Link key={u.slug} to={`/for/${u.slug}`}>{u.short}</Link>)}
+        </nav>
+        <p className="lp-foot-credit">Footage in the demos: clips from Pexels, edited by SEKT. {CLIPS.length} stills, 2 finished edits.</p>
+        <Footer />
+      </footer>
+  );
+}
+
+export default function Landing() {
+  useTitle("");
+  useReveal();
+  return (
+    <div className="public lp">
+      <PageBackdrop />
+      <LandingNav />
       <main>
         <Hero />
         <TryIt />
-        <section id="how" className="lp-steps" aria-labelledby="how-h">
-          <h2 id="how-h" data-reveal>How it works</h2>
-          <div className="lp-steps-row">
-            {STEPS.map(([t, d]) => <div key={t} data-reveal><h3>{t}</h3><p>{d}</p></div>)}
-          </div>
-        </section>
+        <HowItWorks />
 
         <section className="lp-does" aria-labelledby="does-h">
           <h2 id="does-h" data-reveal>Edits like you would, if you had the time.</h2>
@@ -171,18 +205,7 @@ export default function Landing() {
         <CloseForm />
       </main>
 
-      <footer className="lp-foot">
-        <div className="lp-foot-top">
-          <p>SEKT is an AI video editor for short-form creators: raw clips in, finished TikToks, Shorts and Reels out.</p>
-          <p>{COMMUNITY.youtube && <a href={COMMUNITY.youtube} target="_blank" rel="noopener noreferrer">YouTube</a>}
-            {COMMUNITY.reddit && <a href={COMMUNITY.reddit} target="_blank" rel="noopener noreferrer">Reddit</a>}
-            <Link to="/support">Support</Link></p>
-          <a href="#top" onClick={(e) => { e.preventDefault(); scrollTo({ top: 0, behavior: "smooth" }); }}>Back to top</a>
-        </div>
-        <a className="lp-foot-mail" href={`mailto:${BRAND.support}`}>{BRAND.support.split("@")[0]}<wbr />@{BRAND.support.split("@")[1]}</a>
-        <p className="lp-foot-credit">Footage in the demos: clips from Pexels, edited by SEKT. {CLIPS.length} stills, 2 finished edits.</p>
-        <Footer />
-      </footer>
+      <LandingFooter />
     </div>
   );
 }

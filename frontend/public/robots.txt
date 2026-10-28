@@ -1,0 +1,10 @@
+User-agent: *
+Allow: /
+Disallow: /p/
+Disallow: /w/
+Disallow: /admin
+Disallow: /settings
+Disallow: /wallet
+Disallow: /exports
+
+Sitemap: https://sektvideo.com/sitemap.xml

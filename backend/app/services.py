@@ -16,7 +16,8 @@ from .plan.footage import AssetIndex, FootageIndex
 from .plan.schema import EditPlan
 from .render import builder
 from .render.captions import build_ass
-from .store import ASSETS, EXPORTS, PROJECTS, USAGE, VERSIONS, db, new_id, now_iso
+from .plans import plan_for
+from .store import ASSETS, EXPORTS, PROJECTS, USAGE, USERS, VERSIONS, db, new_id, now_iso
 from .storage import asset_prefix, project_prefix, storage
 
 log = logging.getLogger(__name__)
@@ -183,6 +184,14 @@ jobs.FAIL_HOOKS["analyze"] = _analyze_failed
 
 # ------------------------------------------------------------------ render
 
+BADGE = Path(__file__).parent / "data" / "made-with-sekt.png"
+
+
+def wants_badge(uid: str) -> bool:
+    """Free-plan renders carry the "Made with SEKT" mark; any paid plan renders without it."""
+    return plan_for(db().get(USERS, uid)).id == "free"
+
+
 def plan_hash(plan: dict, extra: str) -> str:
     return hashlib.sha256((json.dumps(plan, sort_keys=True) + extra).encode()).hexdigest()[:24]
 
@@ -263,6 +272,8 @@ def render(ctx: jobs.JobContext, plan: EditPlan, *, quality: str, out_key: str, 
         W, H = builder.output_dims(plan, index, short_side, aspect_override)
         spec = builder.RenderSpec(short_side=short_side, fps=fps, quality=quality, music_path=music_path,
                                   aspect_override=aspect_override)
+        if wants_badge(ctx.uid) and BADGE.exists():
+            spec.badge_path = BADGE
         if plan.watermark.enabled:  # the brand kit logo, when the user has one
             logo_key = f"users/{ctx.uid}/brand/logo.png"
             if storage.exists(logo_key):
@@ -346,7 +357,8 @@ def handle_preview(ctx: jobs.JobContext) -> dict:
     if not v:
         raise RuntimeError("version gone")
     plan = EditPlan.model_validate(v["plan"])
-    h = plan_hash(v["plan"], "preview540")
+    # the badge is part of the picture: an upgrade must not reuse a badged preview
+    h = plan_hash(v["plan"], "preview540" + ("-badge" if wants_badge(ctx.uid) else ""))
     key = f"{project_prefix(ctx.uid, ctx.project_id)}/previews/{h}.mp4"
     if storage.exists(key):  # same plan rendered before (e.g. after undo) -> reuse
         db().update(VERSIONS, v["id"], {"preview_key": key, "preview_hash": h})

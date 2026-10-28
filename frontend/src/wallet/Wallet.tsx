@@ -6,6 +6,7 @@ import { startTopup, type Pack } from "../billing";
 import { Icon } from "../components/Icon";
 import BillingSection from "../pages/BillingSection";
 import { useTitle } from "../title";
+import { inviteLink } from "../referral";
 
 type Credits = { plan: number; free: number; topup: number; total: number; allowance: number; capacity: number; plan_refilled_at?: string | null };
 type Entry = { id: string; delta: number; reason: string; bucket: string; balance_after: number; model?: string; created_at: string };
@@ -13,7 +14,7 @@ type WalletData = { credits: Credits; history: Entry[]; packs: Pack[]; can_check
 
 const REASONS: Record<string, string> = {
   signup: "Welcome credits", plan_allowance: "Monthly plan credits", topup_purchase: "Credit pack",
-  ai_edit: "AI edit", test: "Adjustment",
+  ai_edit: "AI edit", test: "Adjustment", referral_joined: "Friend's invite", referral_reward: "A friend joined",
 };
 const day = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric" }) : "");
 
@@ -156,6 +157,8 @@ export default function WalletPage() {
           {me?.plan === "free" && <Link className="btn wallet-upgrade" to="/pricing"><Icon name="sparkles" size={15} /> Get 150 credits every month with Creator</Link>}
         </section>
 
+        <InviteCard />
+
         <BillingSection />
 
         <section className="glass pad col wallet-history" style={{ gap: 10 }}>
@@ -184,4 +187,38 @@ function nextRefill(iso: string) {
   const d = new Date(iso);
   d.setMonth(d.getMonth() + 1);
   return d.toISOString();
+}
+
+type Referrals = { code: string; reward: number; joined: number; rewarded: number; earned: number; monthly_cap: number };
+
+/** Invite friends: both sides get free AI edits (api/referrals.py has the rules). */
+function InviteCard() {
+  const { toast } = useApp();
+  const [r, setR] = useState<Referrals | null>(null);
+  useEffect(() => { api<Referrals>("/api/referrals").then(setR).catch(() => {}); }, []);
+  const link = r ? inviteLink(r.code) : "";
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(link); toast("Invite link copied", "ok"); }
+    catch { toast("Couldn't copy. Select the link and copy it.", "error"); }
+  };
+  const share = async () => {
+    try { await navigator.share({ title: "SEKT", text: `Try SEKT, the AI video editor. We both get ${r?.reward ?? 5} free AI edits.`, url: link }); }
+    catch { /* closed the share sheet */ }
+  };
+  return (
+    <section className="glass pad col invite-card" style={{ gap: 12 }}>
+      <div className="row"><Icon name="share" /><h2 className="grow">Invite friends</h2></div>
+      <p className="muted small">When a friend signs up with your link, you each get <b>{r?.reward ?? 5} free AI edits</b>.</p>
+      {r ? (
+        <>
+          <div className="invite-link">
+            <input className="input" readOnly value={link} onFocus={(e) => e.currentTarget.select()} aria-label="Your invite link" />
+            <button className="btn primary" onClick={copy}><Icon name="copy" size={15} /> Copy</button>
+            {"share" in navigator && <button className="btn" onClick={share}>Share</button>}
+          </div>
+          <div className="small muted">{r.joined ? `${r.joined} friend${r.joined === 1 ? "" : "s"} joined · ${r.earned} credits earned` : "No friends have joined yet."}</div>
+        </>
+      ) : <span className="spinner" />}
+    </section>
+  );
 }

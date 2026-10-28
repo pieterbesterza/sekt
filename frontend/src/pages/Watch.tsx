@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { abs, api, fmtDur } from "../api";
 
-type Shared = { title: string; preset: string; duration: number; width: number; height: number; video: string; poster: string | null; expires_at: string };
+type Shared = { title: string; preset: string; duration: number; width: number; height: number; video: string; poster: string | null; expires_at: string; ref?: string };
 
 /** Public page behind a share link: watch the video (no sign-in), plus a quiet invitation to try SEKT. */
 export default function Watch() {
@@ -31,7 +31,8 @@ export default function Watch() {
       <video src={abs(v.video)} poster={v.poster ? abs(v.poster) : undefined} controls playsInline preload="metadata" />
       <div className="glass watch-cta">
         <div className="grow"><b>Made with SEKT</b><div className="small muted">Raw footage in, finished video out. Edit by describing what you want.</div></div>
-        <Link className="btn primary" to="/signup">Try it free</Link>
+        {/* a full page load, so the owner's invite code is picked up (main.tsx) */}
+        <a className="btn primary" href={v.ref ? `/signup?ref=${encodeURIComponent(v.ref)}` : "/signup"}>Try it free</a>
       </div>
     </div>
   );

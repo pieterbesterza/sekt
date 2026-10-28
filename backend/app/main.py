@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import services  # noqa: F401 - registers job handlers
-from .api import account, admin, billing, editor, internal, legal, media, projects, studio, support, verify
+from .api import account, admin, billing, editor, internal, legal, media, projects, referrals, studio, support, verify
 from .config import ROOT, settings
 from .jobs import start_local_workers, stop_workers
 from .store import init_store
@@ -60,13 +60,13 @@ def create_app(workers: bool = True, store=None) -> FastAPI:  # noqa: ANN001
         from . import credits
         from .media.ffmpeg import available
         from .music import MANIFEST
-        missing = [p.name for p in (credits.DISPOSABLE_LIST, MANIFEST) if not p.exists()]
+        missing = [p.name for p in (credits.DISPOSABLE_LIST, MANIFEST, services.BADGE) if not p.exists()]
         ok = not missing
         return JSONResponse({"ok": ok, "ffmpeg": available(), "role": settings.role, "backend": settings.backend,
                              "missing_files": missing}, status_code=200 if ok else 500)
 
     if settings.role in ("api", "all"):
-        for r in (account.router, verify.router, billing.router, projects.router, editor.router, studio.router, support.router,
+        for r in (account.router, verify.router, billing.router, projects.router, editor.router, studio.router, support.router, referrals.router,
                   media.router, legal.router, admin.router):
             app.include_router(r)
     if settings.role in ("worker", "all"):
@@ -82,8 +82,10 @@ def create_app(workers: bool = True, store=None) -> FastAPI:  # noqa: ANN001
                 return FileResponse(index)
             return JSONResponse({"detail": "Frontend not built. Run ./run"}, status_code=404)
 
-        if (FRONTEND / "assets").exists():
-            app.mount("/assets", StaticFiles(directory=FRONTEND / "assets"), name="assets")
+        # every folder the build ships (assets, landing media, ...), like Firebase Hosting serves them in production
+        for folder in (sorted(FRONTEND.iterdir()) if FRONTEND.exists() else []):
+            if folder.is_dir():
+                app.mount(f"/{folder.name}", StaticFiles(directory=folder), name=f"static-{folder.name}")
 
         @app.get("/")
         def root():

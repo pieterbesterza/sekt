@@ -48,13 +48,14 @@ PLANS: dict[str, Plan] = {
     "free": Plan(
         "free", "Free", "Try SEKT with instant edits.", 0, 0, 0, 0, _free_limits(),
         ["5 free AI edits to try", "Instant edits and one-click styles", "15 min of footage a day",
-         "1080p exports for YouTube, Shorts, TikTok and Reels", "1 GB storage · originals kept 7 days"]),
+         "1080p exports for YouTube, Shorts, TikTok and Reels", "Exports carry a small Made with SEKT mark",
+         "1 GB storage · originals kept 7 days"]),
     "creator": Plan(
         "creator", "Creator", "For people who post every week.", 15, 144, 279, 2679,
         Limits(max_upload_bytes=4 * GB, max_asset_seconds=30 * 60, storage_bytes=25 * GB, raw_minutes_per_day=120,
                raw_minutes_per_month=400, render_minutes_per_day=120, original_retention_days=30,
                ai_credits_per_month=150),
-        ["AI editing: describe it, SEKT edits it", "150 AI edits a month (instant edits are free)",
+        ["AI editing: describe it, SEKT edits it", "150 AI edits a month (instant edits are free)", "No SEKT watermark",
          "400 min of footage a month · clips up to 30 min", "25 GB storage · originals kept 30 days",
          "Top up with extra AI edits any time"], highlight=True),
     "pro": Plan(

@@ -248,3 +248,33 @@ def test_export_prerenders_segments_then_assembles_small_inputs(index, tmp_path)
     assert "setpts=PTS/" not in g and "atempo" not in g and "crop=" not in g  # not applied twice
     assert "anullsrc" in g  # s3 rendered without sound
     assert cmd.duration == pytest.approx(3 + 4 + 2.5)
+
+
+def test_free_renders_carry_the_badge_after_the_users_logo(index):
+    p = plan3()
+    p.watermark.enabled = True
+    p.watermark.position = "tl"
+    p.music.track = "x"
+    cmd = build(p, index, sources(index), RenderSpec(music_path=Path("/m.wav"), logo_path=Path("/logo.png"),
+                                                     badge_path=Path("/badge.png")), Path("/o.mp4"))
+    args = cmd.args
+    assert args.index("/logo.png") < args.index("/badge.png")  # inputs: segments, music, logo, badge
+    g = args[args.index("-filter_complex") + 1]
+    assert "[4:v]scale=" in g and "[5:v]scale=" in g  # logo is input 4, badge input 5 (3 segments + music)
+    assert "[vlogo][badge]overlay=W-w-" in g  # the user's logo is top-left, so the badge moves top-right
+    assert g.count("[vout]") == 1
+
+
+def test_paid_renders_have_no_badge(index):
+    g = build(plan3(), index, sources(index), RenderSpec(), Path("/o.mp4")).args
+    assert "badge" not in " ".join(g)
+
+
+def test_silent_edit_skips_loudness_normalisation(index):
+    """loudnorm on pure silence hands the AAC encoder NaNs and the render fails."""
+    srcs = {k: Source(path=v.path, kind="video", width=v.width, height=v.height, has_audio=False)
+            for k, v in sources(index).items()}
+    g = build(plan3(), index, srcs, RenderSpec(), Path("/o.mp4")).args
+    assert "loudnorm" not in g[g.index("-filter_complex") + 1]
+    g = build(plan3(), index, sources(index), RenderSpec(), Path("/o.mp4")).args
+    assert "loudnorm" in g[g.index("-filter_complex") + 1]

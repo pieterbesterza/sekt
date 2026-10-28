@@ -801,3 +801,8 @@ a:not(.btn):not(.nav-item):not(.brand):not(.step-item):not(.beta-card):not(.upse
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* wallet: invite friends */
+.invite-link { display: flex; gap: 8px; flex-wrap: wrap; }
+.invite-link .input { flex: 1 1 220px; min-width: 0; font-variant-numeric: tabular-nums; }
+.export-badge-note { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: space-between; margin: -4px 0 16px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--raised); color: var(--muted); }

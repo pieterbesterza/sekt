@@ -17,7 +17,7 @@ export function SidebarUpsell() {
   if (!useFree()) return null;
   return (
     <Link to="/pricing" className="upsell-card">
-      <div className="row" style={{ gap: 8 }}><Icon name="sparkles" size={16} /><b>Go Creator</b><span className="chip tiny upsell-price">$12/mo</span></div>
+      <div className="row" style={{ gap: 8 }}><Icon name="sparkles" size={16} /><b>Go Creator</b><span className="chip tiny upsell-price">$15/mo</span></div>
       <div className="small">Let AI edit for you. Bigger limits, longer clips and 30-day storage.</div>
       <span className="btn sm upsell-btn">See plans <Icon name="send" size={13} /></span>
     </Link>
@@ -46,7 +46,7 @@ export function DashboardUpsell() {
       <div className="grow">
         <span className="chip tiny upsell-price">New · Paid plans</span>
         <h2>Describe it. SEKT edits it.</h2>
-        <p className="small">Creator includes AI editing, 400 minutes of footage a month and 25 GB of storage. From <b>$12/month</b>, cancel any time.</p>
+        <p className="small">Creator includes AI editing, 400 minutes of footage a month and 25 GB of storage. From <b>$15/month</b>, cancel any time.</p>
         <ul className="upsell-perks">{PERKS.map((p) => <li key={p}><Icon name="check" size={14} /> {p}</li>)}</ul>
       </div>
       <div className="col upsell-actions">
@@ -77,7 +77,7 @@ export function LimitUpsell() {
         <ul className="upsell-perks">{PERKS.map((p) => <li key={p}><Icon name="check" size={14} /> {p}</li>)}</ul>
         <div className="row" style={{ justifyContent: "flex-end", marginTop: 16 }}>
           <button className="btn ghost" onClick={() => setMsg(null)}>Maybe later</button>
-          <button className="btn primary" onClick={() => { setMsg(null); nav("/pricing"); }}>See plans · from $12/mo</button>
+          <button className="btn primary" onClick={() => { setMsg(null); nav("/pricing"); }}>See plans · from $15/mo</button>
         </div>
       </div>
     </Modal>

@@ -34,6 +34,7 @@ class RenderSpec:
     # segment id -> [(seconds into the segment's output, subject x 0..1)]: the crop pans with the subject
     tracks: dict[str, list[tuple[float, float]]] = field(default_factory=dict)
     logo_path: Path | None = None  # brand kit logo for the watermark
+    badge_path: Path | None = None  # the "Made with SEKT" mark on free-plan renders (paid plans render without it)
     # segment id -> that segment rendered on its own at the output size (exports; see prerender_args)
     prerendered: dict[str, Source] = field(default_factory=dict)
 
@@ -213,20 +214,37 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
         post.append(f"ass=filename='{spec.ass_path}'")
     finish = [f"fade=t=out:st={max(0.0, total - 0.4):.3f}:d=0.4", "format=yuv420p"]
     wm = plan.watermark
-    logo_input = None
+    # overlays after the music input, in this order: the user's logo, then the SEKT badge
+    next_input = n + (1 if spec.music_path is not None else 0)
+    logo_input = badge_input = None
     if wm.enabled and spec.logo_path is not None:
-        logo_input = n + (1 if spec.music_path is not None else 0)
-        lw = int(min(W, H) * {"s": 0.16, "m": 0.22, "l": 0.30}[wm.size]) // 2 * 2
-        mx, my = int(W * 0.04), int(H * (0.05 if H > W else 0.05))
-        # stay out of the Shorts/TikTok side buttons and bottom captions on vertical video
-        pos = {"tl": (f"{mx}", f"{my}"), "tr": (f"W-w-{mx}", f"{my}"),
-               "bl": (f"{mx}", f"H-h-{int(H * (0.22 if H > W else 0.06))}"),
-               "br": (f"W-w-{int(W * (0.16 if H > W else 0.04))}", f"H-h-{int(H * (0.22 if H > W else 0.06))}")}[wm.position]
-        graph.append("[vj]" + (",".join(post) if post else "null") + "[vpre]")
-        graph.append(f"[{logo_input}:v]scale={lw}:-2,format=rgba,colorchannelmixer=aa={wm.opacity:.2f}[logo]")
-        graph.append(f"[vpre][logo]overlay={pos[0]}:{pos[1]}:shortest=1," + ",".join(finish) + "[vout]")
-    else:
+        logo_input, next_input = next_input, next_input + 1
+    if spec.badge_path is not None:
+        badge_input = next_input
+    if logo_input is None and badge_input is None:
         graph.append("[vj]" + ",".join(post + finish) + "[vout]")
+    else:
+        graph.append("[vj]" + (",".join(post) if post else "null") + "[vpre]")
+        cur = "vpre"
+        if logo_input is not None:
+            lw = int(min(W, H) * {"s": 0.16, "m": 0.22, "l": 0.30}[wm.size]) // 2 * 2
+            mx, my = int(W * 0.04), int(H * (0.05 if H > W else 0.05))
+            # stay out of the Shorts/TikTok side buttons and bottom captions on vertical video
+            pos = {"tl": (f"{mx}", f"{my}"), "tr": (f"W-w-{mx}", f"{my}"),
+                   "bl": (f"{mx}", f"H-h-{int(H * (0.22 if H > W else 0.06))}"),
+                   "br": (f"W-w-{int(W * (0.16 if H > W else 0.04))}", f"H-h-{int(H * (0.22 if H > W else 0.06))}")}[wm.position]
+            graph.append(f"[{logo_input}:v]scale={lw}:-2,format=rgba,colorchannelmixer=aa={wm.opacity:.2f}[logo]")
+            graph.append(f"[{cur}][logo]overlay={pos[0]}:{pos[1]}:shortest=1[vlogo]")
+            cur = "vlogo"
+        if badge_input is not None:
+            # small, top-left (top-right when the user's own logo sits top-left): clear of captions and app buttons
+            bw = int(min(W, H) * 0.24) // 2 * 2
+            bx = f"W-w-{int(W * 0.04)}" if (logo_input is not None and wm.position == "tl") else f"{int(W * 0.04)}"
+            by = f"{int(H * (0.045 if H > W else 0.05))}"
+            graph.append(f"[{badge_input}:v]scale={bw}:-2,format=rgba[badge]")
+            graph.append(f"[{cur}][badge]overlay={bx}:{by}:shortest=1[vbadge]")
+            cur = "vbadge"
+        graph.append(f"[{cur}]" + ",".join(finish) + "[vout]")
 
     # ---- audio finishing: cleanup, music with ducking, loudness
     speech = ["highpass=f=70"]
@@ -251,7 +269,12 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
             graph.append("[sp][mus]amix=inputs=2:duration=first:normalize=0[mix]")
         final_a = "mix"
     tail = []
-    if plan.audio.normalize:
+    # loudnorm on pure digital silence divides by zero loudness and hands the encoder NaNs (the render then fails):
+    # only normalise when there is sound to normalise
+    has_sound = spec.music_path is not None or any(
+        (spec.prerendered.get(s.id) or sources[s.asset_id]).has_audio and not s.muted and s.volume > 0 for s in plan.segments
+        if (spec.prerendered.get(s.id) or sources[s.asset_id]).kind == "video")
+    if plan.audio.normalize and has_sound:
         tail.append(f"loudnorm=I={plan.audio.target_lufs:.1f}:TP=-1.5:LRA=11")
     tail += [FMT_A, f"afade=t=out:st={max(0.0, total - 0.4):.3f}:d=0.4", f"atrim=duration={total:.3f}"]
     graph.append(f"[{final_a}]" + ",".join(tail) + "[aout]")
@@ -264,8 +287,10 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
     else:
         venc = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "27", "-g", str(fps)]
         aenc = ["-c:a", "aac", "-b:a", "128k"]
-    if logo_input is not None:  # after the music input, matching the index used in the graph
+    if logo_input is not None:  # after the music input, matching the indexes used in the graph
         args += ["-loop", "1", "-i", str(spec.logo_path)]
+    if badge_input is not None:
+        args += ["-loop", "1", "-i", str(spec.badge_path)]
     args += ["-filter_complex", ";".join(graph), "-map", "[vout]", "-map", "[aout]", *venc,
              "-pix_fmt", "yuv420p", "-r", str(fps), *aenc, "-ar", "48000", "-t", f"{total:.3f}",
              "-movflags", "+faststart", str(out_path)]
