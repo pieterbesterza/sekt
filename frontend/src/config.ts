@@ -35,7 +35,7 @@ export const BRAND = {
 
 // Community links for the Support page. Leave a link empty until the channel exists: it then shows "Coming soon".
 export const COMMUNITY = {
-  youtube: "",
+  youtube: "https://www.youtube.com/@sekt-it",
   reddit: "",
   discord: "",
 };
