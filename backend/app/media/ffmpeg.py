@@ -71,7 +71,9 @@ def ffmpeg(args: list[str], *, duration: float = 0.0, on_progress: Callable[[flo
     t.join(timeout=5)
     if proc.returncode != 0:
         msg = "".join(stderr_buf).strip().splitlines()[-6:]
-        raise FFmpegError("ffmpeg failed: " + " | ".join(msg))
+        if proc.returncode < 0:  # killed by a signal, usually the kernel's out-of-memory killer
+            msg.append(f"killed by signal {-proc.returncode}" + (" (out of memory?)" if proc.returncode == -9 else ""))
+        raise FFmpegError(f"ffmpeg failed (exit {proc.returncode}): " + " | ".join(msg))
 
 
 @dataclass

@@ -282,6 +282,19 @@ def render(ctx: jobs.JobContext, plan: EditPlan, *, quality: str, out_key: str, 
                 spec.stab_paths[seg.id] = trf
             timings["stabilize_detect"] = round(time.monotonic() - t, 2)
         base = 0.3 if plan.stabilize else 0.0
+        if quality == "export":
+            # one segment at a time at the output size, so the final pass only decodes small intermediates
+            t = time.monotonic()
+            vids = [seg for seg in plan.segments if sources[seg.asset_id].kind == "video"]
+            for k, seg in enumerate(vids):
+                ctx.progress(base + 0.5 * (1 - base) * k / max(1, len(vids)), "Preparing clips", force=k == 0)
+                pre_path = work / f"seg-{k}.mkv"
+                pre_args, pre_audio = builder.prerender_args(plan, index, seg, sources[seg.asset_id], spec, pre_path)
+                ff.ffmpeg(pre_args, should_cancel=ctx.canceled)
+                spec.prerendered[seg.id] = builder.Source(path=pre_path, kind="video", width=W, height=H,
+                                                          has_audio=pre_audio)
+            timings["prerender"] = round(time.monotonic() - t, 2)
+            base += 0.5 * (1 - base)
         tmp_out = work / "out.mp4"
         cmd = builder.build(plan, index, sources, spec, tmp_out)
         if quality == "export":

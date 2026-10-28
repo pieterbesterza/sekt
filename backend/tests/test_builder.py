@@ -227,3 +227,24 @@ def test_hook_split_and_watermark_ops(index):
     assert sorted(s.id for s in p3.segments) == sorted(s.id for s in p.segments) and ctx.notes
     p4 = apply_ops(p, parse_ops([{"op": "watermark", "position": "tl", "size": "l"}]), Context(index))
     assert p4.watermark.enabled and p4.watermark.position == "tl" and p4.watermark.size == "l"
+
+
+def test_export_prerenders_segments_then_assembles_small_inputs(index, tmp_path):
+    from app.render.builder import prerender_args
+    p = plan3()
+    p.reframe.aspect = "9:16"
+    spec = RenderSpec(short_side=1080, quality="export")
+    srcs = sources(index)
+    args, has_audio = prerender_args(p, index, p.segments[1], srcs["clip2"], spec, tmp_path / "s.mkv")
+    assert args.count("-i") == 1 and has_audio
+    g = args[args.index("-filter_complex") + 1]
+    assert "scale=1080:1920" in g and "setpts=PTS/0.5000" in g and "atempo=0.5000" in g
+    assert args[args.index("-t", args.index("-i")) + 1] == "4.000"  # output length = 2s at half speed
+    spec.prerendered = {s.id: Source(path=tmp_path / f"{s.id}.mkv", kind="video", width=1080, height=1920,
+                                     has_audio=s.id != "s3") for s in p.segments}
+    cmd = build(p, index, srcs, spec, Path("/o.mp4"))
+    assert "-ss" not in cmd.args  # intermediates start at 0 and are already trimmed
+    g = cmd.args[cmd.args.index("-filter_complex") + 1]
+    assert "setpts=PTS/" not in g and "atempo" not in g and "crop=" not in g  # not applied twice
+    assert "anullsrc" in g  # s3 rendered without sound
+    assert cmd.duration == pytest.approx(3 + 4 + 2.5)

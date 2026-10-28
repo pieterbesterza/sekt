@@ -34,6 +34,8 @@ class RenderSpec:
     # segment id -> [(seconds into the segment's output, subject x 0..1)]: the crop pans with the subject
     tracks: dict[str, list[tuple[float, float]]] = field(default_factory=dict)
     logo_path: Path | None = None  # brand kit logo for the watermark
+    # segment id -> that segment rendered on its own at the output size (exports; see prerender_args)
+    prerendered: dict[str, Source] = field(default_factory=dict)
 
 
 @dataclass
@@ -154,44 +156,33 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
     n = len(plan.segments)
 
     for i, seg in enumerate(plan.segments):
-        src = sources[seg.asset_id]
-        if src.kind == "image":
+        src = spec.prerendered.get(seg.id) or sources[seg.asset_id]
+        if seg.id in spec.prerendered:
+            args += ["-threads", "2", "-i", str(src.path)]
+        elif src.kind == "image":
             args += ["-loop", "1", "-framerate", str(fps), "-t", f"{seg.duration:.3f}", "-i", str(src.path)]
         else:
-            args += ["-ss", f"{seg.start:.3f}", "-t", f"{seg.src_duration:.3f}", "-i", str(src.path)]
+            # capped decoder threads: one decoder per segment, so the default (one per core each) oversubscribes
+            args += ["-threads", "2", "-ss", f"{seg.start:.3f}", "-t", f"{seg.src_duration:.3f}", "-i", str(src.path)]
 
     for i, seg in enumerate(plan.segments):
-        src = sources[seg.asset_id]
         dur = seg.duration
-        fx, fy = subject_center(index, seg)
-        chain: list[str] = []
-        if seg.id in spec.stab_paths:
-            chain.append(f"vidstabtransform=input='{spec.stab_paths[seg.id]}':smoothing=18:zoom=4:optzoom=0")
-        chain.append("setpts=PTS-STARTPTS")
-        if src.kind == "image":
-            frames = max(1, int(round(dur * fps)))
-            R = W / H
-            sa = src.width / src.height if src.width and src.height else R
-            crop = (f"crop=w='trunc(ih*{R:.6f}/2)*2':h=ih" if sa > R else f"crop=w=iw:h='trunc(iw/{R:.6f}/2)*2'")
-            # slow Ken Burns push-in
-            chain += [crop, f"scale={W * 2}:{H * 2}", f"zoompan=z='1+0.08*on/{frames}':x='iw/2-(iw/zoom/2)':"
-                      f"y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={fps}"]
-        else:
-            if abs(seg.speed - 1.0) > 1e-3:
-                chain.append(f"setpts=PTS/{seg.speed:.4f}")
-            chain.append(_frame(src, W, H, plan.reframe.mode, fx, fy, str(i), spec.tracks.get(seg.id)))
-        # fps again after the timestamp reset: xfade needs a declared constant frame rate on every input
-        chain += [f"fps={fps}", "setsar=1", "format=yuv420p", f"trim=duration={dur:.3f}", "setpts=PTS-STARTPTS",
-                  f"fps={fps}"]
+        if seg.id in spec.prerendered:
+            # already WxH at the output frame rate, speed and volume applied: just line it up
+            pre = spec.prerendered[seg.id]
+            graph.append(f"[{i}:v]setpts=PTS-STARTPTS,fps={fps},setsar=1,format=yuv420p,trim=duration={dur:.3f},"
+                         f"setpts=PTS-STARTPTS,fps={fps}[v{i}]")
+            if pre.has_audio:
+                graph.append(f"[{i}:a]asetpts=PTS-STARTPTS,{FMT_A},apad,atrim=duration={dur:.3f},"
+                             f"asetpts=PTS-STARTPTS[a{i}]")
+            else:
+                graph.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={dur:.3f},{FMT_A}[a{i}]")
+            continue
+        src = sources[seg.asset_id]
+        chain = segment_video_chain(plan, index, seg, src, spec, W, H, str(i))
         graph.append(f"[{i}:v]" + ",".join(chain) + f"[v{i}]")
-
-        if src.kind == "video" and src.has_audio and not seg.muted and seg.volume > 0:
-            achain = ["asetpts=PTS-STARTPTS", *_atempo(seg.speed)]
-            if abs(seg.volume - 1.0) > 1e-3:
-                achain.append(f"volume={seg.volume:.3f}")
-            achain += [FMT_A, "apad", f"atrim=duration={dur:.3f}", "asetpts=PTS-STARTPTS"]
-            # 15ms fades at each cut so jump cuts don't click
-            achain += ["afade=t=in:d=0.015", f"afade=t=out:st={max(0.0, dur - 0.015):.3f}:d=0.015"]
+        achain = segment_audio_chain(seg, src)
+        if achain:
             graph.append(f"[{i}:a]" + ",".join(achain) + f"[a{i}]")
         else:
             graph.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={dur:.3f},{FMT_A}[a{i}]")
@@ -279,6 +270,67 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
              "-pix_fmt", "yuv420p", "-r", str(fps), *aenc, "-ar", "48000", "-t", f"{total:.3f}",
              "-movflags", "+faststart", str(out_path)]
     return BuiltCommand(args=args, duration=total, width=W, height=H)
+
+
+def segment_video_chain(plan: EditPlan, index: FootageIndex, seg: Segment, src: Source, spec: RenderSpec,
+                        W: int, H: int, tag: str) -> list[str]:
+    """One segment's source frames -> exactly WxH at the output frame rate (stabilised, sped up, reframed)."""
+    fps, dur = spec.fps, seg.duration
+    fx, fy = subject_center(index, seg)
+    chain: list[str] = []
+    if seg.id in spec.stab_paths:
+        chain.append(f"vidstabtransform=input='{spec.stab_paths[seg.id]}':smoothing=18:zoom=4:optzoom=0")
+    chain.append("setpts=PTS-STARTPTS")
+    if src.kind == "image":
+        frames = max(1, int(round(dur * fps)))
+        R = W / H
+        sa = src.width / src.height if src.width and src.height else R
+        crop = (f"crop=w='trunc(ih*{R:.6f}/2)*2':h=ih" if sa > R else f"crop=w=iw:h='trunc(iw/{R:.6f}/2)*2'")
+        # slow Ken Burns push-in
+        chain += [crop, f"scale={W * 2}:{H * 2}", f"zoompan=z='1+0.08*on/{frames}':x='iw/2-(iw/zoom/2)':"
+                  f"y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={fps}"]
+    else:
+        if abs(seg.speed - 1.0) > 1e-3:
+            chain.append(f"setpts=PTS/{seg.speed:.4f}")
+        chain.append(_frame(src, W, H, plan.reframe.mode, fx, fy, tag, spec.tracks.get(seg.id)))
+    # fps again after the timestamp reset: xfade needs a declared constant frame rate on every input
+    chain += [f"fps={fps}", "setsar=1", "format=yuv420p", f"trim=duration={dur:.3f}", "setpts=PTS-STARTPTS",
+              f"fps={fps}"]
+    return chain
+
+
+def segment_audio_chain(seg: Segment, src: Source) -> list[str]:
+    """The segment's own sound (speed, volume, click-free cut edges), or [] when it has none."""
+    if not (src.kind == "video" and src.has_audio and not seg.muted and seg.volume > 0):
+        return []
+    dur = seg.duration
+    achain = ["asetpts=PTS-STARTPTS", *_atempo(seg.speed)]
+    if abs(seg.volume - 1.0) > 1e-3:
+        achain.append(f"volume={seg.volume:.3f}")
+    achain += [FMT_A, "apad", f"atrim=duration={dur:.3f}", "asetpts=PTS-STARTPTS"]
+    # 15ms fades at each cut so jump cuts don't click
+    achain += ["afade=t=in:d=0.015", f"afade=t=out:st={max(0.0, dur - 0.015):.3f}:d=0.015"]
+    return achain
+
+
+def prerender_args(plan: EditPlan, index: FootageIndex, seg: Segment, src: Source, spec: RenderSpec,
+                   out_path: Path) -> tuple[list[str], bool]:
+    """Render one video segment on its own, already at the output size. Exports do this first so the final pass
+    never holds more than one full-resolution source in memory: 20+ 4K inputs open at once got ffmpeg killed.
+    Returns (args, has_audio)."""
+    W, H = output_dims(plan, index, spec.short_side, spec.aspect_override)
+    vchain = segment_video_chain(plan, index, seg, src, spec, W, H, "0")
+    achain = segment_audio_chain(seg, src)
+    graph = ["[0:v]" + ",".join(vchain) + "[v]"]
+    maps = ["-map", "[v]"]
+    if achain:
+        graph.append("[0:a]" + ",".join(achain) + "[a]")
+        maps += ["-map", "[a]", "-c:a", "pcm_s16le", "-ar", "48000"]
+    # near-lossless intermediate: it gets encoded once more in the final pass
+    args = ["-threads", "4", "-ss", f"{seg.start:.3f}", "-t", f"{seg.src_duration:.3f}", "-i", str(src.path),
+            "-filter_complex", ";".join(graph), *maps, "-c:v", "libx264", "-preset", "veryfast", "-crf", "15",
+            "-g", str(spec.fps), "-pix_fmt", "yuv420p", "-t", f"{seg.duration:.3f}", str(out_path)]
+    return args, bool(achain)
 
 
 def stab_detect_args(src: Source, seg: Segment, trf: Path) -> list[str]:
