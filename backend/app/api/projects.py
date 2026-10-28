@@ -186,11 +186,13 @@ def upload_init(pid: str, body: UploadInit, request: Request, u: dict = Depends(
         "rights": {"confirmed": True, "at": now_iso(), "ip": client_ip(request), "terms_version": TERMS_VERSION},
     })
     db().update(PROJECTS, pid, {"updated_at": now_iso()})
+    headers = {"Content-Type": ctype}
     if storage.direct_upload:
-        url = storage.signed_put(a["original_key"], ctype)
+        url = storage.signed_put(a["original_key"], ctype, max_bytes=body.size)  # exactly the size declared
+        headers["x-goog-content-length-range"] = f"0,{body.size}"
     else:
         url = local_upload_url(aid, u["id"])
-    return {"asset": asset_out(a), "upload": {"method": "PUT", "url": url, "headers": {"Content-Type": ctype},
+    return {"asset": asset_out(a), "upload": {"method": "PUT", "url": url, "headers": headers,
                                               "direct": storage.direct_upload}}
 
 
@@ -216,6 +218,9 @@ def upload_complete(aid: str, u: dict = Depends(current_user)) -> dict:
         pr = ff.probe(storage.local_path(key))
         if pr.kind == "video" and (pr.width < 64 or pr.height < 64):
             raise ff.FFmpegError("video is too small")
+        # 8K video / 200-megapixel photos at most: bigger frames are decompression bombs, not footage
+        if pr.width * pr.height > (210_000_000 if pr.kind == "image" else 8192 * 8192):
+            raise ff.FFmpegError("resolution is too large")
         if pr.kind != "image" and pr.duration > lim.max_asset_seconds:
             raise ff.FFmpegError(f"longer than your plan's limit of {lim.max_asset_seconds / 60:.0f} minutes")
         if pr.kind != "image" and pr.duration < 0.3:

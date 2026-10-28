@@ -42,7 +42,10 @@ def ass_time(t: float) -> str:
 
 
 def esc(text: str) -> str:
-    return text.replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", " ")
+    # no override tags, and no control characters: libass also ends a line at \r, which could start a new
+    # Dialogue/section line in the subtitle file
+    text = text.replace("\\", "").replace("{", "(").replace("}", ")")
+    return "".join(" " if (ord(c) < 32 or ord(c) == 127 or c in "  \x85") else c for c in text)
 
 
 # -------------------------------------------------------------- words on the output timeline

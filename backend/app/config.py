@@ -13,6 +13,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
+# Test sign-in accepts unverified "test:<uid>:<email>" tokens. Never on Google Cloud, whatever the env says.
+if os.environ.get("SEKT_AUTH") == "test" and os.environ.get("SEKT_BACKEND") == "gcp":
+    raise RuntimeError("SEKT_AUTH=test is not allowed with SEKT_BACKEND=gcp")
+
 # Bump these when the legal text changes; users are asked to accept again.
 TERMS_VERSION = "2026-10-27"
 PRIVACY_VERSION = "2026-10-27b"

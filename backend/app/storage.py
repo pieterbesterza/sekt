@@ -32,7 +32,7 @@ class Storage(Protocol):
     def usage(self, prefix: str) -> int: ...
     def list_sizes(self, prefix: str) -> list[tuple[str, int]]: ...
     def signed_get(self, key: str, ttl: int, download_name: str | None = None, content_type: str | None = None) -> str: ...
-    def signed_put(self, key: str, content_type: str, ttl: int = 3600) -> str: ...
+    def signed_put(self, key: str, content_type: str, ttl: int = 3600, max_bytes: int = 0) -> str: ...
 
 
 class LocalStorage:
@@ -101,7 +101,7 @@ class LocalStorage:
     def signed_get(self, key: str, ttl: int, download_name: str | None = None, content_type: str | None = None) -> str:
         raise NotImplementedError  # local files are served by the media endpoint directly
 
-    def signed_put(self, key: str, content_type: str, ttl: int = 3600) -> str:
+    def signed_put(self, key: str, content_type: str, ttl: int = 3600, max_bytes: int = 0) -> str:
         raise NotImplementedError
 
 
@@ -166,10 +166,13 @@ class GCSStorage(LocalStorage):
         self._url_cache[cache_key] = (time.time() + ttl, url)
         return url
 
-    def signed_put(self, key: str, content_type: str, ttl: int = 3600) -> str:
+    def signed_put(self, key: str, content_type: str, ttl: int = 3600, max_bytes: int = 0) -> str:
+        # The size range is part of the signature, so Cloud Storage itself refuses a bigger body. Without it the
+        # URL accepted any size for an hour, and an upload that's never "completed" was only cleaned up days later.
+        headers = {"x-goog-content-length-range": f"0,{max_bytes}"} if max_bytes else None
         return self.bucket.blob(key).generate_signed_url(
             version="v4", expiration=dt.timedelta(seconds=ttl), method="PUT", content_type=content_type,
-            **self._signing_kwargs())
+            headers=headers, **self._signing_kwargs())
 
 
 storage: Storage = (GCSStorage(settings.bucket, Path(settings.media_mount)) if settings.backend == "gcp"
@@ -183,9 +186,15 @@ def asset_prefix(uid: str, asset_id: str) -> str:
 ORIGINAL_PREFIXES = ("originals", "originals-30d")  # bucket lifecycle rules delete these after 7 and 30 days
 
 
+# Extensions an upload may keep on disk. Anything else is stored as .bin: ffmpeg picks some demuxers by extension
+# (an ".m3u8" playlist would make it open other files and URLs), so the name must never choose one.
+MEDIA_EXTS = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".mts", ".m2ts", ".3gp", ".mp3", ".wav", ".m4a",
+              ".aac", ".flac", ".ogg", ".oga", ".opus", ".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".gif"}
+
+
 def original_key(uid: str, asset_id: str, ext: str, retention_days: int = 7) -> str:
     """Originals live under a prefix per retention period so bucket lifecycle rules can expire them."""
-    safe = "".join(c for c in ext.lower()[:8] if c.isalnum() or c == ".") or ".bin"
+    safe = ext.lower() if ext.lower() in MEDIA_EXTS else ".bin"
     prefix = "originals-30d" if retention_days >= 30 else "originals"
     return f"{prefix}/{uid}/{asset_id}{safe}"
 

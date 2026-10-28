@@ -13,4 +13,5 @@ def sign(*parts: str) -> str:
 
 
 def verify(sig: str, *parts: str) -> bool:
-    return hmac.compare_digest(sig, sign(*parts))
+    # bytes: compare_digest raises on non-ASCII str, which turned a junk signature into a 500
+    return hmac.compare_digest(sig.encode("utf-8", "replace"), sign(*parts).encode())

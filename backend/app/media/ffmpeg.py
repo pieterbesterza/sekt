@@ -99,17 +99,26 @@ def _fps(rate: str) -> float:
 
 
 IMAGE_CODECS = {"mjpeg", "png", "webp", "bmp", "tiff", "gif"}
+# Container formats a camera, phone, editor or image tool writes. Playlists and scripts (hls, concat, ...) are left
+# out on purpose: they make ffmpeg read other files or URLs named inside them.
+MEDIA_FORMATS = {
+    "mov", "mp4", "m4a", "3gp", "3g2", "mj2", "matroska", "webm", "avi", "mpegts", "mpeg", "mp3", "wav", "flac",
+    "ogg", "aac", "flv", "asf", "dv", "mxf", "caf", "aiff", "w64", "image2", "jpeg_pipe", "png_pipe", "webp_pipe",
+    "gif", "gif_pipe", "bmp_pipe", "tiff_pipe", "heif", "jpegxl_pipe", "avif",
+}
 
 
 def probe(path: Path) -> ProbeResult:
     """Identify a file by its content. Raises FFmpegError if it isn't usable media."""
-    r = run([settings.ffprobe, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
-            timeout=60)
+    r = run([settings.ffprobe, "-v", "error", "-protocol_whitelist", "file", "-print_format", "json",
+             "-show_format", "-show_streams", str(path)], timeout=60)
     if r.returncode != 0:
         raise FFmpegError("not a readable media file")
     info = json.loads(r.stdout or b"{}")
     streams = info.get("streams", [])
     fmt = info.get("format", {})
+    if not set((fmt.get("format_name") or "").split(",")) & MEDIA_FORMATS:
+        raise FFmpegError(f"unsupported file format ({(fmt.get('format_name') or 'unknown')[:40]})")
     v = next((s for s in streams if s.get("codec_type") == "video"
               and not s.get("disposition", {}).get("attached_pic")), None)
     a = next((s for s in streams if s.get("codec_type") == "audio"), None)

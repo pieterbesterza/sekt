@@ -7,6 +7,7 @@ and PayFast's server confirms them.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import ipaddress
 import logging
 import socket
@@ -93,7 +94,7 @@ def itn_signature_ok(pairs: list[tuple[str, str]]) -> bool:
     s = itn_param_string(pairs)
     if settings.payfast_passphrase:
         s += "&passphrase=" + enc(settings.payfast_passphrase)
-    return bool(got) and hashlib.md5(s.encode()).hexdigest() == got
+    return bool(got) and hmac.compare_digest(hashlib.md5(s.encode()).hexdigest().encode(), got.encode("utf-8", "replace"))
 
 
 def source_ok(ip: str) -> bool:

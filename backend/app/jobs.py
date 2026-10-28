@@ -134,7 +134,13 @@ def run_one(job: dict) -> None:
         _on_fail(job, "canceled")
     except Exception as e:  # noqa: BLE001 - a failed job must never kill the worker
         log.error("job %s (%s) failed: %s\n%s", job["id"], job["kind"], e, traceback.format_exc())
-        finish(job, status="failed", message="Failed", error=str(e)[:1500])
+        # Users see our own messages (RuntimeError/ValueError are written for them); ffmpeg output, storage paths
+        # and library errors stay in the logs and the job's error_detail.
+        from .media.ffmpeg import FFmpegError
+        public = (str(e)[:300] if type(e) in (RuntimeError, ValueError) and not isinstance(e, FFmpegError)
+                  else "Something went wrong while processing this. Please try again; if it keeps happening, "
+                       "contact support.")
+        finish(job, status="failed", message="Failed", error=public, error_detail=str(e)[:1500])
         _on_fail(job, str(e))
 
 

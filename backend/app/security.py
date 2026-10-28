@@ -147,6 +147,8 @@ limiter = RateLimiter()
 
 def client_ip(request: Request) -> str:
     fwd = request.headers.get("x-forwarded-for", "")
-    if fwd and settings.backend == "gcp":  # Cloud Run sets this; first hop is the client
-        return fwd.split(",")[0].strip()
+    if fwd and settings.backend == "gcp":
+        # Google's front end APPENDS the address it saw, so only the last entry is trustworthy. Everything before
+        # it comes from the client and can be forged (it was used for per-IP limits on sign-up credits and forms).
+        return fwd.split(",")[-1].strip()
     return request.client.host if request.client else "?"

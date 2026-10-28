@@ -8,11 +8,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
       fonts-open-sans fonts-dejavu-core \
  && rm -rf /var/lib/apt/lists/*
 
-# Static ffmpeg (GPL build: libx264, libass, vid.stab). Checksum verified against the publisher's .md5 file.
+# Static ffmpeg 7.0.2 (GPL build: libx264, libass, vid.stab), pinned by SHA-256. The publisher's own .md5 file
+# came from the same server, so it couldn't catch a tampered download. When a new release breaks this check,
+# verify the new file and update FFMPEG_SHA256 on purpose.
+ARG FFMPEG_SHA256=abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67
 RUN mkdir -p /opt/ffmpeg && cd /tmp \
  && curl -fsSLo ff.tar.xz https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz \
- && curl -fsSLo ff.md5 https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz.md5 \
- && echo "$(cut -d' ' -f1 ff.md5)  ff.tar.xz" | md5sum -c - \
+ && echo "$FFMPEG_SHA256  ff.tar.xz" | sha256sum -c - \
  && tar -xf ff.tar.xz && cp ffmpeg-*-static/ffmpeg ffmpeg-*-static/ffprobe /opt/ffmpeg/ \
  && rm -rf /tmp/ff* && /opt/ffmpeg/ffmpeg -hide_banner -version | head -1
 

@@ -132,7 +132,9 @@ async def upload_logo(request: Request, file: UploadFile = File(...), u: dict = 
     with tempfile.TemporaryDirectory() as tmp:
         src, out = Path(tmp) / "in", Path(tmp) / "logo.png"
         src.write_bytes(data)
-        r = subprocess.run([settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
+        # max_pixels: a few-MB "decompression bomb" claiming e.g. 30000x30000 would otherwise take GBs to decode
+        r = subprocess.run([settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                            "-protocol_whitelist", "file", "-max_pixels", "25000000", "-i", str(src),
                             "-frames:v", "1", "-vf", "scale='min(800,iw)':-2:flags=lanczos,format=rgba", str(out)],
                            capture_output=True, timeout=30)
         if r.returncode or not out.exists():
