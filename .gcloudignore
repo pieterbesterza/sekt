@@ -14,3 +14,7 @@
 backend/tests/
 *.md
 !assets/music/*.wav
+/Youtube Vid/
+*.mp4
+*.mov
+*.pdf

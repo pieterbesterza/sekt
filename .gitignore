@@ -17,3 +17,6 @@ assets/music/*.wav
 .env
 samples/runs/**/*.mp4
 firebase.json
+
+# raw recordings for the YouTube video (large, private)
+/Youtube Vid/
