@@ -10,24 +10,19 @@ import { startBackdrop } from "../landing/backdrop";
 import { useTitle } from "../title";
 import "../landing/landing.css";
 
-const EXAMPLES = [
-  "30-second vertical, best moments, upbeat music",
-  "Cut the ums and pauses, add captions",
-  "1-minute YouTube video, warm colour, a title",
+const EXAMPLE = "30-second vertical, best moments, upbeat music";
+
+const STEPS = [
+  ["Upload.", "Drop in every clip you filmed, as it is. No trimming, no sorting."],
+  ["Describe.", "Say what you want in your own words: length, shape, music, captions."],
+  ["Export.", "Get it back cut, captioned and on the beat, sized for every platform."],
 ];
 
-const STAGES = [
-  { name: "Upload", clause: "Drop in every clip." },
-  { name: "Describe", clause: "Say what you want." },
-  { name: "Edit", clause: "SEKT cuts it and explains." },
-  { name: "Export", clause: "Export everywhere at once." },
-];
-
-const FIELDS = [
-  { phrase: "Keeps the best shots.", text: "It watches every clip for what's sharp, steady and well lit, finds the faces and the strongest moment, and opens on it so nobody scrolls past.", tone: "accent" },
-  { phrase: "Cuts on the beat.", text: "Pick a royalty-free track or upload your own. Every cut lands on the beat, and the music drops under anyone talking.", tone: "paper" },
-  { phrase: "Captions that pop.", text: "Word-by-word captions in five styles, placed clear of the TikTok and Reels buttons. Fix a misheard word by clicking it.", tone: "surface" },
-  { phrase: "Every edit explained.", text: "After each request you get a short note of what changed. Every change is a new version, so undo is always one click.", tone: "raised" },
+const BENEFITS = [
+  ["Keeps the best shots", "Finds what's sharp, steady and well lit, and opens on the strongest moment."],
+  ["Cuts on the beat", "Royalty-free music or your own, with cuts on the beat and the music down under speech."],
+  ["Captions that pop", "Word-by-word captions, placed clear of the TikTok and Reels buttons."],
+  ["Explains every edit", "A short note of what changed after every request, and one-click undo."],
 ];
 
 const FAQ = [
@@ -35,7 +30,6 @@ const FAQ = [
   ["Do I need editing skills?", "No. You describe what you want and SEKT makes the cuts, picks the music and adds the captions. A timeline is there when you want to adjust something by hand."],
   ["What does an AI edit cost?", "Each request SEKT edits for you uses one credit. Quick changes like vertical, captions, warmer or undo are instant and free. The free plan comes with 5 AI edits to try."],
   ["Which platforms can I export for?", "TikTok, YouTube Shorts, Instagram Reels, YouTube in 1080p, square and 4:5 portrait, each at the right shape and loudness. One click exports them all."],
-  ["What can't I upload?", "Anything you don't have the rights to, or that breaks the law or our Acceptable Use Policy. You confirm you have the rights before every upload."],
 ];
 
 /** Enter elements once as they scroll into view (content stays visible if script or observers fail). */
@@ -53,7 +47,7 @@ function useReveal() {
 }
 
 function TryIt() {
-  const [text, setText] = useState(EXAMPLES[0]);
+  const [text, setText] = useState(EXAMPLE);
   const plan = useMemo(() => readRequest(text), [text]);
   const input = useRef<HTMLTextAreaElement>(null);
   // the prompt wraps instead of truncating; grow the box to its text
@@ -81,11 +75,6 @@ function TryIt() {
               <span className="lp-cost">{plan.lines.length ? "1 credit · about a minute" : " "}</span>
             </div>
           </div>
-          <div className="lp-examples">
-            {EXAMPLES.map((e) => (
-              <button key={e} type="button" className={e === text ? "on" : ""} onClick={() => { setText(e); input.current?.focus(); }}>{e}</button>
-            ))}
-          </div>
         </div>
         <figure className="lp-shape" data-reveal>
           <div className="lp-frame" data-aspect={plan.aspect}>
@@ -95,93 +84,6 @@ function TryIt() {
         </figure>
       </div>
     </section>
-  );
-}
-
-function StageView({ i }: { i: number }) {
-  if (i === 0) return (
-    <div className="lp-ui lp-ui-media" data-ui>
-      <div className="lp-ui-head"><b>Footage</b><span className="tc">9 clips · 2:31</span></div>
-      {[["c01", "gym-warmup.mp4", "0:14", "sharp"], ["c03", "pullups-side.mp4", "0:24", "dark"], ["c09", "bag-work.mp4", "0:27", "sharp"], ["c13", "city-rooftops.mp4", "0:10", "steady"], ["c16", "harbour-night.mp4", "0:32", "shaky"]].map(([c, n, d, f]) => (
-        <div key={c} className="lp-ui-row">
-          <img src={`/landing/clips/${c}.jpg`} alt="" />
-          <span className="grow">{n}<small className="tc">{d}</small></span>
-          <span className={`lp-chip ${f === "sharp" || f === "steady" ? "good" : "warn"}`}>{f}</span>
-        </div>
-      ))}
-    </div>
-  );
-  if (i === 1) return (
-    <div className="lp-ui lp-ui-compose" data-ui>
-      <div className="lp-ui-bubble user">Make a 30-second vertical for TikTok, best moments only, upbeat music cut to the beat, pop captions.</div>
-      <div className="lp-ui-input"><span>Shorter, and warmer colours…</span><span className="lp-send"><Icon name="send" size={14} /></span></div>
-      <span className="lp-ui-meta">1 credit · Sonnet</span>
-    </div>
-  );
-  if (i === 2) return (
-    <div className="lp-ui lp-ui-reply" data-ui>
-      <p>I opened on the bag work because it's the sharpest, most active shot, then built a 30-second vertical edit and cut on the beat. I left out the dark pull-up clip.</p>
-      <div className="lp-ui-changes">
-        <div className="lp-ui-ch-head"><span className="lp-v tc">v2</span>What I changed</div>
-        <ul><li>Built a 0:30.0 edit from 11 shots across 6 clips</li><li>Reframed to vertical 9:16, following the subject</li><li>Music cut to the beat, ducked under speech</li><li>Pop captions, word by word</li></ul>
-      </div>
-      <span className="lp-ui-meta">Undo · Compare with v1</span>
-    </div>
-  );
-  return (
-    <div className="lp-ui lp-ui-export" data-ui>
-      <div className="lp-ui-head"><b>Export v2</b><span className="tc">0:30</span></div>
-      <div className="lp-ui-presets">
-        {[["Every platform", "4 files", true], ["TikTok", "9:16 · 1080×1920"], ["YouTube Shorts", "9:16"], ["Instagram Reels", "9:16"], ["YouTube 1080p", "16:9 · 1920×1080"], ["Portrait 4:5", "1080×1350"]].map(([n, d, on]) => (
-          <div key={n as string} className={`lp-ui-preset ${on ? "on" : ""}`}><b>{n}</b><small className="tc">{d}</small></div>
-        ))}
-      </div>
-      <div className="lp-ui-progress"><span style={{ width: "68%" }} /><small className="tc">Rendering 68%</small></div>
-    </div>
-  );
-}
-
-function Stages() {
-  const [i, setI] = useState(0);
-  return (
-    <section className="lp-stages" aria-labelledby="stages-h">
-      <div className="lp-stage-text">
-        <h2 id="stages-h" className="lp-stage-clause" key={i}>{STAGES[i].clause}</h2>
-      </div>
-      <div className="lp-stage-ui"><div className="lp-fade" key={i}><StageView i={i} /></div></div>
-      <div className="lp-slider">
-        <input type="range" min={0} max={3} step={1} value={i} onChange={(e) => setI(Number(e.target.value))}
-          aria-label="How it works" aria-valuetext={`${STAGES[i].name}: ${STAGES[i].clause}`} />
-        <div className="lp-stops">
-          {STAGES.map((s, k) => <button key={s.name} type="button" className={k === i ? "on" : k < i ? "past" : ""} onClick={() => setI(k)}>{s.name}</button>)}
-        </div>
-      </div>
-    </section>
-  );
-}
-
-/** Each benefit carries a piece of the hero's world as its proof. */
-function FieldProof({ k }: { k: number }) {
-  if (k === 0) return (
-    <div className="lp-proof lp-proof-pick" aria-hidden="true">
-      {[["c09", "kept"], ["c04", "dropped"], ["c16", "kept"]].map(([c, s]) => (
-        <figure key={c} className={s} data-label={s === "kept" ? "Kept" : "Dropped"}><img src={`/landing/clips/${c}.jpg`} alt="" loading="lazy" /></figure>
-      ))}
-    </div>
-  );
-  if (k === 1) return (
-    <div className="lp-proof lp-proof-beat" aria-hidden="true">
-      {Array.from({ length: 32 }, (_, i) => <i key={i} className={i % 8 === 0 ? "cut" : ""} style={{ height: `${28 + ((i * 37) % 61)}%` }} />)}
-    </div>
-  );
-  if (k === 2) return (
-    <p className="lp-proof lp-proof-caption" aria-hidden="true"><span>a video</span> <span>you'd</span> <b>actually</b> <span>post</span></p>
-  );
-  return (
-    <div className="lp-proof lp-proof-note" aria-hidden="true" data-ui>
-      <div className="lp-note-head"><span className="lp-v">v3</span><b>What I changed</b><span className="lp-note-undo">Undo</span></div>
-      <ul><li>Shorter: 0:30 → 0:22</li><li>Warmer colour, a little brighter</li></ul>
-    </div>
   );
 }
 
@@ -234,16 +136,18 @@ export default function Landing() {
       <main>
         <Hero />
         <TryIt />
-        <div id="how"><Stages /></div>
+        <section id="how" className="lp-steps" aria-labelledby="how-h">
+          <h2 id="how-h" data-reveal>How it works</h2>
+          <div className="lp-steps-row">
+            {STEPS.map(([t, d]) => <div key={t} data-reveal><h3>{t}</h3><p>{d}</p></div>)}
+          </div>
+        </section>
 
-        <section className="lp-fields" aria-label="What SEKT does">
-          {FIELDS.map((f, k) => (
-            <div key={f.phrase} className={`lp-field ${f.tone} ${k % 2 ? "mirror" : ""}`}>
-              <h2 className="lp-field-phrase" data-reveal>{f.phrase}</h2>
-              <p className="lp-field-text" data-reveal>{f.text}</p>
-              <FieldProof k={k} />
-            </div>
-          ))}
+        <section className="lp-does" aria-labelledby="does-h">
+          <h2 id="does-h" data-reveal>Edits like you would, if you had the time.</h2>
+          <dl className="lp-does-list" data-reveal>
+            {BENEFITS.map(([t, d]) => <div key={t}><dt>{t}</dt><dd>{d}</dd></div>)}
+          </dl>
         </section>
 
         <section className="lp-price" aria-labelledby="price-h">
