@@ -98,7 +98,7 @@ def clean_name(raw: str) -> str:
 
 
 @router.patch("/settings")
-def update_settings(body: SettingsIn, u: dict = Depends(current_user)) -> dict:
+def update_settings(body: SettingsIn, request: Request, u: dict = Depends(current_user)) -> dict:
     if body.name is not None:
         u["name"] = clean_name(body.name)
         db().update(USERS, u["id"], {"name": u["name"]})
@@ -109,7 +109,9 @@ def update_settings(body: SettingsIn, u: dict = Depends(current_user)) -> dict:
         s["model"], s["model_chosen"] = body.model, True
     db().update(USERS, u["id"], {"settings": s})
     u["settings"] = s
-    return {"user": user_out(u)}
+    out = user_out(u)
+    out["credits"] = safe_balance(u, client_ip(request))  # the page swaps in this user; without credits AI editing vanished
+    return {"user": out}
 
 
 @router.get("/usage")

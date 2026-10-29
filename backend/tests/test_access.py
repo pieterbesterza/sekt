@@ -279,3 +279,12 @@ def test_display_name_can_be_changed(client):
     assert client.patch("/api/settings", headers=h, json={"name": "   "}).status_code == 400
     assert client.patch("/api/settings", headers=h, json={"name": "x" * 61}).status_code == 400
     assert client.patch("/api/settings", headers=h, json={"model": "claude-sonnet-5-5"}).json()["user"]["name"] == "Nia Okafor"
+
+
+def test_changing_the_model_keeps_the_credits_in_the_reply(client, monkeypatch):
+    from tests.test_credits import user
+    monkeypatch.setattr(settings, "anthropic_key", "sk-test")
+    h = user(client, "oli")
+    r = client.patch("/api/settings", headers=h, json={"model": "claude-opus-5-5"}).json()["user"]
+    assert r["settings"]["model"] == "claude-opus-5-5"
+    assert r["credits"] and r["credits"]["total"] == settings.signup_credits

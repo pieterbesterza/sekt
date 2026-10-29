@@ -34,7 +34,7 @@ export default function Settings() {
   const patch = async (body: any) => {
     try {
       const r = await api<{ user: Me }>("/api/settings", { method: "PATCH", body });
-      setMe(r.user);
+      setMe({ ...me, ...r.user });
       toast("Saved", "ok");
     } catch (e: any) {
       toast(e.message, "error");
