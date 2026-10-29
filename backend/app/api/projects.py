@@ -16,7 +16,7 @@ from ..plan.styles import STYLES
 from ..plans import limits_for
 from ..security import client_ip, current_user, limiter
 from ..store import ASSETS, EXPORTS, MESSAGES, PROJECTS, db, new_id, newest, now_iso
-from ..storage import asset_prefix, original_key, storage
+from ..storage import ORIGINAL_PREFIXES, asset_prefix, original_key, storage
 from .account import delete_project_data
 from .common import (active_jobs, asset_out, export_out, job_out, own_asset, own_project, today, user_storage_bytes,
                      version_out)
@@ -198,6 +198,12 @@ def upload_init(pid: str, body: UploadInit, request: Request, u: dict = Depends(
 
 @router.post("/assets/{aid}/complete")
 def upload_complete(aid: str, u: dict = Depends(current_user)) -> dict:
+    if not db().get(ASSETS, aid):
+        # the clip (or its project) was deleted while the bytes were still on their way: drop what just landed
+        for pre in ORIGINAL_PREFIXES:
+            for key, _ in storage.list_sizes(f"{pre}/{u['id']}"):
+                if key.rsplit("/", 1)[-1].split(".", 1)[0] == aid:
+                    storage.delete_prefix(key)
     a = own_asset(u, aid)
     if a["status"] != "uploading":
         return {"asset": asset_out(a)}

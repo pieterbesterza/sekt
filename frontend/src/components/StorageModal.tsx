@@ -7,12 +7,12 @@ import { Icon } from "./Icon";
 import Modal from "./Modal";
 
 type Row = { id: string; name: string; uploads: number; previews: number; exports: number; total: number; exports_count: number };
-type Usage = { used: number; limit: number; uploads: number; previews: number; exports: number; other: number; projects: Row[] };
+type Usage = { used: number; limit: number; uploads: number; previews: number; exports: number; other: number; unused: number; projects: Row[] };
 
 const PARTS = [["uploads", "Uploads", "su-up"], ["exports", "Exports", "su-ex"], ["previews", "Previews", "su-pr"]] as const;
 
-/** What's using storage and one-click ways to free it: old previews (always safe), a project's exports, or a
- *  whole project. */
+/** What's using storage and one-click ways to free it: leftover files nothing uses, old previews (both always
+ *  safe), a project's exports, or a whole project. */
 export default function StorageModal({ onClose, onChange }: { onClose: () => void; onChange?: () => void }) {
   const { toast } = useApp();
   const [dialog, ask] = useConfirm();
@@ -37,6 +37,8 @@ export default function StorageModal({ onClose, onChange }: { onClose: () => voi
     }
   };
   const clearPreviews = () => run("previews", () => api("/api/storage/clear-previews", { method: "POST" }),
+    (r) => `Freed ${fmtBytes(r.freed ?? 0)}`);
+  const clearUnused = () => run("unused", () => api("/api/storage/clear-unused", { method: "POST" }),
     (r) => `Freed ${fmtBytes(r.freed ?? 0)}`);
   const clearExports = async (p: Row) => {
     if (!(await ask({ title: `Delete the exports of “${p.name}”?`, body: "The finished video files and their share links go. Your edit stays, so you can export again any time.", confirm: `Delete ${fmtBytes(p.exports)}`, danger: true }))) return;
@@ -63,11 +65,24 @@ export default function StorageModal({ onClose, onChange }: { onClose: () => voi
           </div>
           <div className="storage-stack" role="img" aria-label={`${fmtBytes(u.used)} of ${fmtBytes(u.limit)} used`}>
             {PARTS.map(([k, , cls]) => <i key={k} className={cls} style={{ width: `${pct(u[k])}%` }} />)}
-            <i className="su-ot" style={{ width: `${pct(u.other)}%` }} />
+            <i className="su-ot" style={{ width: `${pct(u.other + (u.unused ?? 0))}%` }} />
           </div>
           <div className="storage-legend tiny">
             {PARTS.map(([k, label, cls]) => <span key={k}><i className={cls} /> {label} {fmtBytes(u[k])}</span>)}
+            {(u.unused ?? 0) + u.other > 0 && <span><i className="su-ot" /> Other {fmtBytes((u.unused ?? 0) + u.other)}</span>}
           </div>
+
+          {(u.unused ?? 0) > 0 && (
+            <div className="storage-quick">
+              <div className="grow">
+                <b>Clear unused files</b>
+                <div className="small muted">Files left over from deleted clips and projects, e.g. an upload that finished after you removed it. Nothing uses them.</div>
+              </div>
+              <button className="btn primary" disabled={!!busy} onClick={clearUnused}>
+                {busy === "unused" ? <span className="spinner" /> : <Icon name="broom" size={15} />} Free {fmtBytes(u.unused)}
+              </button>
+            </div>
+          )}
 
           <div className="storage-quick">
             <div className="grow">

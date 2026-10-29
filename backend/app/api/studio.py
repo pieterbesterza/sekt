@@ -214,15 +214,38 @@ def view_share(token: str, request: Request) -> dict:
 
 # ---------------------------------------------------------------- storage: what's using space, and freeing it
 
+def _user_files(uid: str) -> list[tuple[str, int]]:
+    return storage.list_sizes(f"users/{uid}") + [f for pre in ORIGINAL_PREFIXES for f in storage.list_sizes(f"{pre}/{uid}")]
+
+
+def _is_unused(key: str, assets: dict, projects: dict) -> bool:
+    """A file no clip or project points at any more, e.g. an upload that finished after its clip was deleted.
+    Clips mid-upload already have their record, so they're never caught here."""
+    parts = key.split("/")
+    if key.endswith("/") or len(parts) < 3:
+        return False
+    if parts[0] in ORIGINAL_PREFIXES:
+        return parts[2].split(".", 1)[0] not in assets
+    if len(parts) < 4:
+        return False
+    if parts[2] == "assets":
+        return parts[3] not in assets
+    if parts[2] == "projects":
+        return parts[3] not in projects
+    return False
+
+
 def _storage_breakdown(uid: str) -> dict:
     """Bytes per project, split into uploads (originals + proxies), previews (re-made on demand) and exports.
     Three listings in all, so it stays quick however many projects there are."""
     projects = {p["id"]: p for p in db().query(PROJECTS, uid=uid)}
     asset_project = {a["id"]: a["project_id"] for a in db().query(ASSETS, uid=uid)}
     rows = {pid: {"uploads": 0, "previews": 0, "exports": 0} for pid in projects}
-    other = 0
-    files = storage.list_sizes(f"users/{uid}") + [f for pre in ORIGINAL_PREFIXES for f in storage.list_sizes(f"{pre}/{uid}")]
-    for key, size in files:
+    other = unused = 0
+    for key, size in _user_files(uid):
+        if _is_unused(key, asset_project, projects):
+            unused += size
+            continue
         parts = key.split("/")
         if parts[0] in ORIGINAL_PREFIXES:
             pid, kind = asset_project.get(parts[2].split(".", 1)[0]), "uploads"
@@ -240,8 +263,8 @@ def _storage_breakdown(uid: str) -> dict:
             "exports_count": projects[pid].get("export_count", 0), **r, "total": sum(r.values())}
            for pid, r in rows.items()]
     out.sort(key=lambda r: r["total"], reverse=True)
-    used = sum(r["total"] for r in out) + other
-    return {"used": used, "limit": limits_for(db().get(USERS, uid)).storage_bytes, "other": other,
+    used = sum(r["total"] for r in out) + other + unused
+    return {"used": used, "limit": limits_for(db().get(USERS, uid)).storage_bytes, "other": other, "unused": unused,
             "previews": sum(r["previews"] for r in out), "exports": sum(r["exports"] for r in out),
             "uploads": sum(r["uploads"] for r in out), "projects": out}
 
@@ -271,6 +294,21 @@ def clear_previews(u: dict = Depends(current_user)) -> dict:
             if v.get("preview_key") and v["preview_key"] != keep:
                 db().update(VERSIONS, v["id"], {"preview_key": "", "preview_hash": ""})
     return {"freed": freed, **_storage_breakdown(u["id"])}
+
+
+@router.post("/storage/clear-unused")
+def clear_unused(u: dict = Depends(current_user)) -> dict:
+    """Delete files left behind with nothing pointing at them (they show as "Unused" in the breakdown)."""
+    limiter.hit(f"clearunused:{u['id']}", 20, 3600)
+    uid = u["id"]
+    assets = {a["id"]: a.get("project_id") for a in db().query(ASSETS, uid=uid)}
+    projects = {p["id"]: p for p in db().query(PROJECTS, uid=uid)}
+    freed = 0
+    for key, size in _user_files(uid):
+        if _is_unused(key, assets, projects):
+            storage.delete_prefix(key)
+            freed += size
+    return {"freed": freed, **_storage_breakdown(uid)}
 
 
 @router.post("/projects/{pid}/clear-exports")

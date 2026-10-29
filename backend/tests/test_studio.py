@@ -126,6 +126,26 @@ def test_storage_breakdown_and_clearing(client, index):
     assert client.post(f"/api/projects/{pid}/clear-exports", headers=user(client, "other2")).status_code == 404
 
 
+def test_unused_files_are_shown_and_cleared(client, index):
+    h = user(client, "un")
+    pid = edited_project(client, h, "un", index)
+    from app.storage import storage
+    kept = [k for k, _ in storage.list_sizes("users/un")]
+    storage.local_path("originals/un/gone1.mp4").write_bytes(b"z" * 300)  # upload landed after its clip was deleted
+    storage.local_path("users/un/assets/gone2/proxy.mp4").write_bytes(b"z" * 200)
+    storage.local_path("users/un/projects/oldproj/previews/p.mp4").write_bytes(b"z" * 100)
+    storage.local_path("originals/un/gone3.mp4").write_bytes(b"z" * 50)
+    s = client.get("/api/storage", headers=h).json()
+    assert s["unused"] == 650
+    r = client.post("/api/assets/gone3/complete", headers=h)  # a late upload cleans up after itself
+    assert r.status_code == 404 and not storage.exists("originals/un/gone3.mp4")
+    r = client.post("/api/storage/clear-unused", headers=h).json()
+    assert r["freed"] == 600 and r["unused"] == 0
+    assert not storage.exists("originals/un/gone1.mp4") and not storage.exists("users/un/assets/gone2/proxy.mp4")
+    assert all(storage.exists(k) for k in kept)  # the live project's files stay
+    assert any(row["id"] == pid for row in r["projects"])
+
+
 def test_music_can_be_picked_by_hand(client, index):
     h = user(client, "mu")
     pid = edited_project(client, h, "mu", index)
