@@ -98,16 +98,18 @@ def hex_color(v: str | None) -> str | None:
 
 
 TEXT_POSITIONS = ("top", "upper", "center", "lower", "bottom")
-TEXT_STYLES = ("bold", "box", "highlight", "outline", "minimal", "statement")
-TEXT_ANIMATIONS = ("pop", "fade", "slide_up", "typewriter", "bounce", "none")
+TEXT_STYLES = ("bold", "box", "highlight", "outline", "minimal", "statement", "button", "panel", "sticker", "list")
+TEXT_ANIMATIONS = ("pop", "fade", "slide_up", "typewriter", "bounce", "pulse", "none")
 
 
 class TextItem(Strict):
     """On-screen text (titles, popups/cards, lower thirds, end cards). Words wrapped in *asterisks* are drawn in the
-    accent colour. A text tied to a clip (`segment`) moves with that clip when the edit changes."""
+    accent colour and :name: is an icon. A text tied to a clip (`segment`) moves with that clip when the edit changes.
+    Styles button / panel / sticker / list are drawn on a rounded shape; list splits the text on "|" into ticked
+    lines."""
     id: str
     kind: Literal["title", "lower_third", "end_card", "card"] = "title"
-    text: str = Field(min_length=1, max_length=120)
+    text: str = Field(min_length=1, max_length=160)
     subtitle: str = Field("", max_length=160)
     start: float = Field(0.0, ge=0)
     duration: float = Field(3.0, ge=0.5, le=30)
@@ -115,13 +117,15 @@ class TextItem(Strict):
     segment: str | None = None  # segment id when anchor == "segment"
     offset: float = Field(0.0, ge=0, le=30)  # seconds into that clip
     position: Literal["top", "upper", "center", "lower", "bottom"] | None = None  # None: the kind's default
-    style: Literal["bold", "box", "highlight", "outline", "minimal", "statement"] = "box"
+    style: Literal["bold", "box", "highlight", "outline", "minimal", "statement", "button", "panel", "sticker",
+                   "list"] = "box"
     color: str = "#FFFFFF"
     accent: str = "#FFE14D"
     background: str | None = None  # box / highlight fill; None: the style's default
     size: Literal["s", "m", "l", "xl"] = "m"
-    animation: Literal["pop", "fade", "slide_up", "typewriter", "bounce", "none"] = "fade"
+    animation: Literal["pop", "fade", "slide_up", "typewriter", "bounce", "pulse", "none"] = "fade"
     uppercase: bool = False
+    icon: str | None = Field(None, max_length=40)  # Material Icons name shown before the text
 
     _colors = field_validator("color", "accent", "background")(classmethod(lambda cls, v: hex_color(v)))
 

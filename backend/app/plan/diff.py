@@ -1,6 +1,8 @@
 """Human-readable 'What I changed' notes, computed from the difference between two plans."""
 from __future__ import annotations
 
+import re
+
 from .schema import EditPlan
 
 ASPECT_NAMES = {"16:9": "landscape 16:9", "9:16": "vertical 9:16", "1:1": "square 1:1", "4:5": "portrait 4:5",
@@ -114,11 +116,12 @@ def summarize(old: EditPlan, new: EditPlan, track_title: dict[str, str] | None =
 
 
 LOOK_NAMES = {"position": "position", "style": "style", "color": "colour", "accent": "accent colour",
-              "background": "box colour", "size": "size", "animation": "animation", "uppercase": "capitals"}
+              "background": "box colour", "size": "size", "animation": "animation", "uppercase": "capitals",
+              "icon": "icon"}
 
 
 def _plain(text: str) -> str:
-    return text.replace("*", "")
+    return " ".join(re.sub(r":[a-z0-9_]+:|\*", " ", text).split())
 
 
 def _text_changes(old: EditPlan, new: EditPlan) -> list[str]:

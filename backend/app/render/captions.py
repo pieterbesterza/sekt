@@ -13,6 +13,8 @@ from pathlib import Path
 
 from ..plan.footage import FootageIndex
 from ..plan.schema import Captions, EditPlan, TextItem
+from . import icons
+from .icons import FONTS_DIR
 
 FONT_PREFERENCE = ["Montserrat", "Poppins", "Open Sans", "Ubuntu Sans", "Ubuntu", "Noto Sans", "DejaVu Sans"]
 
@@ -240,11 +242,10 @@ def _caption_events(c: Captions, words: list, vertical: bool) -> list[tuple[floa
 
 # -------------------------------------------------------------- on-screen text: layout engine
 #
-# Every text is wrapped and sized here (WrapStyle 2: libass never re-wraps), so the block's real height is known and
-# texts can be stacked without overlapping each other, the subtitle under its title, or the captions.
-
-FONTS_DIR = Path(__file__).resolve().parents[3] / "assets" / "fonts"  # Montserrat (OFL), passed to ffmpeg's ass filter
-
+# Every text is wrapped and sized here (WrapStyle 2: libass never re-wraps), so the block's real size is known and
+# texts can be stacked without overlapping each other, their subtitle, or the captions. Text is centred on its
+# anchor (\an5), so pop/bounce/pulse scale from the middle. Styles button / panel / sticker / list are drawn on a
+# rounded shape (an ASS vector drawing under the text, with a soft shadow).
 
 def caption_font() -> str:
     return "Montserrat" if (FONTS_DIR / "Montserrat-Bold.ttf").exists() else font_family()
@@ -259,12 +260,15 @@ def text_font(weight: str) -> str:
 
 KIND_SIZE = {"title": 0.100, "end_card": 0.098, "card": 0.084, "lower_third": 0.050}  # of the short side
 SIZE_MUL = {"s": 0.75, "m": 1.0, "l": 1.2, "xl": 1.45}
+STYLE_MUL = {"statement": 1.12, "button": 0.8, "panel": 0.8, "sticker": 0.78, "list": 0.7}
 DEFAULT_POS = {"title": "upper", "card": "center", "end_card": "center", "lower_third": "lower"}
 # centre of the text block, as a share of the frame height. Vertical keeps the bottom ~20% free for platform buttons.
 POS_V = {"top": 0.14, "upper": 0.29, "center": 0.47, "lower": 0.63, "bottom": 0.72}
 POS_H = {"top": 0.14, "upper": 0.30, "center": 0.50, "lower": 0.70, "bottom": 0.83}
 SAFE_V, SAFE_H = (0.07, 0.80), (0.06, 0.93)
-CHAR_W = 0.60  # average glyph width / font size for Montserrat ExtraBold capitals and lower case
+SHAPES = {"button", "panel", "sticker", "list"}
+ICON_W = 1.0  # an icon is one em wide (the icon font's advance)
+LINE_H = 1.22
 
 
 @dataclass
@@ -291,8 +295,16 @@ def _luma(hex_rgb: str) -> float:
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
 
+def _ink_on(fill: str, wanted: str) -> str:
+    """The text colour on a filled shape: the wanted colour if it reads, else near-black or white."""
+    return wanted if abs(_luma(wanted) - _luma(fill)) > 0.35 else ("#0B0B0C" if _luma(fill) > 0.5 else "#FFFFFF")
+
+
 def words_with_accent(text: str) -> list[tuple[str, bool]]:
-    """'Get your *free quote* today' -> [(Get, False), (your, False), (free, True), (quote, True), (today, False)]."""
+    """'Get your *free quote* :phone:' -> [(Get, F), (your, F), (free, T), (quote, T), (:phone:, F)]. Emoji become
+    icons first."""
+    text = icons.emoji_to_tokens(text)
+    text = icons.TOKEN.sub(lambda m: f" {m.group(0)} ", text)  # an icon is always its own word
     out: list[tuple[str, bool]] = []
     accent = False
     for part in re.split(r"(\*)", text):
@@ -311,12 +323,26 @@ def _metrics() -> dict[str, dict[str, float]]:
         return {}
 
 
+def _is_icon(word: str) -> bool:
+    m = icons.TOKEN.fullmatch(word)
+    return bool(m) and icons.glyph(m.group(1)) is not None
+
+
 def text_width(text: str, weight: str, fs: float) -> float:
-    """Rendered width in pixels, from the bundled font's real glyph widths (an estimate if they're missing)."""
+    """Rendered width in pixels, from the bundled font's real glyph widths (an estimate if they're missing).
+    Icon tokens count one em each."""
+    n_icons = 0
+
+    def drop(m: re.Match) -> str:
+        nonlocal n_icons
+        if icons.glyph(m.group(1)):
+            n_icons += 1
+            return ""
+        return m.group(0)
+    text = icons.TOKEN.sub(drop, text)
     widths = _metrics().get(weight)
-    if not widths:
-        return len(text) * fs * 0.6
-    return sum(widths.get(ch, 0.62) for ch in text) * fs
+    base = sum(widths.get(ch, 0.62) for ch in text) * fs if widths else len(text) * fs * 0.6
+    return base + n_icons * ICON_W * fs
 
 
 def wrap_words(words: list[tuple[str, bool]], max_w: float, measure) -> list[list[tuple[str, bool]]]:
@@ -330,6 +356,7 @@ def wrap_words(words: list[tuple[str, bool]], max_w: float, measure) -> list[lis
                 lines.append([])
             lines[-1].append(w)
         return lines
+
     def from_end(limit: float) -> list[list[tuple[str, bool]]]:  # fills the last line first: no orphan at the end
         rev = list(reversed(words))
         lines: list[list[tuple[str, bool]]] = [[]]
@@ -358,8 +385,13 @@ def wrap_words(words: list[tuple[str, bool]], max_w: float, measure) -> list[lis
 def _anim(kind: str, x: int, y: int, h: float, dur_ms: int) -> tuple[str, bool]:
     """Override tags for the entrance (and a quick fade out). Returns (tags, uses_move)."""
     out = min(180, dur_ms // 4)
+    pop = r"\fscx55\fscy55\t(0,140,\fscx110\fscy110)\t(140,230,\fscx100\fscy100)"
     if kind == "pop":
-        return (rf"\fad(60,{out})\fscx55\fscy55\t(0,140,\fscx110\fscy110)\t(140,230,\fscx100\fscy100)", False)
+        return (rf"\fad(60,{out})" + pop, False)
+    if kind == "pulse":  # pops in, then breathes gently: for buttons and calls to action
+        beats = "".join(rf"\t({t},{t + 450},\fscx106\fscy106)\t({t + 450},{t + 900},\fscx100\fscy100)"
+                        for t in range(400, max(400, dur_ms - 900), 900))
+        return (rf"\fad(60,{out})" + pop + beats, False)
     if kind == "bounce":
         return (rf"\fad(40,{out})\fscx100\fscy0\t(0,150,\fscy118)\t(150,240,\fscy92)\t(240,320,\fscy100)", False)
     if kind == "slide_up":
@@ -369,20 +401,27 @@ def _anim(kind: str, x: int, y: int, h: float, dur_ms: int) -> tuple[str, bool]:
     return ("", False)
 
 
-def _render_words(lines: list[list[tuple[str, bool]]], accent: str, base: str, typewriter_ms: int = 0,
-                  accent_outline: tuple[str, str] | None = None) -> str:
-    """Lines joined with \\N; *accent* words coloured (and, given (accent, normal) outline colours, re-outlined)."""
-    total = sum(len(l) for l in lines)
+def _render_words(lines: list[list[tuple[str, bool]]], accent: str, base: str, font: str, fs: float,
+                  typewriter_ms: int = 0, accent_outline: tuple[str, str] | None = None,
+                  icon_color: str | None = None) -> str:
+    """Lines joined with ASS line breaks: *accent* words coloured (and re-outlined when given (accent, normal)
+    outline colours), icons drawn from the icon font in the icon colour."""
+    total = sum(len(line) for line in lines)
     step = typewriter_ms / max(1, total) if typewriter_ms else 0
     i, out_lines = 0, []
     for line in lines:
         parts = []
         for w, acc in line:
-            tx = esc(w)
-            if acc:
-                on, off = ((r"\3c" + accent_outline[0] + "&", r"\3c" + accent_outline[1] + "&")
-                           if accent_outline else ("", ""))
-                tx = r"{\c" + accent + "&" + on + "}" + tx + r"{\c" + base + "&" + off + "}"
+            if _is_icon(w):
+                g = icons.glyph(icons.TOKEN.fullmatch(w).group(1))  # type: ignore[union-attr]
+                tx = (r"{\fn" + icons.ICON_FONT + r"\c" + (icon_color or accent) + "&}" + g +
+                      r"{\fn" + font + r"\c" + (accent if acc else base) + "&}")
+            else:
+                tx = esc(w)
+                if acc:
+                    on, off = ((r"\3c" + accent_outline[0] + "&", r"\3c" + accent_outline[1] + "&")
+                               if accent_outline else ("", ""))
+                    tx = r"{\c" + accent + "&" + on + "}" + tx + r"{\c" + base + "&" + off + "}"
             if step:
                 t0 = int(i * step)
                 tx = r"{\alpha&HFF&\t(" + f"{t0},{t0 + 1}" + r",\alpha&H00&)}" + tx
@@ -393,7 +432,7 @@ def _render_words(lines: list[list[tuple[str, bool]]], accent: str, base: str, t
 
 
 def _text_look(t: TextItem, fs: float, short: int) -> dict:
-    """ASS style values for a text's look."""
+    """ASS style values for a text's look (fill: the colour of the box/shape behind it, if any)."""
     fill = t.background
     if t.style == "box":
         fill = fill or "#0B0B0C"
@@ -401,9 +440,17 @@ def _text_look(t: TextItem, fs: float, short: int) -> dict:
                     back=ass_color(fill, 0x14), shadow=0, primary=t.color, fill=fill)
     if t.style == "highlight":
         fill = fill or t.accent
-        ink = t.color if abs(_luma(t.color) - _luma(fill)) > 0.35 else ("#0B0B0C" if _luma(fill) > 0.5 else "#FFFFFF")
         return dict(weight="ExtraBold", border=3, outline=fs * 0.28, outline_col=ass_color(fill),
-                    back=ass_color(fill), shadow=0, primary=ink, fill=fill)
+                    back=ass_color(fill), shadow=0, primary=_ink_on(fill, t.color), fill=fill)
+    if t.style in ("button", "sticker"):
+        fill = fill or t.accent
+        return dict(weight="ExtraBold" if t.style == "button" else "Black", border=1, outline=0,
+                    outline_col=ass_color(fill), back=ass_color(fill), shadow=0, primary=_ink_on(fill, t.color),
+                    fill=fill, fill_alpha=0)
+    if t.style in ("panel", "list"):
+        fill = fill or "#121214"
+        return dict(weight="ExtraBold", border=1, outline=0, outline_col=ass_color(fill), back=ass_color(fill),
+                    shadow=0, primary=_ink_on(fill, t.color), fill=fill, fill_alpha=0x14)
     if t.style == "outline":
         return dict(weight="Black", border=1, outline=max(3, fs * 0.075), outline_col=ass_color(t.accent),
                     back=ass_color("#000000", 0x70), shadow=max(2, fs * 0.04), primary=t.color)
@@ -418,39 +465,68 @@ def _text_look(t: TextItem, fs: float, short: int) -> dict:
                 back=ass_color("#000000", 0x78), shadow=max(2, fs * 0.05), primary=t.color)
 
 
+def _accent_for(t: TextItem, look: dict) -> str:
+    """The accent colour actually drawn: never the same as the shape or box behind it."""
+    fill = look.get("fill")
+    if fill and abs(_luma(t.accent) - _luma(fill)) < 0.25:
+        readable = [c for c in (t.color, "#FFFFFF", "#0B0B0C") if c != look["primary"]
+                    and abs(_luma(c) - _luma(fill)) > 0.35]
+        return readable[0] if readable else look["primary"]
+    return t.accent
+
+
 def _layout_one(t: TextItem, width: int, height: int, total: float) -> tuple[float, float, float, dict] | None:
     """Size and wrap one text. Returns (start, end, block height, parts) or None if it isn't on screen."""
     start, end = t.start, min(t.start + t.duration, total if total else t.start + t.duration)
     if end - start < 0.2:
         return None
     short, vertical = min(width, height), height > width
-    fs = short * KIND_SIZE[t.kind] * SIZE_MUL[t.size] * (1.12 if t.style == "statement" else 1.0)
+    fs = short * KIND_SIZE[t.kind] * SIZE_MUL[t.size] * STYLE_MUL.get(t.style, 1.0)
     text = t.text.upper() if t.uppercase else t.text
-    words = words_with_accent(text)
-    if not words:
+    if t.style == "list":  # one ticked line per item
+        mark = f":{t.icon or 'check_circle'}:"
+        items = [[(mark, False)] + words_with_accent(x) for x in text.split("|") if x.strip()][:6]
+    else:
+        lead = [(f":{t.icon}:", False)] if t.icon else []
+        items = [lead + words_with_accent(text)]
+    if not any(len(it) for it in items):
         return None
-    weight = _text_look(t, fs, short)["weight"]
+    shaped = t.style in SHAPES
     usable = width * ((0.84 if vertical else 0.72) if t.kind != "lower_third" else (0.80 if vertical else 0.55))
-    max_lines = 2 if t.kind == "lower_third" else 3
-    while True:  # shrink until it fits in max_lines and no single word is wider than the frame
+    max_lines = 6 if t.style == "list" else 1 if t.style == "button" else 2 if t.kind == "lower_third" else 3
+    while True:  # shrink until it fits and no single word is wider than the frame
         look = _text_look(t, fs, short)
-        room = usable - 2 * (look["outline"] if look["border"] == 3 else look["outline"] + look["shadow"])
-        measure = functools.partial(lambda txt, f: text_width(txt, weight, f), f=fs)
-        lines = wrap_words(words, room, measure)
-        widest = max(measure(w[0]) for w in words)
-        if (len(lines) <= max_lines and widest <= room) or fs < short * 0.03:
+        pad_x = fs * (0.9 if t.style == "button" else 0.65) if shaped else 0
+        room = usable - 2 * pad_x - 2 * (look["outline"] if look["border"] == 3 else look["outline"] + look["shadow"])
+        measure = functools.partial(lambda txt, f, wt: text_width(txt, wt, f), f=fs, wt=look["weight"])
+        lines = [ln for it in items for ln in wrap_words(it, room, measure)]
+        widest = max(measure(w[0]) for it in items for w in it)
+        if (len(lines) <= max_lines and widest <= room) or fs < short * (0.045 if t.style == "button" else 0.03):
             break
         fs *= 0.92
-    line_h = fs * 1.22
-    pad = fs * 0.28 if t.style in ("box", "highlight") else fs * 0.08
-    block = len(lines) * line_h + 2 * pad
-    sub_fs = max(short * 0.042, fs * 0.5)
+    line_w = max(measure(" ".join(w[0] for w in ln)) for ln in lines)
+    text_h = len(lines) * fs * LINE_H
+    sub_fs = max(short * 0.042, fs * (0.62 if shaped else 0.5))
     sub_measure = functools.partial(lambda txt, f: text_width(txt, "SemiBold", f), f=sub_fs)
     sub_words = words_with_accent(t.subtitle)
-    sub_lines = wrap_words(sub_words, usable, sub_measure) if sub_words else []
-    sub_h = (len(sub_lines) * sub_fs * 1.25 + fs * 0.35) if sub_lines else 0
-    return start, end, block + sub_h, dict(fs=fs, lines=lines, block=block, sub_fs=sub_fs, sub_lines=sub_lines,
-                                           pad=pad)
+    sub_lines = wrap_words(sub_words, room if shaped else usable, sub_measure) if sub_words else []
+    sub_w = max((sub_measure(" ".join(w[0] for w in ln)) for ln in sub_lines), default=0)
+    sub_h = len(sub_lines) * sub_fs * 1.25
+    if shaped:
+        pad_y = fs * (0.42 if t.style == "button" else 0.55)
+        inside = t.style != "button"  # a button's subtitle sits under the pill
+        gap = fs * 0.25 if (sub_lines and inside) else 0
+        shape_w = max(line_w, sub_w if inside else 0) + 2 * pad_x
+        shape_h = text_h + gap + (sub_h if inside else 0) + 2 * pad_y
+        block = shape_h
+        full = shape_h + (0 if inside or not sub_lines else sub_h + fs * 0.35)
+    else:
+        pad = fs * 0.28 if t.style in ("box", "highlight") else fs * 0.08
+        block = text_h + 2 * pad
+        full = block + ((sub_h + fs * 0.35) if sub_lines else 0)
+        shape_w = shape_h = 0.0
+    return start, end, full, dict(fs=fs, lines=lines, block=block, line_w=line_w, sub_fs=sub_fs,
+                                  sub_lines=sub_lines, shaped=shaped, shape_w=shape_w, shape_h=shape_h)
 
 
 def layout_texts(plan: EditPlan, width: int, height: int) -> list[Placed]:
@@ -478,38 +554,91 @@ def layout_texts(plan: EditPlan, width: int, height: int) -> list[Placed]:
     return placed
 
 
+def rounded_rect(w: float, h: float, r: float) -> str:
+    """ASS drawing of a w x h rectangle with round corners (r = h/2 makes a pill)."""
+    r = max(0.0, min(r, w / 2, h / 2))
+    k = r * 0.5523  # bezier handle for a quarter circle
+    n = lambda v: f"{v:.1f}".rstrip("0").rstrip(".")  # noqa: E731
+    return (f"m {n(r)} 0 l {n(w - r)} 0 b {n(w - r + k)} 0 {n(w)} {n(r - k)} {n(w)} {n(r)} l {n(w)} {n(h - r)} "
+            f"b {n(w)} {n(h - r + k)} {n(w - r + k)} {n(h)} {n(w - r)} {n(h)} l {n(r)} {n(h)} "
+            f"b {n(r - k)} {n(h)} 0 {n(h - r + k)} 0 {n(h - r)} l 0 {n(r)} b 0 {n(r - k)} {n(r - k)} 0 {n(r)} 0")
+
+
 def _events_for(t: TextItem, start: float, end: float, band: tuple[float, float], L: dict, width: int, height: int,
                 side: int, short: int) -> Placed:
-    look = _text_look(t, L["fs"], short)
-    name, sub_name = f"T_{t.id}", f"S_{t.id}"
-    left = t.kind == "lower_third"
-    align = 7 if left else 8  # top-left / top-centre: the block grows downwards from `band[0]`
-    x = side if left else width // 2
-    y = int(band[0] + L["pad"])
+    fs = L["fs"]
+    look = _text_look(t, fs, short)
+    name, sub_name, shape_name = f"T_{t.id}", f"S_{t.id}", f"D_{t.id}"
+    font = text_font(look["weight"])
     base = ass_color(look["primary"])
-    styles = [_style_line(name, text_font(look["weight"]), int(L["fs"]), base, look["outline_col"], look["back"],
-                          look["weight"] == "Bold", look["border"], look["outline"], look["shadow"], align, 0, side, side,
-                          -0.5 if t.style in ("statement", "bold") else 0)]
+    accent = _accent_for(t, look)
+    left = t.kind == "lower_third"
+    shaped = L["shaped"]
+    main_h = L["shape_h"] if shaped else L["block"]
+    cy = int(band[0] + main_h / 2)
+    if shaped:
+        cx = int(side + L["shape_w"] / 2) if left else width // 2
+    else:
+        cx = side if left else width // 2
     dur_ms = int((end - start) * 1000)
-    tags, moves = _anim(t.animation, x, y, height, dur_ms)
-    if t.animation in ("pop", "bounce"):  # scale around the block's centre, not its top edge
-        tags = r"\org(" + f"{x},{int(y + L['block'] / 2)}" + ")" + tags
-    pos = "" if moves else rf"\pos({x},{y})"
+    anim, moves = _anim(t.animation, cx, cy, height, dur_ms)
+    turn = rf"\frz5\org({cx},{cy})" if t.style == "sticker" else ""
+    styles = [_style_line(name, font, int(fs), base, look["outline_col"], look["back"], look["weight"] == "Bold",
+                          look["border"], look["outline"], look["shadow"], 5, 0, side, side,
+                          -0.5 if t.style in ("statement", "bold") else 0)]
+    events: list[str] = []
     type_ms = min(900, dur_ms // 3) if t.animation == "typewriter" else 0
-    accent = t.accent
-    if look.get("fill") and abs(_luma(accent) - _luma(look["fill"])) < 0.25:  # accent words would vanish on the box
-        others = [c for c in (t.color, "#FFFFFF", "#0B0B0C") if c != look["primary"]]
-        accent = max(others, key=lambda c: abs(_luma(c) - _luma(look["fill"])))
-    # outline style draws the outline in the accent colour: accent words get a dark outline so they stay legible
-    body = _render_words(L["lines"], ass_color(accent), base, type_ms,
+    body = _render_words(L["lines"], ass_color(accent), base, font, fs, type_ms,
                          (ass_color("#0B0B0C"), look["outline_col"]) if t.style == "outline" else None)
-    events = [f"Dialogue: 2,{ass_time(start)},{ass_time(end)},{name},,0,0,0,,{{{pos}{tags}}}{body}"]
+    if shaped:
+        w, h = L["shape_w"], L["shape_h"]
+        radius = min(h / 2, fs * 0.9) if t.style == "button" else fs * 0.45  # a pill; two lines: a soft card
+        path = rounded_rect(w, h, radius)
+        styles.append(_style_line(shape_name, font, 20, ass_color(look["fill"]), ass_color(look["fill"]),
+                                  ass_color("#000000"), False, 1, 0, 0, 5, 0, 0, 0))
+        drop = max(4, int(fs * 0.12))
+        shadow_anim, _ = _anim(t.animation, cx, cy + drop, height, dur_ms)
+        spos = "" if moves else rf"\pos({cx},{cy + drop})"
+        events.append(f"Dialogue: 1,{ass_time(start)},{ass_time(end)},{shape_name},,0,0,0,,"
+                      + "{" + spos + shadow_anim + turn + rf"\p1\c&H000000&\1a&H90&\blur{max(6, int(fs * 0.3))}" + "}"
+                      + path)
+        pos = "" if moves else rf"\pos({cx},{cy})"
+        events.append(f"Dialogue: 2,{ass_time(start)},{ass_time(end)},{shape_name},,0,0,0,,"
+                      + "{" + pos + anim + turn + rf"\p1\1a&H{look['fill_alpha']:02X}&" + "}" + path)
+        if L["sub_lines"] and t.style == "button":
+            sub_y = int(band[0] + h + fs * 0.35)
+            styles.append(_style_line(sub_name, text_font("SemiBold"), int(L["sub_fs"]), ass_color("#FFFFFF"),
+                                      ass_color("#000000", 0x30), ass_color("#000000", 0x60), False, 1,
+                                      max(1, L["sub_fs"] * 0.06), max(1, L["sub_fs"] * 0.06), 8, 0, side, side))
+            sub = _render_words(L["sub_lines"], ass_color(t.accent), ass_color("#FFFFFF"), text_font("SemiBold"),
+                                L["sub_fs"])
+            events.append(f"Dialogue: 3,{ass_time(min(end, start + 0.18))},{ass_time(end)},{sub_name},,0,0,0,,"
+                          + r"{\pos(" + f"{cx},{sub_y}" + r")\fad(220,180)}" + sub)
+        elif L["sub_lines"]:  # the subtitle sits inside the shape, under the main lines
+            sub = _render_words(L["sub_lines"], ass_color(accent), ass_color(look["primary"]), text_font("SemiBold"),
+                                L["sub_fs"])
+            body += r"\N{\fn" + text_font("SemiBold") + rf"\fs{int(L['sub_fs'])}\1a&H20&" + "}" + sub
+        if t.style == "list":  # ticked lines read left-aligned, the block stays centred in its shape
+            lx = int(cx - L["line_w"] / 2)
+            list_anim, _ = _anim(t.animation, lx, cy, height, dur_ms)
+            events.append(f"Dialogue: 3,{ass_time(start)},{ass_time(end)},{name},,0,0,0,,"
+                          + "{" + (rf"\an4\pos({lx},{cy})" if not moves else r"\an4") + list_anim + turn + "}"
+                          + body)
+        else:
+            events.append(f"Dialogue: 3,{ass_time(start)},{ass_time(end)},{name},,0,0,0,,"
+                          + "{" + pos + anim + turn + "}" + body)
+        return Placed(start, end, band, styles, events)
+    pos = "" if moves else (rf"\an4\pos({cx},{cy})" if left else rf"\pos({cx},{cy})")
+    events.append(f"Dialogue: 2,{ass_time(start)},{ass_time(end)},{name},,0,0,0,,"
+                  + "{" + (r"\an4" if left and moves else "") + pos + anim + "}" + body)
     if L["sub_lines"]:
-        sub_y = int(band[0] + L["block"] + L["fs"] * 0.35)
+        sub_y = int(band[0] + L["block"] + fs * 0.35)
+        sub_align = 7 if left else 8
         styles.append(_style_line(sub_name, text_font("SemiBold"), int(L["sub_fs"]), ass_color("#FFFFFF"),
                                   ass_color("#000000", 0x30), ass_color("#000000", 0x60), False, 1,
-                                  max(1, L["sub_fs"] * 0.06), max(1, L["sub_fs"] * 0.06), align, 0, side, side))
-        sub = _render_words(L["sub_lines"], ass_color(t.accent), ass_color("#FFFFFF"))
+                                  max(1, L["sub_fs"] * 0.06), max(1, L["sub_fs"] * 0.06), sub_align, 0, side, side))
+        sub = _render_words(L["sub_lines"], ass_color(t.accent), ass_color("#FFFFFF"), text_font("SemiBold"),
+                            L["sub_fs"])
         events.append(f"Dialogue: 2,{ass_time(min(end, start + 0.18))},{ass_time(end)},{sub_name},,0,0,0,,"
-                      + r"{\pos(" + f"{x},{sub_y}" + r")\fad(220,180)}" + sub)
+                      + r"{\pos(" + f"{cx},{sub_y}" + r")\fad(220,180)}" + sub)
     return Placed(start, end, band, styles, events)

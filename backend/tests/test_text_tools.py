@@ -105,3 +105,48 @@ def test_plan_without_new_fields_still_loads(index):
            "texts": [{"id": "t1", "kind": "card", "text": "Old", "start": 1, "duration": 2, "anchor": "time"}]}
     t = EditPlan.model_validate(old).texts[0]
     assert (t.style, t.animation, t.position) == ("box", "fade", None)
+
+
+def test_icons_in_text_and_as_a_leading_icon(index):
+    from app.render import icons
+    from app.render.captions import build_ass
+    p = apply_ops(silent_plan(index), parse_ops([
+        {"op": "add_text", "kind": "card", "text": ":phone: Call *012 345 6789*", "style": "panel", "at": 1.0},
+        {"op": "add_text", "kind": "card", "text": "Get a quote", "style": "button", "icon": "arrow_forward",
+         "animation": "pulse", "at": 6.0},
+    ]), Context(index))
+    ass = build_ass(p, index, 1080, 1920)
+    assert ass.count(r"\fn" + icons.ICON_FONT) == 2 and icons.glyph("phone") in ass and icons.glyph("arrow_forward") in ass
+    assert r"\p1" in ass  # the panel and the button are drawn shapes
+    with pytest.raises(Exception, match="did you mean"):
+        apply_ops(p, parse_ops([{"op": "add_text", "text": "Call :phonee: now"}]), Context(index))
+    with pytest.raises(ValidationError):
+        parse_ops([{"op": "update_text", "id": "t1", "icon": "not_an_icon_at_all"}])
+
+
+def test_emoji_become_icons(index):
+    from app.render import icons
+    from app.render.captions import words_with_accent
+    words = [w for w, _ in words_with_accent("🔥 Hot deal ⭐️ 🦄")]
+    assert words == [":local_fire_department:", "Hot", "deal", ":star:"]  # no icon for the unicorn: dropped
+    assert icons.glyph("local_fire_department")
+
+
+def test_cta_styles_lay_out_inside_the_frame_without_overlap(index):
+    from app.render.captions import layout_texts
+    p = apply_ops(EditPlan(segments=[Segment(id="s1", asset_id="clip1", start=0, end=10)]), parse_ops([
+        {"op": "add_text", "kind": "end_card", "text": "Get your *free quote* today",
+         "subtitle": "Tap the link in bio", "style": "button", "at": 1.0, "duration": 5},
+        {"op": "add_text", "kind": "card", "text": "Free quote | Same-day install | 10-year warranty | Insured",
+         "style": "list", "at": 1.0, "duration": 5, "position": "center"},
+        {"op": "add_text", "kind": "card", "text": "50% OFF", "style": "sticker", "at": 1.0, "position": "center"},
+    ]), Context(index))
+    placed = layout_texts(p, 1080, 1920)
+    assert len(placed) == 3
+    for i, a in enumerate(placed):
+        assert 0.07 * 1920 <= a.band[0] and a.band[1] <= 0.80 * 1920
+        for b in placed[i + 1:]:
+            assert not (a.band[0] < b.band[1] and b.band[0] < a.band[1])
+    button = next(x for x in placed if any("T_" in e and "free" in e for e in x.events))
+    text_event = next(e for e in button.events if ",T_" in e)
+    assert r"\N" not in text_event.split("}", 1)[1]  # a button stays on one line

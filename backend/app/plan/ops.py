@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
 from . import auto
 from .footage import FootageIndex
+from ..render import icons
 from .schema import CaptionFix, EditPlan, Segment, TextItem, hex_color
 
 SegRef = Union[str, int]
@@ -150,8 +151,8 @@ class CaptionsOp(Op):
 
 
 Position = Literal["top", "upper", "center", "lower", "bottom"]
-TextStyle = Literal["bold", "box", "highlight", "outline", "minimal", "statement"]
-Animation = Literal["pop", "fade", "slide_up", "typewriter", "bounce", "none"]
+TextStyle = Literal["bold", "box", "highlight", "outline", "minimal", "statement", "button", "panel", "sticker", "list"]
+Animation = Literal["pop", "fade", "slide_up", "typewriter", "bounce", "pulse", "none"]
 TextKind = Literal["title", "lower_third", "end_card", "card"]
 
 
@@ -165,11 +166,20 @@ class TextLook(Op):
     size: Literal["s", "m", "l", "xl"] | None = None
     animation: Animation | None = None
     uppercase: bool | None = None
+    icon: str | None = None  # Material Icons name shown before the text; "none" removes it
 
     @field_validator("color", "accent", "background")
     @classmethod
     def _hex(cls, v: str | None) -> str | None:
         return hex_color(v)
+
+    @field_validator("icon")
+    @classmethod
+    def _icon(cls, v: str | None) -> str | None:
+        if v in (None, "none"):
+            return v
+        icons.check(f":{v.strip(':')}:")
+        return v.strip(":")
 
 
 # a new text's look when the request doesn't say: modern short-form defaults
@@ -182,7 +192,7 @@ KIND_LOOK = {"title": {"style": "bold", "animation": "pop", "size": "l"},
 class AddText(TextLook):
     op: Literal["add_text"]
     kind: TextKind = "title"
-    text: str = Field(min_length=1, max_length=120)
+    text: str = Field(min_length=1, max_length=160)
     subtitle: str = Field("", max_length=160)
     at: Literal["start", "end"] | float = "start"
     segment: str | int | None = None  # show it while this clip plays (id like "s7" or 1-based position)
@@ -193,7 +203,7 @@ class AddText(TextLook):
 class UpdateText(TextLook):
     op: Literal["update_text"]
     id: str
-    text: str | None = Field(None, min_length=1, max_length=120)
+    text: str | None = Field(None, min_length=1, max_length=160)
     subtitle: str | None = Field(None, max_length=160)
     duration: float | None = Field(None, ge=0.5, le=30)
     at: Literal["start", "end"] | float | None = None
@@ -539,14 +549,19 @@ def _captions(p: EditPlan, op: CaptionsOp, ctx: Context) -> None:
         ctx.notes.append("captions are on, but I found no speech to caption")
 
 
-LOOK_FIELDS = ("position", "style", "color", "accent", "background", "size", "animation", "uppercase")
+LOOK_FIELDS = ("position", "style", "color", "accent", "background", "size", "animation", "uppercase", "icon")
 
 
 def _set_look(t: TextItem, op: TextLook) -> None:
     for k in LOOK_FIELDS:
         v = getattr(op, k)
         if v is not None:
-            setattr(t, k, v)
+            setattr(t, k, None if (k == "icon" and v == "none") else v)
+    for words in (t.text, t.subtitle):
+        try:
+            icons.check(words)
+        except ValueError as e:
+            raise OpError(str(e)) from e
 
 
 def _seg_id(p: EditPlan, ref: str | int) -> str:

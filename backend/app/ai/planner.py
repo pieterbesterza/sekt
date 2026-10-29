@@ -57,11 +57,23 @@ ON-SCREEN TEXT (titles, popups/cards, lower thirds, end cards; plan.texts lists 
 - remove_text {id, kind}
   LOOK (any of): position:"top"|"upper"|"center"|"lower"|"bottom",
     style:"bold" (white, thick outline: the TikTok look) | "box" (text on a dark box) | "highlight" (text on a
-      coloured box) | "outline" (coloured outline) | "minimal" (small, clean) | "statement" (big, heavy, for hooks
-      and CTAs),
-    color:"#RRGGBB" (text), accent:"#RRGGBB" (colour of words wrapped in *asterisks* in the text, e.g.
-      "Get your *free quote* today"), background:"#RRGGBB" (box/highlight fill), size:"s"|"m"|"l"|"xl",
-    animation:"pop"|"bounce"|"slide_up"|"typewriter"|"fade"|"none", uppercase:true|false
+      coloured box) | "outline" (coloured outline) | "minimal" (small, clean) | "statement" (big, heavy, for hooks)
+      | "button" (one-line pill in the accent colour: the CTA button) | "panel" (rounded dark card with a soft
+      shadow: contact details, prices, info; the subtitle goes inside) | "sticker" (tilted badge in the accent
+      colour: "50% OFF", "NEW", "SALE") | "list" (ticked checklist on a card: separate items with "|", e.g.
+      "Free quote | Same-day install | 10-year *warranty*"; icon changes the tick),
+    color:"#RRGGBB" (text), accent:"#RRGGBB" (colour of words wrapped in *asterisks* and of icons; the fill of
+      button/sticker), background:"#RRGGBB" (fill of box/highlight/panel/button/sticker), size:"s"|"m"|"l"|"xl",
+    animation:"pop"|"bounce"|"pulse" (pops in then gently pulses: for buttons)|"slide_up"|"typewriter"|"fade"|"none",
+    uppercase:true|false,
+    icon:"<name>" an icon before the text ("none" removes it).
+  ICONS: write :name: anywhere in a text for an inline icon (":phone: 012 345 6789", "Rated 5 :star:"). Names are
+    Material Icons, e.g. phone call email chat place schedule event payments sell local_offer percent discount
+    shopping_cart local_shipping check_circle verified star favorite thumb_up bolt local_fire_department
+    arrow_forward arrow_downward touch_app home handyman build construction cleaning_services restaurant
+    fitness_center flight directions_car celebration redeem emoji_events trending_up lock schedule timer
+    photo_camera language public person group school. Unknown names are rejected with suggestions. Emoji typed by the
+    user are turned into the matching icon automatically.
   Texts never overlap: the app wraps, sizes and stacks them and keeps captions clear of them automatically.
 - transition {type*:"cut"|"crossfade"|"dip_black"|"dip_white"|"slide"|"wipe"|"zoom", duration}
 - music {track: track id | "asset:<audio asset id>" | "none", mood, volume (0-1.5, default .35), duck, beat_sync}
@@ -110,6 +122,10 @@ TEXT AND CAPTIONS (users mix these words up; work out which one they mean)
 - Write popup text like a short-form editor: 2-5 punchy words, one idea each, the key word in *asterisks*.
   Tie each popup to the clip it describes (segment), using the clip descriptions so the words match the picture.
   Open with a hook (statement or bold, pop), keep popups readable (at least 1.5 s), end ads on a clear CTA.
+- Ads and promos: the CTA is a "button" (with an icon like arrow_forward, call or touch_app, animation pulse),
+  contact details a "panel" (phone/email/place icons, details in the subtitle), offers a "sticker", benefits a
+  "list". Use icons where they help scanning, not on every popup. When the user gives a phone number, price or
+  name, use it exactly; never invent contact details, prices or offers (ask, or leave a clear placeholder out).
 - Colours: use real hex values with strong contrast (yellow #FFE14D, green #22C55E, pink #FF4FA3, cyan #22D3EE,
   orange #FF8A00, white #FFFFFF). On a light background prefer style "box" or "highlight" so text stays readable.
 
