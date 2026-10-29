@@ -116,6 +116,8 @@ EOF
 # firebase-tools uses the gcloud application-default login (its own login token expires)
 ADC=$HOME/.config/gcloud/application_default_credentials.json
 [[ -f $ADC && -z "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]] && export GOOGLE_APPLICATION_CREDENTIALS=$ADC
+# on slow links Node's fetch gives up on Google's token server too early ("Failed to authenticate")
+export NODE_OPTIONS="${NODE_OPTIONS:-} --no-network-family-autoselection --dns-result-order=ipv4first"
 npx --yes firebase-tools@14 deploy --project $P --only hosting,firestore:rules,storage --non-interactive
 # smoke test: the API must report healthy (it checks its bundled data files too)
 for i in 1 2 3; do
