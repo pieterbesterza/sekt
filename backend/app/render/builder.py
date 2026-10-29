@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from statistics import median
 
+from ..media.ffmpeg import TONEMAP
 from ..plan.footage import FootageIndex
 from ..plan.schema import EditPlan, Segment, output_size
 
@@ -20,6 +21,7 @@ class Source:
     width: int
     height: int
     has_audio: bool
+    hdr: bool = False  # tone-mapped to SDR after the crop/scale (cheap at output size)
 
 
 @dataclass
@@ -29,6 +31,7 @@ class RenderSpec:
     quality: str = "preview"  # preview | export
     music_path: Path | None = None
     ass_path: Path | None = None
+    fonts_dir: Path | None = None  # bundled fonts (assets/fonts) for the captions and on-screen text
     stab_paths: dict[str, Path] = field(default_factory=dict)  # segment id -> vidstab transforms
     aspect_override: str | None = None
     # segment id -> [(seconds into the segment's output, subject x 0..1)]: the crop pans with the subject
@@ -211,7 +214,8 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
     if cf:
         post.append(cf)
     if spec.ass_path:
-        post.append(f"ass=filename='{spec.ass_path}'")
+        fonts = f":fontsdir='{spec.fonts_dir}'" if spec.fonts_dir else ""
+        post.append(f"ass=filename='{spec.ass_path}'{fonts}")
     finish = [f"fade=t=out:st={max(0.0, total - 0.4):.3f}:d=0.4", "format=yuv420p"]
     wm = plan.watermark
     # overlays after the music input, in this order: the user's logo, then the SEKT badge
@@ -318,6 +322,8 @@ def segment_video_chain(plan: EditPlan, index: FootageIndex, seg: Segment, src: 
         if abs(seg.speed - 1.0) > 1e-3:
             chain.append(f"setpts=PTS/{seg.speed:.4f}")
         chain.append(_frame(src, W, H, plan.reframe.mode, fx, fy, tag, spec.tracks.get(seg.id)))
+        if src.hdr:
+            chain.append(TONEMAP)
     # fps again after the timestamp reset: xfade needs a declared constant frame rate on every input
     chain += [f"fps={fps}", "setsar=1", "format=yuv420p", f"trim=duration={dur:.3f}", "setpts=PTS-STARTPTS",
               f"fps={fps}"]

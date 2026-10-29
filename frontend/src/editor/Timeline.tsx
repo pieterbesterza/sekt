@@ -159,7 +159,7 @@ export default function Timeline({ st, playhead, onSeek, selected, onSelect, onE
             </div>
             <div className="tl-lane t">
               {texts.map((t) => (
-                <div key={t.id} className="tl-text" title={t.text} style={{ left: `${(t.start / total) * 100}%`, width: `${Math.max(1, (t.duration / total) * 100)}%` }}>{t.text}</div>
+                <div key={t.id} className="tl-text" title={t.text.replace(/\*/g, "")} style={{ left: `${(t.start / total) * 100}%`, width: `${Math.max(1, (t.duration / total) * 100)}%` }}>{t.text.replace(/\*/g, "")}</div>
               ))}
             </div>
             <div className="tl-lane m">

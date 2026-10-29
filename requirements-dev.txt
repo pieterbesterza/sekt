@@ -1,3 +1,4 @@
 -r backend/requirements.txt
 pytest>=8
 websockets>=12
+fonttools>=4.54  # scripts/font_metrics.py only

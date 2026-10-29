@@ -88,14 +88,42 @@ class Watermark(Strict):
     opacity: float = Field(0.85, ge=0.1, le=1.0)
 
 
+def hex_color(v: str | None) -> str | None:
+    if v is None:
+        return None
+    v = v.strip()
+    if not (len(v) == 7 and v.startswith("#") and all(c in "0123456789abcdefABCDEF" for c in v[1:])):
+        raise ValueError("colours must be #RRGGBB")
+    return v.upper()
+
+
+TEXT_POSITIONS = ("top", "upper", "center", "lower", "bottom")
+TEXT_STYLES = ("bold", "box", "highlight", "outline", "minimal", "statement")
+TEXT_ANIMATIONS = ("pop", "fade", "slide_up", "typewriter", "bounce", "none")
+
+
 class TextItem(Strict):
+    """On-screen text (titles, popups/cards, lower thirds, end cards). Words wrapped in *asterisks* are drawn in the
+    accent colour. A text tied to a clip (`segment`) moves with that clip when the edit changes."""
     id: str
     kind: Literal["title", "lower_third", "end_card", "card"] = "title"
     text: str = Field(min_length=1, max_length=120)
     subtitle: str = Field("", max_length=160)
     start: float = Field(0.0, ge=0)
     duration: float = Field(3.0, ge=0.5, le=30)
-    anchor: Literal["start", "end", "time"] = "start"  # end: positioned from the end of the video
+    anchor: Literal["start", "end", "time", "segment"] = "start"  # end: from the end; segment: with that clip
+    segment: str | None = None  # segment id when anchor == "segment"
+    offset: float = Field(0.0, ge=0, le=30)  # seconds into that clip
+    position: Literal["top", "upper", "center", "lower", "bottom"] | None = None  # None: the kind's default
+    style: Literal["bold", "box", "highlight", "outline", "minimal", "statement"] = "box"
+    color: str = "#FFFFFF"
+    accent: str = "#FFE14D"
+    background: str | None = None  # box / highlight fill; None: the style's default
+    size: Literal["s", "m", "l", "xl"] = "m"
+    animation: Literal["pop", "fade", "slide_up", "typewriter", "bounce", "none"] = "fade"
+    uppercase: bool = False
+
+    _colors = field_validator("color", "accent", "background")(classmethod(lambda cls, v: hex_color(v)))
 
 
 class Music(Strict):

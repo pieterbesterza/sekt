@@ -133,7 +133,8 @@ def test_titles_in_ass(index):
                   Context(index))
     ass = build_ass(p, index, 1920, 1080)
     assert "Cape (Town)" in ass  # override braces neutralised
-    assert ",Title," in ass and ",Sub," in ass
+    tid = p.texts[0].id
+    assert f",T_{tid}," in ass and f",S_{tid}," in ass  # the text and its subtitle each get their own style
 
 
 def test_captions_dodge_title_card(index):
@@ -141,14 +142,34 @@ def test_captions_dodge_title_card(index):
     p = EditPlan(segments=[Segment(id="s1", asset_id="talk", start=0.0, end=8.0)])
     p.captions.enabled = True
     p.captions.position = "middle"
-    p = apply_ops(p, parse_ops([{"op": "add_text", "kind": "title", "text": "Why I Teach", "duration": 3}]),
-                  Context(index))
+    p = apply_ops(p, parse_ops([{"op": "add_text", "kind": "title", "text": "Why I Teach", "duration": 3,
+                                 "position": "lower"}]), Context(index))
     ass = build_ass(p, index, 1080, 1920)
     caps = [line for line in ass.splitlines() if line.startswith("Dialogue: 0,")]
     early = [c for c in caps if c.split(",")[1] < "0:00:03.00"]
     late = [c for c in caps if c.split(",")[1] >= "0:00:03.00"]
-    assert early and all("\\pos(540,1574)" in c for c in early)  # moved below the title
-    assert late and not any("\\pos(" in c for c in late)
+    assert early and all("\\pos(540,1536)" in c for c in early)  # moved below the title, above the platform UI
+    assert late and not any("\\pos(" in c for c in late)  # back home once the title is gone
+
+
+def test_text_layout_never_overlaps(index):
+    """Texts on screen together are stacked, a long title wraps and shrinks, and its subtitle sits under it."""
+    from app.render.captions import layout_texts
+    p = EditPlan(segments=[Segment(id="s1", asset_id="talk", start=0.0, end=8.0)])
+    p = apply_ops(p, parse_ops([
+        {"op": "add_text", "kind": "end_card", "text": "Get your *free quote* today with our team of experts",
+         "subtitle": "Tap the link in bio", "at": 1.0, "duration": 4},
+        {"op": "add_text", "kind": "card", "text": "Precision cuts", "at": 2.0, "duration": 3, "position": "center"},
+        {"op": "add_text", "kind": "lower_third", "text": "Ana Silva", "subtitle": "Tiler", "at": 2.0},
+    ]), Context(index))
+    placed = layout_texts(p, 1080, 1920)
+    assert len(placed) == 3
+    for i, a in enumerate(placed):
+        assert 0.07 * 1920 <= a.band[0] and a.band[1] <= 0.80 * 1920  # inside the safe area
+        for b in placed[i + 1:]:
+            assert not (a.start < b.end and b.start < a.end and a.band[0] < b.band[1] and b.band[0] < a.band[1])
+    end_card = next(x for x in placed if any("free" in e for e in x.events))
+    assert len(end_card.events) == 2 and "\\c&H" in end_card.events[0]  # subtitle + accent colour on *free quote*
 
 
 def test_every_style_builds_a_valid_edit(index):

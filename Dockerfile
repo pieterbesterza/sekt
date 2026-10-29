@@ -27,6 +27,7 @@ RUN python -c "from faster_whisper import WhisperModel; WhisperModel('small', de
 ENV HF_HUB_OFFLINE=1
 
 COPY assets/music assets/music
+COPY assets/fonts assets/fonts
 COPY backend backend
 RUN useradd --create-home --uid 10001 sekt && mkdir -p /app/data && chown -R sekt /app/data
 USER sekt

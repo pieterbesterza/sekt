@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import Annotated, Callable, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
 from . import auto
 from .footage import FootageIndex
-from .schema import CaptionFix, EditPlan, Segment, TextItem
+from .schema import CaptionFix, EditPlan, Segment, TextItem, hex_color
 
 SegRef = Union[str, int]
 
@@ -149,27 +149,69 @@ class CaptionsOp(Op):
     uppercase: bool | None = None
 
 
-class AddText(Op):
+Position = Literal["top", "upper", "center", "lower", "bottom"]
+TextStyle = Literal["bold", "box", "highlight", "outline", "minimal", "statement"]
+Animation = Literal["pop", "fade", "slide_up", "typewriter", "bounce", "none"]
+TextKind = Literal["title", "lower_third", "end_card", "card"]
+
+
+class TextLook(Op):
+    """How a text looks and where it sits. Omitted fields keep their current value."""
+    position: Position | None = None
+    style: TextStyle | None = None
+    color: str | None = None
+    accent: str | None = None
+    background: str | None = None
+    size: Literal["s", "m", "l", "xl"] | None = None
+    animation: Animation | None = None
+    uppercase: bool | None = None
+
+    @field_validator("color", "accent", "background")
+    @classmethod
+    def _hex(cls, v: str | None) -> str | None:
+        return hex_color(v)
+
+
+# a new text's look when the request doesn't say: modern short-form defaults
+KIND_LOOK = {"title": {"style": "bold", "animation": "pop", "size": "l"},
+             "card": {"style": "bold", "animation": "pop"},
+             "lower_third": {"style": "box", "animation": "slide_up", "size": "s"},
+             "end_card": {"style": "statement", "animation": "pop", "size": "l"}}
+
+
+class AddText(TextLook):
     op: Literal["add_text"]
-    kind: Literal["title", "lower_third", "end_card", "card"] = "title"
+    kind: TextKind = "title"
     text: str = Field(min_length=1, max_length=120)
     subtitle: str = Field("", max_length=160)
     at: Literal["start", "end"] | float = "start"
+    segment: str | int | None = None  # show it while this clip plays (id like "s7" or 1-based position)
+    offset: float = Field(0.0, ge=0, le=30)  # seconds into that clip
     duration: float = Field(3.0, ge=0.5, le=30)
 
 
-class UpdateText(Op):
+class UpdateText(TextLook):
     op: Literal["update_text"]
     id: str
     text: str | None = Field(None, min_length=1, max_length=120)
     subtitle: str | None = Field(None, max_length=160)
     duration: float | None = Field(None, ge=0.5, le=30)
+    at: Literal["start", "end"] | float | None = None
+    segment: str | int | None = None
+    offset: float | None = Field(None, ge=0, le=30)
+
+
+class TextStyleOp(TextLook):
+    """Restyle or move many texts at once: all of them, one kind, or a list of ids."""
+    op: Literal["text_style"]
+    ids: list[str] | None = None
+    kind: TextKind | None = None
 
 
 class RemoveText(Op):
     op: Literal["remove_text"]
     id: str | None = None  # None removes all
-    kind: Literal["title", "lower_third", "end_card", "card"] | None = None
+    kind: TextKind | None = None
 
 
 class TransitionOp(Op):
@@ -254,7 +296,7 @@ class WatermarkOp(Op):
 AnyOp = Annotated[Union[
     Assemble, SetSegments, SelectBest, Trim, CutRange, KeepRange, CutSource, CutText, RemoveFillers,
     RemoveSilences, Reorder, Move, Swap, Replace, Insert, Duplicate, Delete, Reframe, CaptionsOp, AddText,
-    UpdateText, RemoveText, TransitionOp, MusicOp, Speed, AudioOp, ColorOp, Stabilize, Length, Hook, Split,
+    UpdateText, TextStyleOp, RemoveText, TransitionOp, MusicOp, Speed, AudioOp, ColorOp, Stabilize, Length, Hook, Split,
     FixCaption, WatermarkOp,
 ], Field(discriminator="op")]
 
@@ -267,6 +309,10 @@ STRUCTURAL = {"assemble", "set_segments", "select_best", "trim", "cut_range", "k
 
 class OpError(ValueError):
     pass
+
+
+class NoVisibleChange(OpError):
+    """The AI's ops were valid but changed nothing on screen (shown to the user as-is if the retry fails too)."""
 
 
 class Context:
@@ -493,6 +539,20 @@ def _captions(p: EditPlan, op: CaptionsOp, ctx: Context) -> None:
         ctx.notes.append("captions are on, but I found no speech to caption")
 
 
+LOOK_FIELDS = ("position", "style", "color", "accent", "background", "size", "animation", "uppercase")
+
+
+def _set_look(t: TextItem, op: TextLook) -> None:
+    for k in LOOK_FIELDS:
+        v = getattr(op, k)
+        if v is not None:
+            setattr(t, k, v)
+
+
+def _seg_id(p: EditPlan, ref: str | int) -> str:
+    return p.seg(ref).id  # raises KeyError with a clear message for unknown clips
+
+
 def _add_text(p: EditPlan, op: AddText, ctx: Context) -> None:
     if op.kind in ("title", "end_card"):
         p.texts = [t for t in p.texts if t.kind != op.kind]  # one title / end card at a time
@@ -500,18 +560,46 @@ def _add_text(p: EditPlan, op: AddText, ctx: Context) -> None:
     if op.kind == "end_card" and anchor == "start":
         anchor = "end"
     start = op.at if isinstance(op.at, float) else 0.0
-    p.texts.append(TextItem(id=p.new_id("t"), kind=op.kind, text=op.text, subtitle=op.subtitle, start=start,
-                            duration=op.duration, anchor=anchor))
+    t = TextItem(id=p.new_id("t"), kind=op.kind, text=op.text, subtitle=op.subtitle, start=start,
+                 duration=op.duration, anchor=anchor, **KIND_LOOK[op.kind])
+    if op.segment is not None:
+        t.anchor, t.segment, t.offset = "segment", _seg_id(p, op.segment), op.offset
+    _set_look(t, op)
+    p.texts.append(t)
+
+
+def _find_text(p: EditPlan, tid: str) -> TextItem:
+    t = next((t for t in p.texts if t.id == tid), None)
+    if not t:
+        raise OpError(f"no text {tid} (texts: {', '.join(x.id for x in p.texts) or 'none'})")
+    return t
 
 
 def _update_text(p: EditPlan, op: UpdateText, ctx: Context) -> None:
-    t = next((t for t in p.texts if t.id == op.id), None)
-    if not t:
-        raise OpError(f"no text {op.id}")
+    t = _find_text(p, op.id)
     for k in ("text", "subtitle", "duration"):
         v = getattr(op, k)
         if v is not None:
             setattr(t, k, v)
+    if op.segment is not None:
+        t.anchor, t.segment, t.offset = "segment", _seg_id(p, op.segment), op.offset or 0.0
+    elif op.at is not None:
+        t.anchor, t.segment = ("time" if isinstance(op.at, float) else op.at), None
+        t.start = op.at if isinstance(op.at, float) else t.start
+    elif op.offset is not None and t.anchor == "segment":
+        t.offset = op.offset
+    _set_look(t, op)
+
+
+def _text_style(p: EditPlan, op: TextStyleOp, ctx: Context) -> None:
+    targets = [t for t in p.texts if (op.ids is None or t.id in op.ids) and (op.kind is None or t.kind == op.kind)]
+    if op.ids:
+        for tid in op.ids:
+            _find_text(p, tid)
+    if not targets:
+        raise OpError("there is no on-screen text to change; add some with add_text first")
+    for t in targets:
+        _set_look(t, op)
 
 
 def _remove_text(p: EditPlan, op: RemoveText, ctx: Context) -> None:
@@ -639,7 +727,7 @@ _APPLY: dict[str, Callable] = {
     "remove_fillers": _remove_fillers, "remove_silences": _remove_silences, "reorder": _reorder, "move": _move,
     "swap": _swap, "replace": _replace, "insert": _insert, "duplicate": _duplicate, "delete": _delete,
     "reframe": _reframe, "captions": _captions, "add_text": _add_text, "update_text": _update_text,
-    "remove_text": _remove_text, "transition": _transition, "music": _music, "speed": _speed, "audio": _audio,
+    "text_style": _text_style, "remove_text": _remove_text, "transition": _transition, "music": _music, "speed": _speed, "audio": _audio,
     "color": _color, "stabilize": _stabilize, "length": _length, "hook": _hook, "split": _split,
     "fix_caption": _fix_caption, "watermark": _watermark,
 }
@@ -658,10 +746,65 @@ def _clamp_to_sources(p: EditPlan, index: FootageIndex) -> None:
 
 def _place_texts(p: EditPlan) -> None:
     total = p.total_duration()
+    starts = {s.id: (t0, s.duration) for s, t0 in p.timeline()}
     for t in p.texts:
-        if t.anchor == "start":
+        if t.anchor == "segment":
+            if t.segment in starts:  # follows its clip; a deleted clip leaves the text where it last was
+                t0, seg_dur = starts[t.segment]
+                t.start = round(t0 + min(t.offset, max(0.0, seg_dur - 0.5)), 3)
+            else:
+                t.anchor, t.segment = "time", None
+        elif t.anchor == "start":
             t.start = 0.0
         elif t.anchor == "end":
             t.start = round(max(0.0, total - t.duration), 3)
         if total:
             t.duration = round(min(t.duration, max(0.5, total - t.start)), 3)
+
+
+# ---------------------------------------------------------------- did an edit change anything you can see?
+
+def visible(plan: EditPlan, index: FootageIndex) -> dict:
+    """The parts of a plan that change the picture or the sound. Caption settings don't count when there is no
+    speech in the edit (they draw nothing)."""
+    d = plan.model_dump(exclude={"next_id", "schema_version", "target_duration"})
+    used = {s.asset_id for s in plan.segments}
+    if not any(index.assets[a].words for a in used if a in index.assets):
+        d.pop("captions")
+    return d
+
+
+def no_visible_change(old: EditPlan, new: EditPlan, ops: list[Op], index: FootageIndex) -> str | None:
+    """None if the edit changes what you see or hear; otherwise why not, written for the AI and the user alike."""
+    if visible(old, index) != visible(new, index):
+        return None
+    why = "Those changes wouldn't change anything you can see or hear."
+    if any(o.op == "captions" for o in ops) and "captions" not in visible(new, index):  # type: ignore[attr-defined]
+        why += " The footage has no speech, so caption settings show nothing."
+        if new.texts:
+            listed = ", ".join(f'{t.id} "{t.text[:30]}"' for t in new.texts[:8])
+            why += f" The words on screen are the on-screen texts ({listed}): change those with text_style or update_text."
+    return why
+
+
+CAPTION_TO_TEXT_STYLE = {"bold": "bold", "pop": "bold", "boxed": "box", "minimal": "minimal", "clean": "minimal",
+                         "karaoke": "bold"}
+
+
+def captions_as_text_ops(ops: list[Op]) -> list[Op]:
+    """"Captions at the bottom" on footage without speech means the on-screen texts: the same request as text_style."""
+    out: list[Op] = []
+    for o in ops:
+        if o.op != "captions":  # type: ignore[attr-defined]
+            out.append(o)
+            continue
+        look = {"position": {"middle": "center"}.get(o.position, o.position) if o.position else None,  # type: ignore
+                # "make them cyan" sets the caption highlight; on plain text the colour is the text colour
+                "color": o.color or o.highlight, "accent": o.highlight if o.color else None,  # type: ignore
+                "size": o.size, "uppercase": o.uppercase,  # type: ignore
+                "style": CAPTION_TO_TEXT_STYLE.get(o.style) if o.style else None,  # type: ignore
+                "animation": "pop" if o.style == "pop" else None}  # type: ignore
+        look = {k: v for k, v in look.items() if v is not None}
+        if look:
+            out.append(TextStyleOp(op="text_style", **look))
+    return out

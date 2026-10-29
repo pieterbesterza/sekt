@@ -5,8 +5,11 @@ Word times come from the transcript and are mapped onto the output timeline thro
 from __future__ import annotations
 
 import functools
+import json
 import re
 import subprocess
+from dataclasses import dataclass
+from pathlib import Path
 
 from ..plan.footage import FootageIndex
 from ..plan.schema import Captions, EditPlan, TextItem
@@ -115,7 +118,7 @@ def _style_line(name: str, font: str, size: int, primary: str, outline_col: str,
 
 
 def build_ass(plan: EditPlan, index: FootageIndex, width: int, height: int) -> str:
-    font = font_family()
+    font = caption_font()
     short = min(width, height)
     vertical = height > width
     c = plan.captions
@@ -153,29 +156,27 @@ def build_ass(plan: EditPlan, index: FootageIndex, width: int, height: int) -> s
         styles.append(_style_line("Cap", font, int(base * 0.7), white, ass_color("#000000", 0x50),
                                   ass_color("#000000", 0x90), False, 1, max(1, short * 0.002), 1, align,
                                   int(mv * 0.6), side, side))
-    styles.append(_style_line("Title", font, int(short * (0.125 if vertical else 0.09)), ass_color("#FFFFFF"),
-                              ass_color("#0B0B14", 0x48), ass_color("#000000", 0xFF), True, 3,
-                              max(10, short * 0.03), 0, 5, 0, side, side, 0.5))
-    styles.append(_style_line("Sub", font, int(short * (0.045 if vertical else 0.04)), ass_color("#FFFFFF", 0x10),
-                              ass_color("#000000", 0x40), ass_color("#000000", 0x80), False, 1,
-                              max(1, short * 0.003), 1, 5, 0, side, side, 1))
-    styles.append(_style_line("Lower", font, int(short * 0.05), ass_color("#FFFFFF"), ass_color("#000000", 0x58),
-                              ass_color("#000000", 0x58), True, 3, max(6, short * 0.014), 0, 1,
-                              int(height * (0.30 if vertical else 0.12)), int(width * 0.06), side))
     events: list[str] = []
-    total = plan.total_duration()
-    big = [(t.start, t.start + t.duration) for t in plan.texts if t.kind in ("title", "card", "end_card")]
+    placed = layout_texts(plan, width, height)
+    for item in placed:
+        styles.extend(item.styles)
+        events.extend(item.events)
     if c.enabled:
-        dodge_y = int(height * (0.82 if vertical else 0.90))
+        # captions keep clear of on-screen text: an event that would collide moves to the free end of the frame
+        cap_h = base * 1.35 * 2.4
+        home = _caption_band(c.position, mv, cap_h, height)
         for start, end, style, text in _caption_events(c, output_words(plan, index), vertical):
-            if any(start < b_end and end > b_start for b_start, b_end in big):
-                text = r"{\an2\pos(" + f"{width // 2},{dodge_y}" + r")}" + text  # move under the title card
+            busy = [x for x in placed if start < x.end and end > x.start]
+            if any(_overlaps(home, x.band) for x in busy):
+                for y in (height * (0.80 if vertical else 0.90), height * 0.14, height * 0.52):
+                    band = (y - cap_h / 2, y + cap_h / 2)
+                    if not any(_overlaps(band, x.band) for x in busy):
+                        text = r"{\an5\pos(" + f"{width // 2},{int(y)}" + r")}" + text
+                        break
             events.append(f"Dialogue: 0,{ass_time(start)},{ass_time(end)},{style},,0,0,0,,{text}")
-    for t in plan.texts:
-        events.extend(_text_events(t, width, height, total))
     return "\n".join([
         "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {width}", f"PlayResY: {height}",
-        "WrapStyle: 0", "ScaledBorderAndShadow: yes", "YCbCr Matrix: TV.709", "",
+        "WrapStyle: 2", "ScaledBorderAndShadow: yes", "YCbCr Matrix: TV.709", "",
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, "
         "Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, "
@@ -237,21 +238,278 @@ def _caption_events(c: Captions, words: list, vertical: bool) -> list[tuple[floa
     return events
 
 
-def _text_events(t: TextItem, width: int, height: int, total: float) -> list[str]:
+# -------------------------------------------------------------- on-screen text: layout engine
+#
+# Every text is wrapped and sized here (WrapStyle 2: libass never re-wraps), so the block's real height is known and
+# texts can be stacked without overlapping each other, the subtitle under its title, or the captions.
+
+FONTS_DIR = Path(__file__).resolve().parents[3] / "assets" / "fonts"  # Montserrat (OFL), passed to ffmpeg's ass filter
+
+
+def caption_font() -> str:
+    return "Montserrat" if (FONTS_DIR / "Montserrat-Bold.ttf").exists() else font_family()
+
+
+def text_font(weight: str) -> str:
+    """ExtraBold for display text, SemiBold for quieter styles; system font if the bundled one is missing."""
+    if not (FONTS_DIR / f"Montserrat-{weight}.ttf").exists():
+        return font_family()
+    return "Montserrat" if weight == "Bold" else f"Montserrat {weight}"
+
+
+KIND_SIZE = {"title": 0.100, "end_card": 0.098, "card": 0.084, "lower_third": 0.050}  # of the short side
+SIZE_MUL = {"s": 0.75, "m": 1.0, "l": 1.2, "xl": 1.45}
+DEFAULT_POS = {"title": "upper", "card": "center", "end_card": "center", "lower_third": "lower"}
+# centre of the text block, as a share of the frame height. Vertical keeps the bottom ~20% free for platform buttons.
+POS_V = {"top": 0.14, "upper": 0.29, "center": 0.47, "lower": 0.63, "bottom": 0.72}
+POS_H = {"top": 0.14, "upper": 0.30, "center": 0.50, "lower": 0.70, "bottom": 0.83}
+SAFE_V, SAFE_H = (0.07, 0.80), (0.06, 0.93)
+CHAR_W = 0.60  # average glyph width / font size for Montserrat ExtraBold capitals and lower case
+
+
+@dataclass
+class Placed:
+    start: float
+    end: float
+    band: tuple[float, float]  # y range in pixels, subtitle included
+    styles: list[str]
+    events: list[str]
+
+
+def _overlaps(a: tuple[float, float], b: tuple[float, float]) -> bool:
+    return a[0] < b[1] and b[0] < a[1]
+
+
+def _caption_band(position: str, mv: int, cap_h: float, height: int) -> tuple[float, float]:
+    if position == "top":
+        return mv, mv + cap_h
+    return height - mv - cap_h, height - mv
+
+
+def _luma(hex_rgb: str) -> float:
+    r, g, b = (int(hex_rgb[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def words_with_accent(text: str) -> list[tuple[str, bool]]:
+    """'Get your *free quote* today' -> [(Get, False), (your, False), (free, True), (quote, True), (today, False)]."""
+    out: list[tuple[str, bool]] = []
+    accent = False
+    for part in re.split(r"(\*)", text):
+        if part == "*":
+            accent = not accent
+            continue
+        out.extend((w, accent) for w in part.split())
+    return out
+
+
+@functools.cache
+def _metrics() -> dict[str, dict[str, float]]:
+    try:
+        return json.loads((FONTS_DIR / "metrics.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def text_width(text: str, weight: str, fs: float) -> float:
+    """Rendered width in pixels, from the bundled font's real glyph widths (an estimate if they're missing)."""
+    widths = _metrics().get(weight)
+    if not widths:
+        return len(text) * fs * 0.6
+    return sum(widths.get(ch, 0.62) for ch in text) * fs
+
+
+def wrap_words(words: list[tuple[str, bool]], max_w: float, measure) -> list[list[tuple[str, bool]]]:
+    """Balanced lines: as few as fit in max_w, then the narrowest width that keeps that many lines, so lines come
+    out even instead of one long line and a lonely word."""
+    def greedy(limit: float) -> list[list[tuple[str, bool]]]:
+        lines: list[list[tuple[str, bool]]] = [[]]
+        for w in words:
+            cur = lines[-1]
+            if cur and measure(" ".join(x[0] for x in cur + [w])) > limit:
+                lines.append([])
+            lines[-1].append(w)
+        return lines
+    def from_end(limit: float) -> list[list[tuple[str, bool]]]:  # fills the last line first: no orphan at the end
+        rev = list(reversed(words))
+        lines: list[list[tuple[str, bool]]] = [[]]
+        for w in rev:
+            cur = lines[-1]
+            if cur and measure(" ".join(x[0] for x in [w] + cur)) > limit:
+                lines.append([])
+            lines[-1].insert(0, w)
+        return list(reversed(lines))
+
+    lines = greedy(max_w)
+    lo, hi = max(measure(w[0]) for w in words), max_w
+    for _ in range(14):  # binary search the narrowest width with the same line count
+        mid = (lo + hi) / 2
+        if len(greedy(mid)) <= len(lines):
+            hi = mid
+        else:
+            lo = mid
+    options = [greedy(hi), from_end(hi), from_end(max_w)]
+    options = [o for o in options if len(o) == len(lines)] or [lines]
+    # the most even block: its shortest line as long as possible (no lonely word), then the narrowest
+    return max(options, key=lambda o: (min(measure(" ".join(w[0] for w in ln)) for ln in o),
+                                       -max(measure(" ".join(w[0] for w in ln)) for ln in o)))
+
+
+def _anim(kind: str, x: int, y: int, h: float, dur_ms: int) -> tuple[str, bool]:
+    """Override tags for the entrance (and a quick fade out). Returns (tags, uses_move)."""
+    out = min(180, dur_ms // 4)
+    if kind == "pop":
+        return (rf"\fad(60,{out})\fscx55\fscy55\t(0,140,\fscx110\fscy110)\t(140,230,\fscx100\fscy100)", False)
+    if kind == "bounce":
+        return (rf"\fad(40,{out})\fscx100\fscy0\t(0,150,\fscy118)\t(150,240,\fscy92)\t(240,320,\fscy100)", False)
+    if kind == "slide_up":
+        return (rf"\fad(120,{out})\move({x},{int(y + h * 0.035)},{x},{y},0,300)", True)
+    if kind == "fade":
+        return (rf"\fad(260,{max(out, 220)})", False)
+    return ("", False)
+
+
+def _render_words(lines: list[list[tuple[str, bool]]], accent: str, base: str, typewriter_ms: int = 0,
+                  accent_outline: tuple[str, str] | None = None) -> str:
+    """Lines joined with \\N; *accent* words coloured (and, given (accent, normal) outline colours, re-outlined)."""
+    total = sum(len(l) for l in lines)
+    step = typewriter_ms / max(1, total) if typewriter_ms else 0
+    i, out_lines = 0, []
+    for line in lines:
+        parts = []
+        for w, acc in line:
+            tx = esc(w)
+            if acc:
+                on, off = ((r"\3c" + accent_outline[0] + "&", r"\3c" + accent_outline[1] + "&")
+                           if accent_outline else ("", ""))
+                tx = r"{\c" + accent + "&" + on + "}" + tx + r"{\c" + base + "&" + off + "}"
+            if step:
+                t0 = int(i * step)
+                tx = r"{\alpha&HFF&\t(" + f"{t0},{t0 + 1}" + r",\alpha&H00&)}" + tx
+            parts.append(tx)
+            i += 1
+        out_lines.append(" ".join(parts))
+    return r"\N".join(out_lines)
+
+
+def _text_look(t: TextItem, fs: float, short: int) -> dict:
+    """ASS style values for a text's look."""
+    fill = t.background
+    if t.style == "box":
+        fill = fill or "#0B0B0C"
+        return dict(weight="ExtraBold", border=3, outline=fs * 0.28, outline_col=ass_color(fill, 0x14),
+                    back=ass_color(fill, 0x14), shadow=0, primary=t.color, fill=fill)
+    if t.style == "highlight":
+        fill = fill or t.accent
+        ink = t.color if abs(_luma(t.color) - _luma(fill)) > 0.35 else ("#0B0B0C" if _luma(fill) > 0.5 else "#FFFFFF")
+        return dict(weight="ExtraBold", border=3, outline=fs * 0.28, outline_col=ass_color(fill),
+                    back=ass_color(fill), shadow=0, primary=ink, fill=fill)
+    if t.style == "outline":
+        return dict(weight="Black", border=1, outline=max(3, fs * 0.075), outline_col=ass_color(t.accent),
+                    back=ass_color("#000000", 0x70), shadow=max(2, fs * 0.04), primary=t.color)
+    if t.style == "minimal":
+        return dict(weight="SemiBold", border=1, outline=max(1, fs * 0.02), outline_col=ass_color("#000000", 0x60),
+                    back=ass_color("#000000", 0x60), shadow=max(1, fs * 0.05), primary=t.color)
+    if t.style == "statement":
+        return dict(weight="Black", border=1, outline=max(2, fs * 0.03), outline_col=ass_color("#000000", 0x50),
+                    back=ass_color("#000000", 0x50), shadow=max(2, fs * 0.07), primary=t.color)
+    # bold: the short-form look, thick black outline and a soft drop shadow, no box
+    return dict(weight="ExtraBold", border=1, outline=max(3, fs * 0.085), outline_col=ass_color("#000000"),
+                back=ass_color("#000000", 0x78), shadow=max(2, fs * 0.05), primary=t.color)
+
+
+def _layout_one(t: TextItem, width: int, height: int, total: float) -> tuple[float, float, float, dict] | None:
+    """Size and wrap one text. Returns (start, end, block height, parts) or None if it isn't on screen."""
     start, end = t.start, min(t.start + t.duration, total if total else t.start + t.duration)
     if end - start < 0.2:
-        return []
-    fade = r"{\fad(350,350)}"
-    out = []
-    if t.kind in ("title", "end_card", "card"):
-        cy = height * (0.42 if t.subtitle else 0.5)
-        out.append(f"Dialogue: 2,{ass_time(start)},{ass_time(end)},Title,,0,0,0,,"
-                   + r"{\pos(" + f"{width // 2},{int(cy)}" + r")}" + fade + esc(t.text))
-        if t.subtitle:
-            out.append(f"Dialogue: 2,{ass_time(start + 0.15)},{ass_time(end)},Sub,,0,0,0,,"
-                       + r"{\pos(" + f"{width // 2},{int(height * 0.52)}" + r")}" + fade + esc(t.subtitle))
-    else:  # lower third
-        body = esc(t.text) + (r"\N{\b0\fs" + str(int(min(width, height) * 0.035)) + "}" + esc(t.subtitle)
-                              if t.subtitle else "")
-        out.append(f"Dialogue: 2,{ass_time(start)},{ass_time(end)},Lower,,0,0,0,,{fade}{body}")
-    return out
+        return None
+    short, vertical = min(width, height), height > width
+    fs = short * KIND_SIZE[t.kind] * SIZE_MUL[t.size] * (1.12 if t.style == "statement" else 1.0)
+    text = t.text.upper() if t.uppercase else t.text
+    words = words_with_accent(text)
+    if not words:
+        return None
+    weight = _text_look(t, fs, short)["weight"]
+    usable = width * ((0.84 if vertical else 0.72) if t.kind != "lower_third" else (0.80 if vertical else 0.55))
+    max_lines = 2 if t.kind == "lower_third" else 3
+    while True:  # shrink until it fits in max_lines and no single word is wider than the frame
+        look = _text_look(t, fs, short)
+        room = usable - 2 * (look["outline"] if look["border"] == 3 else look["outline"] + look["shadow"])
+        measure = functools.partial(lambda txt, f: text_width(txt, weight, f), f=fs)
+        lines = wrap_words(words, room, measure)
+        widest = max(measure(w[0]) for w in words)
+        if (len(lines) <= max_lines and widest <= room) or fs < short * 0.03:
+            break
+        fs *= 0.92
+    line_h = fs * 1.22
+    pad = fs * 0.28 if t.style in ("box", "highlight") else fs * 0.08
+    block = len(lines) * line_h + 2 * pad
+    sub_fs = max(short * 0.042, fs * 0.5)
+    sub_measure = functools.partial(lambda txt, f: text_width(txt, "SemiBold", f), f=sub_fs)
+    sub_words = words_with_accent(t.subtitle)
+    sub_lines = wrap_words(sub_words, usable, sub_measure) if sub_words else []
+    sub_h = (len(sub_lines) * sub_fs * 1.25 + fs * 0.35) if sub_lines else 0
+    return start, end, block + sub_h, dict(fs=fs, lines=lines, block=block, sub_fs=sub_fs, sub_lines=sub_lines,
+                                           pad=pad)
+
+
+def layout_texts(plan: EditPlan, width: int, height: int) -> list[Placed]:
+    """Place every text: its chosen position, moved to the nearest free spot when it would cover another text."""
+    short, vertical = min(width, height), height > width
+    pos_map, safe = (POS_V, SAFE_V) if vertical else (POS_H, SAFE_H)
+    side = int(width * (0.08 if vertical else 0.06))
+    total = plan.total_duration()
+    placed: list[Placed] = []
+    for t in sorted(plan.texts, key=lambda x: (x.start, x.id)):
+        laid = _layout_one(t, width, height, total)
+        if not laid:
+            continue
+        start, end, h, L = laid
+        want = t.position or DEFAULT_POS[t.kind]
+        order = [want] + sorted((p for p in pos_map if p != want), key=lambda p: abs(pos_map[p] - pos_map[want]))
+        band = (0.0, 0.0)
+        for name in order:
+            cy = pos_map[name] * height
+            top = min(max(cy - h / 2, safe[0] * height), safe[1] * height - h)  # whole block inside the safe area
+            band = (top, top + h)
+            if not any(start < x.end and end > x.start and _overlaps(band, x.band) for x in placed):
+                break
+        placed.append(_events_for(t, start, end, band, L, width, height, side, short))
+    return placed
+
+
+def _events_for(t: TextItem, start: float, end: float, band: tuple[float, float], L: dict, width: int, height: int,
+                side: int, short: int) -> Placed:
+    look = _text_look(t, L["fs"], short)
+    name, sub_name = f"T_{t.id}", f"S_{t.id}"
+    left = t.kind == "lower_third"
+    align = 7 if left else 8  # top-left / top-centre: the block grows downwards from `band[0]`
+    x = side if left else width // 2
+    y = int(band[0] + L["pad"])
+    base = ass_color(look["primary"])
+    styles = [_style_line(name, text_font(look["weight"]), int(L["fs"]), base, look["outline_col"], look["back"],
+                          look["weight"] == "Bold", look["border"], look["outline"], look["shadow"], align, 0, side, side,
+                          -0.5 if t.style in ("statement", "bold") else 0)]
+    dur_ms = int((end - start) * 1000)
+    tags, moves = _anim(t.animation, x, y, height, dur_ms)
+    if t.animation in ("pop", "bounce"):  # scale around the block's centre, not its top edge
+        tags = r"\org(" + f"{x},{int(y + L['block'] / 2)}" + ")" + tags
+    pos = "" if moves else rf"\pos({x},{y})"
+    type_ms = min(900, dur_ms // 3) if t.animation == "typewriter" else 0
+    accent = t.accent
+    if look.get("fill") and abs(_luma(accent) - _luma(look["fill"])) < 0.25:  # accent words would vanish on the box
+        others = [c for c in (t.color, "#FFFFFF", "#0B0B0C") if c != look["primary"]]
+        accent = max(others, key=lambda c: abs(_luma(c) - _luma(look["fill"])))
+    # outline style draws the outline in the accent colour: accent words get a dark outline so they stay legible
+    body = _render_words(L["lines"], ass_color(accent), base, type_ms,
+                         (ass_color("#0B0B0C"), look["outline_col"]) if t.style == "outline" else None)
+    events = [f"Dialogue: 2,{ass_time(start)},{ass_time(end)},{name},,0,0,0,,{{{pos}{tags}}}{body}"]
+    if L["sub_lines"]:
+        sub_y = int(band[0] + L["block"] + L["fs"] * 0.35)
+        styles.append(_style_line(sub_name, text_font("SemiBold"), int(L["sub_fs"]), ass_color("#FFFFFF"),
+                                  ass_color("#000000", 0x30), ass_color("#000000", 0x60), False, 1,
+                                  max(1, L["sub_fs"] * 0.06), max(1, L["sub_fs"] * 0.06), align, 0, side, side))
+        sub = _render_words(L["sub_lines"], ass_color(t.accent), ass_color("#FFFFFF"))
+        events.append(f"Dialogue: 2,{ass_time(min(end, start + 0.18))},{ass_time(end)},{sub_name},,0,0,0,,"
+                      + r"{\pos(" + f"{x},{sub_y}" + r")\fad(220,180)}" + sub)
+    return Placed(start, end, band, styles, events)

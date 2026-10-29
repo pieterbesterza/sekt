@@ -59,15 +59,7 @@ def summarize(old: EditPlan, new: EditPlan, track_title: dict[str, str] | None =
                        if getattr(c, k) != getattr(old.captions, k)]
             out.append("Captions: changed " + ", ".join(changed))
     if old.texts != new.texts:
-        ot_ids = {t.id: t for t in old.texts}
-        for t in new.texts:
-            if t.id not in ot_ids:
-                out.append(f'Added {t.kind.replace("_", " ")} "{t.text}"')
-            elif ot_ids[t.id] != t and (ot_ids[t.id].text != t.text or ot_ids[t.id].duration != t.duration):
-                out.append(f'Updated {t.kind.replace("_", " ")} "{t.text}"')
-        for tid, t in ot_ids.items():
-            if tid not in {x.id for x in new.texts}:
-                out.append(f'Removed {t.kind.replace("_", " ")} "{t.text}"')
+        out.extend(_text_changes(old, new))
     if old.transition != new.transition:
         out.append(f"Transitions: {TRANSITION_NAMES[new.transition.type]}"
                    + (f" ({new.transition.duration:.1f}s)" if new.transition.type != "cut" else ""))
@@ -119,3 +111,42 @@ def summarize(old: EditPlan, new: EditPlan, track_title: dict[str, str] | None =
     if old.stabilize != new.stabilize:
         out.append("Stabilised shaky footage" if new.stabilize else "Stabilisation off")
     return out or ["No visible change"]
+
+
+LOOK_NAMES = {"position": "position", "style": "style", "color": "colour", "accent": "accent colour",
+              "background": "box colour", "size": "size", "animation": "animation", "uppercase": "capitals"}
+
+
+def _plain(text: str) -> str:
+    return text.replace("*", "")
+
+
+def _text_changes(old: EditPlan, new: EditPlan) -> list[str]:
+    """Added / removed / reworded texts one by one; look and timing changes grouped ("Text: position bottom (6)")."""
+    out: list[str] = []
+    before = {t.id: t for t in old.texts}
+    looks: dict[str, int] = {}
+    retimed = 0
+    for t in new.texts:
+        o = before.get(t.id)
+        name = t.kind.replace("_", " ")
+        if o is None:
+            out.append(f'Added {name} "{_plain(t.text)}"')
+            continue
+        if o.text != t.text or o.subtitle != t.subtitle:
+            out.append(f'Updated {name} "{_plain(t.text)}"')
+        for k, label in LOOK_NAMES.items():
+            if getattr(o, k) != getattr(t, k):
+                v = getattr(t, k)
+                key = f"{label} {v}" if k in ("position", "style", "size", "animation") else label
+                looks[key] = looks.get(key, 0) + 1
+        if (o.start, o.duration, o.segment) != (t.start, t.duration, t.segment):
+            retimed += 1
+    for tid, t in before.items():
+        if tid not in {x.id for x in new.texts}:
+            out.append(f'Removed {t.kind.replace("_", " ")} "{_plain(t.text)}"')
+    if looks:
+        out.append("Text: " + ", ".join(f"{k}" + (f" ({n})" if n > 1 else "") for k, n in looks.items()))
+    if retimed:
+        out.append(f"Text timing changed ({retimed})" if retimed > 1 else "Text timing changed")
+    return out

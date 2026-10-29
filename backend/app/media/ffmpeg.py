@@ -88,6 +88,7 @@ class ProbeResult:
     creation_time: str
     video_codec: str
     audio_codec: str
+    hdr: bool = False  # PQ or HLG (iPhones record HLG by default): needs tone mapping or it looks grey and flat
 
 
 def _fps(rate: str) -> float:
@@ -106,6 +107,20 @@ MEDIA_FORMATS = {
     "ogg", "aac", "flv", "asf", "dv", "mxf", "caf", "aiff", "w64", "image2", "jpeg_pipe", "png_pipe", "webp_pipe",
     "gif", "gif_pipe", "bmp_pipe", "tiff_pipe", "heif", "jpegxl_pipe", "avif",
 }
+
+
+HDR_TRANSFERS = {"smpte2084", "arib-std-b67"}
+# HDR -> SDR (BT.709). Hable keeps highlights and reads natural; run it on small frames, it's float maths per pixel.
+TONEMAP = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,"
+           "zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+SDR_TAGS = ["-colorspace", "bt709", "-color_trc", "bt709", "-color_primaries", "bt709", "-color_range", "tv"]
+
+
+def is_hdr(path: Path) -> bool:
+    """Whether a file's video is HDR (checked on the file itself, so older HDR proxies are caught too)."""
+    r = run([settings.ffprobe, "-v", "error", "-protocol_whitelist", "file", "-select_streams", "v:0",
+             "-show_entries", "stream=color_transfer", "-of", "csv=p=0", str(path)], timeout=30)
+    return r.returncode == 0 and (r.stdout or b"").decode().strip() in HDR_TRANSFERS
 
 
 def probe(path: Path) -> ProbeResult:
@@ -147,6 +162,7 @@ def probe(path: Path) -> ProbeResult:
         has_audio=a is not None, rotation=rotation,
         creation_time=(fmt.get("tags", {}) or {}).get("creation_time", ""),
         video_codec=v.get("codec_name", "") if v else "", audio_codec=a.get("codec_name", "") if a else "",
+        hdr=bool(v) and v.get("color_transfer") in HDR_TRANSFERS,
     )
 
 

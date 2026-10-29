@@ -78,6 +78,7 @@ frontend/           React website (details in section 5)
 deploy/             deploy.sh, Firestore/Storage security rules, bucket CORS
 scripts/            helper scripts: end-to-end tests, screenshots, demo music, walkthrough videos
 assets/music/       bundled royalty-free demo music + manifest.json
+assets/fonts/       Montserrat (OFL licence) for captions and on-screen text, + metrics.json (glyph widths)
 samples/            test footage for scripts/e2e.py (sources in samples/SOURCES.md)
 data/               LOCAL ONLY: database + files when you run on your own machine (git-ignored)
 .private/           LOCAL ONLY: generated local secrets (git-ignored)
@@ -133,9 +134,9 @@ firebase.json       Hosting config (deploy.sh rewrites it each deploy, with the 
 |---|---|
 | `media/analyze.py` | Runs once per upload: proxy video, thumbnails, shot detection, quality, faces, speech, silences, loudness, and beats for music. |
 | `media/transcribe.py` | Speech to text with word timings (faster-whisper; the model is built into the Docker image). |
-| `media/ffmpeg.py` | Runs ffmpeg/ffprobe safely: argument lists only (never a shell), with timeouts and cancel. |
+| `media/ffmpeg.py` | Runs ffmpeg/ffprobe safely: argument lists only (never a shell), with timeouts and cancel. Also detects HDR video (iPhones record HDR) and holds the tone-mapping filter that turns it into normal video; without it HDR clips look grey and flat. |
 | `render/builder.py` | **Turns a plan into an ffmpeg command.** It's a pure function, so it's easy to test. |
-| `render/captions.py` | Captions and on-screen text as an ASS subtitle file that ffmpeg burns in. |
+| `render/captions.py` | Captions and on-screen text as an ASS subtitle file that ffmpeg burns in. Includes the text layout engine: measures text with the real font widths, wraps evenly, sizes, keeps texts inside the safe area, stacks them so nothing overlaps, and moves captions out of the way. Text styles (bold, box, highlight, outline, minimal, statement) and animations (pop, bounce, slide up, typewriter, fade) are drawn here. |
 | `music.py` | The bundled music library plus music the user uploads. |
 
 ### Money
@@ -339,7 +340,8 @@ Settings come from environment variables (see `config.py`). Production values ar
 | What the AI is told | `SYSTEM` (the system prompt) in `backend/app/ai/planner.py` |
 | A new kind of edit | add an operation in `backend/app/plan/ops.py` (+ test in `backend/tests/test_plan_ops.py`) |
 | A one-click style | `backend/app/plan/styles.py` |
-| Caption look | `backend/app/render/captions.py` |
+| Caption look, on-screen text styles and animations | `backend/app/render/captions.py` (text fields in `plan/schema.py` `TextItem`, the AI's text tools in `plan/ops.py`: `add_text`, `update_text`, `text_style`) |
+| A new font | put the .ttf in `assets/fonts/`, run `scripts/font_metrics.py`, use it in `render/captions.py` |
 | Export shapes/quality | `backend/app/render/builder.py`, `frontend/src/editor/ExportModal.tsx` |
 | Colours, fonts, spacing | tokens at the top of `frontend/src/styles.css`; landing in `frontend/src/landing/landing.css` |
 | Legal pages | `frontend/src/legal/content.ts` (bump `TERMS_VERSION`/`PRIVACY_VERSION` in `config.py` to make users re-accept) |
@@ -360,4 +362,5 @@ Settings come from environment variables (see `config.py`). Production values ar
 | `cloud_selftest.py` | Checks the production pipeline (Firestore → Storage → Tasks → worker) |
 | `payfast_sandbox_test.py` | End-to-end PayFast sandbox subscription test |
 | `make_demo_music.py` | Generates the three bundled demo tracks |
+| `font_metrics.py` | Rebuilds `assets/fonts/metrics.json` after adding or changing a font (needs `pip install fonttools`) |
 | `walkthrough_*.py` | Record and cut the YouTube walkthrough videos |

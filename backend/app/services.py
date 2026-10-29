@@ -15,7 +15,7 @@ from .media import ffmpeg as ff
 from .plan.footage import AssetIndex, FootageIndex
 from .plan.schema import EditPlan
 from .render import builder
-from .render.captions import build_ass
+from .render.captions import FONTS_DIR, build_ass
 from .plans import plan_for
 from .store import ASSETS, EXPORTS, PROJECTS, USAGE, USERS, VERSIONS, db, new_id, now_iso
 from .storage import asset_prefix, project_prefix, storage
@@ -192,8 +192,11 @@ def wants_badge(uid: str) -> bool:
     return plan_for(db().get(USERS, uid)).id == "free"
 
 
+RENDERER = "r2"  # bump when the renderer's output changes for the same plan, so cached previews are redone
+
+
 def plan_hash(plan: dict, extra: str) -> str:
-    return hashlib.sha256((json.dumps(plan, sort_keys=True) + extra).encode()).hexdigest()[:24]
+    return hashlib.sha256((json.dumps(plan, sort_keys=True) + extra + RENDERER).encode()).hexdigest()[:24]
 
 
 def beats_for(project_id: str, track: str | None) -> list[float]:
@@ -257,9 +260,10 @@ def render(ctx: jobs.JobContext, plan: EditPlan, *, quality: str, out_key: str, 
     sources: dict[str, builder.Source] = {}
     for a in assets:
         if a["id"] in index.assets:
-            sources[a["id"]] = builder.Source(path=source_path(a, prefer_proxy=quality == "preview"),
-                                              kind=a["kind"], width=a["width"], height=a["height"],
-                                              has_audio=a["has_audio"])
+            path = source_path(a, prefer_proxy=quality == "preview")
+            sources[a["id"]] = builder.Source(path=path, kind=a["kind"], width=a["width"], height=a["height"],
+                                              has_audio=a["has_audio"],
+                                              hdr=a["kind"] == "video" and ff.is_hdr(path))
     music_path = _music_path(ctx.project_id, plan.music.track)
     if any(seg.asset_id not in sources for seg in plan.segments):
         raise RuntimeError("some clips used by this edit were deleted or aren't analysed yet")
@@ -272,6 +276,8 @@ def render(ctx: jobs.JobContext, plan: EditPlan, *, quality: str, out_key: str, 
         W, H = builder.output_dims(plan, index, short_side, aspect_override)
         spec = builder.RenderSpec(short_side=short_side, fps=fps, quality=quality, music_path=music_path,
                                   aspect_override=aspect_override)
+        if FONTS_DIR.is_dir():
+            spec.fonts_dir = FONTS_DIR
         if wants_badge(ctx.uid) and BADGE.exists():
             spec.badge_path = BADGE
         if plan.watermark.enabled:  # the brand kit logo, when the user has one

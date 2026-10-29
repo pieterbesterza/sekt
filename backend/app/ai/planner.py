@@ -16,7 +16,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from ..config import settings
-from ..plan.ops import OpError, parse_ops
+from ..plan.ops import NoVisibleChange, OpError, parse_ops
 from .rules import try_rules
 from .types import PlannerRequest, PlannerResult
 
@@ -42,18 +42,38 @@ OPERATIONS (return only these; every field shown is optional unless marked *):
 - delete {segments*:[refs]}
 - reframe {aspect*:"16:9"|"9:16"|"1:1"|"4:5"|"source", mode:"subject"|"center"|"fit"}  subject follows faces;
     fit = whole frame on a blurred background.
-- captions {enabled, style:"bold"|"clean"|"boxed"|"karaoke"|"minimal", color:"#RRGGBB", highlight:"#RRGGBB",
-    size:"s"|"m"|"l"|"xl", position:"bottom"|"middle"|"top", uppercase}   (bold = TikTok-style word highlight)
-- add_text {kind:"title"|"lower_third"|"end_card"|"card", text*, subtitle, at:"start"|"end"|seconds, duration}
-- update_text {id*, text, subtitle, duration} | remove_text {id, kind}
+- captions {enabled, style:"bold"|"pop"|"clean"|"boxed"|"karaoke"|"minimal", color:"#RRGGBB", highlight:"#RRGGBB",
+    size:"s"|"m"|"l"|"xl", position:"bottom"|"middle"|"top", uppercase}
+    SPOKEN-WORD captions only (from the transcript). bold = word highlight, pop = 1-2 big words popping in.
+    They show nothing when the footage has no speech (plan.has_speech false).
+- fix_caption {asset_id*, t*, text}  correct one transcript word in the captions (empty text hides it).
+ON-SCREEN TEXT (titles, popups/cards, lower thirds, end cards; plan.texts lists them with ids and what's under them):
+- add_text {kind:"title"|"card"|"lower_third"|"end_card", text*, subtitle, at:"start"|"end"|seconds,
+    segment, offset, duration, + LOOK}
+    segment: show it while that clip plays (id like "s7" or 1-based position), offset = seconds into the clip.
+    PREFER segment over at:seconds for popups about what's on screen: the text then moves with its clip.
+- update_text {id*, text, subtitle, duration, at, segment, offset, + LOOK}  change one text: words, timing, look.
+- text_style {ids:[...], kind, + LOOK}  restyle/move several texts at once (all texts when ids and kind are omitted).
+- remove_text {id, kind}
+  LOOK (any of): position:"top"|"upper"|"center"|"lower"|"bottom",
+    style:"bold" (white, thick outline: the TikTok look) | "box" (text on a dark box) | "highlight" (text on a
+      coloured box) | "outline" (coloured outline) | "minimal" (small, clean) | "statement" (big, heavy, for hooks
+      and CTAs),
+    color:"#RRGGBB" (text), accent:"#RRGGBB" (colour of words wrapped in *asterisks* in the text, e.g.
+      "Get your *free quote* today"), background:"#RRGGBB" (box/highlight fill), size:"s"|"m"|"l"|"xl",
+    animation:"pop"|"bounce"|"slide_up"|"typewriter"|"fade"|"none", uppercase:true|false
+  Texts never overlap: the app wraps, sizes and stacks them and keeps captions clear of them automatically.
 - transition {type*:"cut"|"crossfade"|"dip_black"|"dip_white"|"slide"|"wipe"|"zoom", duration}
 - music {track: track id | "asset:<audio asset id>" | "none", mood, volume (0-1.5, default .35), duck, beat_sync}
 - speed {factor*, segment, start, end}  (0.5 = slow motion; start/end are OUTPUT seconds)
 - audio {normalize, denoise, voice_boost, volume, segment, mute}
-- color {preset:"none"|"natural"|"warm"|"cool"|"bw"|"film"|"punchy"|"golden"|"moody", brightness(-.5..+.5),
-    contrast(.5-2), saturation(0-3), warmth(-1..1), relative}  relative:true adds to current values (a bit warmer).
+- color {preset:"none"|"natural"|"warm"|"cool"|"bw"|"film"|"punchy"|"golden"|"moody"|"teal_orange"|"vintage"|
+    "vibrant", brightness(-.5..+.5), contrast(.5-2), saturation(0-3), warmth(-1..1), relative}
+    relative:true adds to current values (a bit warmer).
 - stabilize {enabled}
 - length {seconds*}  fit the whole edit to this duration (trims/drops weakest material automatically).
+- hook {}  move the strongest clip to the front.  split {at*}  cut a clip in two at an output time.
+- watermark {enabled, position:"tl"|"tr"|"bl"|"br", size:"s"|"m"|"l"}  the user's brand-kit logo on the video.
 
 ACTIONS (instead of or after ops): {"type":"undo"} {"type":"redo"} {"type":"revert","version":N}
   {"type":"export","preset":"youtube"|"shorts"|"tiktok"|"reels"|"square"|"portrait"}
@@ -82,6 +102,20 @@ HOW A GOOD SHORT-FORM EDIT IS BUILT (apply this whenever you choose or order con
   "more of the dog"), use set_segments with real shot/transcript times rather than assemble.
 - For a first cut of a montage, prefer set_segments that you choose yourself from the descriptions (with
   sensible in/out points inside shots) over assemble, unless there are too many shots to reason about.
+
+TEXT AND CAPTIONS (users mix these words up; work out which one they mean)
+- "Captions", "subtitles", "text", "popups" can mean spoken-word captions OR the on-screen texts. If the footage has
+  no speech (plan.has_speech false), they ALWAYS mean plan.texts: use text_style / update_text, never captions.
+  If both exist and it's unclear, change the one that's visible at the time they're talking about, or both.
+- Write popup text like a short-form editor: 2-5 punchy words, one idea each, the key word in *asterisks*.
+  Tie each popup to the clip it describes (segment), using the clip descriptions so the words match the picture.
+  Open with a hook (statement or bold, pop), keep popups readable (at least 1.5 s), end ads on a clear CTA.
+- Colours: use real hex values with strong contrast (yellow #FFE14D, green #22C55E, pink #FF4FA3, cyan #22D3EE,
+  orange #FF8A00, white #FFFFFF). On a light background prefer style "box" or "highlight" so text stays readable.
+
+DON'T CLAIM WHAT YOU DIDN'T DO
+- The reply must describe only what your ops actually change on screen. If you can't do something, say so plainly
+  and suggest the closest thing you can do. If the app tells you your ops changed nothing visible, fix the ops.
 
 RULES
 - Several requests in one message become several ops, in order. Ops apply to the CURRENT plan.
@@ -145,21 +179,39 @@ def compact_context(req: PlannerRequest) -> dict[str, Any]:
     timeline = [{"id": s.id, "pos": i + 1, "asset_id": s.asset_id,
                  "clip": idx.assets[s.asset_id].name if s.asset_id in idx.assets else "?",
                  "src": [round(s.start, 2), round(s.end, 2)], "out_start": round(t0, 2), "dur": round(s.duration, 2),
+                 **({"shows": shows} if (shows := _shows(idx, s)) else {}),
                  **({"speed": s.speed} if s.speed != 1 else {}), **({"muted": True} if s.muted else {})}
                 for i, (s, t0) in enumerate(p.timeline())]
-    settings_view = p.model_dump(exclude={"segments", "next_id", "schema_version"})
+    settings_view = p.model_dump(exclude={"segments", "next_id", "schema_version", "texts"})
+    spans = [(s.id, t0, t0 + s.duration) for s, t0 in p.timeline()]
+    texts = [{**t.model_dump(exclude_defaults=True, exclude={"anchor"}), "id": t.id, "kind": t.kind, "text": t.text,
+              "on_screen": [round(t.start, 2), round(t.start + t.duration, 2)],
+              "over_clips": [sid for sid, a, b in spans if a < t.start + t.duration and b > t.start]}
+             for t in p.texts]
     return {
         "request": req.message,
         "scope_asset": req.scope_asset,
         "current_version": req.version,
         "versions": req.versions[-8:],
-        "plan": {"total_duration": round(p.total_duration(), 2), "segments": timeline, **settings_view},
+        "plan": {"total_duration": round(p.total_duration(), 2), "has_speech": any(a.words for a in idx.assets.values()),
+                 "segments": timeline, "texts": texts, **settings_view},
         "footage": assets,
         "music_library": [{"id": t["id"], "title": t["title"], "moods": t.get("moods", []), "bpm": t.get("bpm")}
                           for t in req.tracks],
         "recent_chat": req.history[-6:],
         "shot_format": "[start, end, quality 0-1, flags, hook 0-1 or null, description]",
     }
+
+
+def _shows(idx, seg) -> str:
+    """What a clip in the edit shows: the description of the shot it's cut from (else its note)."""
+    a = idx.assets.get(seg.asset_id)
+    if a and a.kind == "video":
+        mid = (seg.start + seg.end) / 2
+        shot = next((sh for sh in a.shots if sh.start <= mid <= sh.end and sh.desc), None)
+        if shot:
+            return shot.desc[:120]
+    return (seg.note or "")[:120]
 
 
 class ClaudeCLIPlanner:
@@ -217,6 +269,7 @@ def plan_request(req: PlannerRequest, validate, planner=None) -> PlannerResult:
     if planner is None:
         raise NoPlannerError()
     last_err = None
+    last_exc: Exception | None = None
     usage: dict = {}
     for attempt in range(2):
         if attempt:
@@ -232,8 +285,10 @@ def plan_request(req: PlannerRequest, validate, planner=None) -> PlannerResult:
             res.seconds = round(time.monotonic() - t0, 2)
             return res
         except (ValidationError, OpError, KeyError, ValueError) as e:
-            last_err = _short_error(e)
+            last_err, last_exc = _short_error(e), e
             log.warning("planner output invalid (attempt %d): %s | ops=%s", attempt + 1, last_err, res.ops)
+    if isinstance(last_exc, NoVisibleChange):
+        raise OpError(f"{last_exc} Nothing was changed and no credits were used.")
     raise OpError(f"I couldn't turn that into a valid edit ({last_err}). Try rephrasing, or be more specific.")
 
 

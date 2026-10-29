@@ -12,7 +12,8 @@ from ..ai.planner import ClaudeCLIPlanner, NoPlannerError, plan_request
 from ..ai.types import PlannerRequest, PlannerResult
 from ..config import settings
 from ..plan.diff import fmt_t, summarize
-from ..plan.ops import Context, OpError, apply_ops, parse_ops
+from ..plan.ops import (Context, NoVisibleChange, OpError, apply_ops, captions_as_text_ops, no_visible_change,
+                        parse_ops)
 from ..plan.schema import EditPlan
 from ..plan.styles import STYLES, public_styles, style_ops
 from ..security import client_ip, current_user, limiter
@@ -170,6 +171,16 @@ def chat(pid: str, body: ChatIn, request: Request, u: dict = Depends(current_use
             raise OpError("unknown export preset")
         if ops and not new_plan.segments:
             raise OpError("that edit would leave nothing in the video")
+        if ops and not res.action and no_visible_change(plan, new_plan, ops, index):
+            alt = captions_as_text_ops(ops) if new_plan.texts else []
+            if alt and alt != ops:  # no speech: "the captions" are the words on screen
+                alt_plan = apply_ops(plan, alt, ctx)
+                if not no_visible_change(plan, alt_plan, alt, index):
+                    res.ops = [o.model_dump(exclude_none=True) for o in alt]
+                    ops, new_plan = alt, alt_plan
+            why = no_visible_change(plan, new_plan, ops, index)
+            if why:  # the AI may not claim a change that isn't there; the rules fall through to the AI
+                raise NoVisibleChange(why)
         holder.update(plan=new_plan, notes=ctx.notes)
 
     planner, why_not = planner_for(u, client_ip(request))

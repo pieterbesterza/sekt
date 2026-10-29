@@ -241,10 +241,13 @@ def detect_beats(pcm: np.ndarray, sr: int) -> tuple[list[float], float]:
 
 
 def make_proxy(src: Path, dst: Path, duration: float, on_progress: Callable[[float], None] | None = None,
-               should_cancel: Callable[[], bool] | None = None) -> None:
-    """720p-short-side H.264 proxy with 1s GOP: fast seeking and enough pixels for vertical crops in preview."""
-    ff.ffmpeg(["-i", str(src), "-map", "0:v:0", "-map", "0:a:0?", "-vf",
-               "scale='if(gt(iw,ih),-2,720)':'if(gt(iw,ih),720,-2)':flags=bicubic,fps=30,format=yuv420p",
+               should_cancel: Callable[[], bool] | None = None, hdr: bool = False) -> None:
+    """720p-short-side H.264 proxy with 1s GOP: fast seeking and enough pixels for vertical crops in preview.
+    HDR footage is tone-mapped to normal (SDR) video here, so previews, thumbnails and the AI's look at the
+    shots all see true colours."""
+    vf = "scale='if(gt(iw,ih),-2,720)':'if(gt(iw,ih),720,-2)':flags=bicubic,fps=30"
+    vf += f",{ff.TONEMAP}" if hdr else ",format=yuv420p"
+    ff.ffmpeg(["-i", str(src), "-map", "0:v:0", "-map", "0:a:0?", "-vf", vf, *ff.SDR_TAGS,
                "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-g", "30", "-keyint_min", "30",
                "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-ar", "48000", "-movflags", "+faststart", str(dst)],
               duration=duration, on_progress=on_progress, should_cancel=should_cancel)
@@ -325,7 +328,8 @@ def analyze(asset_id: str, name: str, position: int, src: Path, workdir: Path, p
     # 1. proxy (everything else reads the small file: much faster)
     t = time.monotonic()
     proxy = workdir / "proxy.mp4"
-    make_proxy(src, proxy, pr.duration, lambda f: progress(0.02 + 0.28 * f, "Making a preview copy"), should_cancel)
+    make_proxy(src, proxy, pr.duration, lambda f: progress(0.02 + 0.28 * f, "Making a preview copy"), should_cancel,
+               hdr=pr.hdr)
     timings["proxy"] = time.monotonic() - t
     check()
     t = time.monotonic()
