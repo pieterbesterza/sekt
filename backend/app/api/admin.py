@@ -8,6 +8,7 @@ from .. import credits
 from ..config import settings
 from ..security import admin_user, audit, client_ip
 from ..store import AUDIT, PAYMENTS, PROJECTS, REPORTS, SUBSCRIPTIONS, SUPPORT, TAKEDOWNS, USERS, db, newest, now_iso
+from . import creators
 from .account import delete_project_data
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -26,6 +27,7 @@ def overview(_: dict = Depends(admin_user)) -> dict:
                                          "email_verified")} | {"plan": u.get("plan", "free")}
                   for u in newest(users, limit=300)],
         "audit": newest(db().query(AUDIT), limit=100),
+        "creators": creators.overview(),
         "ai": {"free_grants_today": credits.grants_today(), "free_grants_cap": settings.signup_grants_per_day,
                "free_spend_today": credits.pool_spend_today("free"), "free_budget": settings.free_ai_daily_budget_usd,
                "paid_spend_today": credits.pool_spend_today("paid"), "paid_budget": settings.ai_daily_budget_usd,

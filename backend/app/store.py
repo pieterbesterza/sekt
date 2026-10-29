@@ -26,6 +26,7 @@ CREDITS, ORDERS = "credits", "orders"  # credit ledger, one-off purchases (top-u
 SIGNUP_GRANTS = "signup_grants"
 SUPPORT = "support"  # support requests and suggestions from the in-app form
 REFERRALS = "referrals"  # invite codes (id = the code) -> the inviting user
+CREATORS = "creators"  # creator program applications (id = the applicant's uid)
 SHARES = "shares"  # share links for client review (id = the public token)  # one free-credit grant per real inbox (id: hash of the normalised address)
 
 

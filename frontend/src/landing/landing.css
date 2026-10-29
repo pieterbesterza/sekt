@@ -202,3 +202,39 @@
   .lp-uc-copy h1 { font-size: clamp(36px, 10vw, 56px); }
   .lp-uc-lead { font-size: 18px; }
 }
+
+/* ---------------------------------------------------------------- /creators: the creator program */
+.lp-cr-tiers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px clamp(24px, 5vw, 80px); margin: 36px 0 0; }
+.lp-cr-tiers dt { font-size: 22px; font-weight: 800; letter-spacing: -0.02em; }
+.lp-cr-tiers dd { margin: 6px 0 0; font-size: var(--body); line-height: 1.5; max-width: 30ch; }
+.lp-cr-tiers .lp-cr-num { margin-top: 4px; font: 800 clamp(56px, 7vw, 104px)/1 var(--font); letter-spacing: -0.05em; font-variant-numeric: tabular-nums; }
+.lp-cr-apply { padding: clamp(56px, 6vw, 96px) var(--m); background: rgba(20, 20, 21, 0.6); scroll-margin-top: 74px; }
+.lp-cr-apply h2 { margin: 0; font-size: var(--step-l); line-height: 1.02; letter-spacing: -0.045em; font-weight: 800; }
+.lp-cr-lead { margin: 20px 0 0; font-size: 20px; line-height: 1.5; max-width: 36em; color: var(--text); }
+.lp-cr-form { max-width: 960px; }
+.lp-cr-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 28px; margin-top: 32px; }
+.lp-cr-field { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.lp-cr-field.wide { grid-column: 1 / -1; }
+.lp-cr-field > span { font-size: 15px; font-weight: 600; color: var(--muted); }
+.lp-cr-field i { font-style: normal; color: var(--faint); font-weight: 400; }
+.lp-cr-field input, .lp-cr-field select, .lp-cr-field textarea { width: 100%; min-height: 52px; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: 6px;
+  background: var(--bg); color: var(--text); font: 400 18px/1.4 var(--font); transition: border-color 0.2s; }
+.lp-cr-field textarea { resize: vertical; min-height: 120px; }
+.lp-cr-field input::placeholder, .lp-cr-field textarea::placeholder { color: var(--faint); }
+.lp-cr-field input:hover, .lp-cr-field select:hover, .lp-cr-field textarea:hover { border-color: var(--muted); }
+.lp .lp-cr-field input:focus-visible, .lp .lp-cr-field select:focus-visible, .lp .lp-cr-field textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; border-color: var(--accent); }
+.lp-cr-field input[aria-invalid="true"] { border-color: var(--red); }
+.lp-cr-field small { min-height: 1.4em; font-size: 15px; color: var(--accent); }
+.lp-cr-field small.bad { color: var(--red); }
+.lp-cr-check { display: flex; gap: 14px; align-items: flex-start; margin: 28px 0; font-size: 17px; line-height: 1.5; max-width: 44em; cursor: pointer; }
+.lp-cr-check input { flex: none; width: 22px; height: 22px; margin: 2px 0 0; accent-color: var(--accent); }
+.lp-cr-err { display: flex; gap: 10px; align-items: center; margin: 0 0 20px; padding: 12px 14px; border-radius: 6px; background: var(--red-soft); color: var(--red); font-size: 16px; }
+.lp .lp-btn:disabled { opacity: 0.4; cursor: not-allowed; transform: none; }
+.lp-cr-state { display: flex; align-items: center; gap: 12px; margin: 28px 0 0; font-size: clamp(24px, 2.6vw, 34px); font-weight: 800; letter-spacing: -0.03em; }
+.lp-cr-state svg { color: var(--accent); flex: none; }
+.lp-cr-video { display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap; margin-top: 28px; max-width: 760px; }
+.lp-cr-video .lp-cr-field { flex: 1 1 320px; }
+@media (max-width: 899px) {
+  .lp-cr-tiers, .lp-cr-grid { grid-template-columns: 1fr; }
+  .lp-cr-lead { font-size: 18px; }
+}

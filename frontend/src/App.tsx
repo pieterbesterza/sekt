@@ -24,6 +24,7 @@ import Status from "./pages/Status";
 import Watch from "./pages/Watch";
 import { VerifyEmail, Welcome } from "./pages/Onboarding";
 import UseCase from "./pages/UseCase";
+import Creators from "./pages/Creators";
 import { claimReferral } from "./referral";
 
 export type Me = {
@@ -100,6 +101,15 @@ export default function App() {
     if (gateNow !== "in") return;
     claimReferral().then((n) => { if (n) { toast(`Welcome! Your friend's invite added ${n} free AI edits.`, "ok"); reloadMe(); } });
   }, [gateNow, toast, reloadMe]);
+  // a page that sent someone to sign up (the creator program) gets them back once the account is set up
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (gateNow !== "in") return;
+    try {
+      const next = sessionStorage.getItem("sekt-next");
+      if (next?.startsWith("/")) { sessionStorage.removeItem("sekt-next"); navigate(next); }
+    } catch { /* storage blocked: they land on the dashboard */ }
+  }, [gateNow, navigate]);
 
   if (!ready) return <><Aurora /><div className="boot"><Logo size={40} /></div></>;
   if (signedIn && !me && meError) return <><Aurora /><AccountError message={meError} retry={reloadMe} /></>;
@@ -132,6 +142,7 @@ export default function App() {
         <Route path="/status" element={<Public><Status /></Public>} />
         <Route path="/w/:token" element={<Public><Watch /></Public>} />
         <Route path="/for/:slug" element={<UseCase />} />
+        <Route path="/creators" element={<Creators />} />
         <Route path="*" element={<Public><NotFound /></Public>} />
       </Routes>
       <StorageNotice />
@@ -184,6 +195,7 @@ export function Footer() {
         <Link to="/legal/cookies">Cookies</Link>
         <Link to="/legal/takedown">Copyright takedown</Link>
         <Link to="/report">Report abuse</Link>
+        <Link to="/creators">Creator program</Link>
         <Link to="/status">Status</Link>
       </div>
     </footer>

@@ -2,13 +2,13 @@ import { useCallback, useEffect, useState } from "react";
 import { api, timeAgo } from "../api";
 import { useApp } from "../App";
 
-type Overview = { takedowns: any[]; reports: any[]; support: any[]; users: any[]; audit: any[]; ai?: { free_grants_today: number; free_grants_cap: number; free_spend_today: number; free_budget: number; paid_spend_today: number; paid_budget: number; paid_key_separate: boolean };
+type Overview = { takedowns: any[]; reports: any[]; support: any[]; users: any[]; audit: any[]; creators: any[]; ai?: { free_grants_today: number; free_grants_cap: number; free_spend_today: number; free_budget: number; paid_spend_today: number; paid_budget: number; paid_key_separate: boolean };
   billing_attention?: { cancel_pending: any[]; refunds_due: any[] } };
 
 export default function Admin() {
   const { toast } = useApp();
   const [d, setD] = useState<Overview | null>(null);
-  const [tab, setTab] = useState<"support" | "takedowns" | "reports" | "users" | "audit">("support");
+  const [tab, setTab] = useState<"support" | "creators" | "takedowns" | "reports" | "users" | "audit">("support");
   const load = useCallback(() => api<Overview>("/api/admin/overview").then(setD).catch((e) => toast(e.message, "error")), [toast]);
   useEffect(() => { load(); }, [load]);
 
@@ -20,6 +20,21 @@ export default function Admin() {
   };
   const suspend = async (uid: string, suspended: boolean) => {
     await api(`/api/admin/users/${uid}/suspend`, { body: { suspended } });
+    load();
+  };
+  // creator program: approving grants the starter credits, "Video checked" grants the rest (amounts editable)
+  const review = async (uid: string, action: "approve" | "complete" | "reject", suggested = 0) => {
+    let credits = 0;
+    if (action !== "reject") {
+      const v = window.prompt(action === "approve" ? "AI edits to give now (to make the video)" : "AI edits to give now that the video is live", String(suggested));
+      if (v === null) return;
+      credits = Math.max(0, Math.round(Number(v) || 0));
+    }
+    const note = window.prompt("Note for the record (optional)") ?? "";
+    try {
+      await api(`/api/admin/creators/${uid}/review`, { body: { action, credits, note } });
+      toast(action === "reject" ? "Rejected" : `Gave ${credits} AI edits`, "ok");
+    } catch (e: any) { toast(e.message, "error"); }
     load();
   };
 
@@ -42,12 +57,35 @@ export default function Admin() {
         </div>
       )}
       <div className="seg-toggle" style={{ marginBottom: 14 }}>
-        {(["support", "takedowns", "reports", "users", "audit"] as const).map((t) => (
+        {(["support", "creators", "takedowns", "reports", "users", "audit"] as const).map((t) => (
           <button key={t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>{t} {d ? `(${(d as any)[t].length})` : ""}</button>
         ))}
       </div>
       <div className="glass pad">
-        {!d ? <span className="spinner" /> : tab === "users" ? (
+        {!d ? <span className="spinner" /> : tab === "creators" ? (
+          <div className="col">
+            {d.creators.length === 0 && <div className="small faint">No applications yet. The program page is /creators.</div>}
+            {d.creators.map((c) => (
+              <div key={c.uid} className="case">
+                <div className="row wrap">
+                  <b>{c.name || c.email}</b><span className="small muted">{c.email}</span>
+                  <span className={`chip ${c.status === "pending" || c.status === "posted" ? "amber" : c.status === "completed" ? "green" : ""}`}>{c.status}</span>
+                  <span className="grow" /><span className="tiny faint">{timeAgo(c.created_at)}</span>
+                </div>
+                <div className="small"><a href={c.channel_url} target="_blank" rel="noopener noreferrer">{c.channel_url}</a> · {Number(c.followers).toLocaleString()} on {c.platform} · {c.tier} · {c.niche} · {c.country}</div>
+                {c.other_links && <div className="small muted">Also: {c.other_links}</div>}
+                <div className="small" style={{ whiteSpace: "pre-wrap" }}>{c.idea}</div>
+                {c.video_url && <div className="small"><b>Video:</b> <a href={c.video_url} target="_blank" rel="noopener noreferrer">{c.video_url}</a></div>}
+                {(c.starter_credits || c.reward_credits) ? <div className="tiny faint">Given so far: {(c.starter_credits || 0) + (c.reward_credits || 0)} AI edits</div> : null}
+                <div className="row wrap">
+                  {c.status === "pending" && <button className="btn sm primary" onClick={() => review(c.uid, "approve", c.suggested.starter)}>Approve (+{c.suggested.starter})</button>}
+                  {(c.status === "posted" || c.status === "approved") && <button className="btn sm primary" disabled={!c.video_url} title={c.video_url ? "" : "Waiting for their video link"} onClick={() => review(c.uid, "complete", c.suggested.reward)}>Video checked (+{c.suggested.reward})</button>}
+                  {c.status !== "completed" && c.status !== "rejected" && <button className="btn sm ghost" onClick={() => review(c.uid, "reject")}>Reject</button>}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : tab === "users" ? (
           <table className="table"><thead><tr><th>Email</th><th>Joined</th><th>Verified</th><th>Plan</th><th>Strikes</th><th></th></tr></thead>
             <tbody>{d.users.map((u) => (
               <tr key={u.id}><td>{u.email}</td><td>{timeAgo(u.created_at)}</td><td>{u.email_verified ? "yes" : "no"}</td><td>{u.plan}</td><td>{u.strikes || 0}</td>

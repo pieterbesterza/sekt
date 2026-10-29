@@ -151,6 +151,7 @@ export function LandingFooter() {
           <p>SEKT is an AI video editor for short-form creators: raw clips in, finished TikToks, Shorts and Reels out.</p>
           <p>{COMMUNITY.youtube && <a href={COMMUNITY.youtube} target="_blank" rel="noopener noreferrer">YouTube</a>}
             {COMMUNITY.reddit && <a href={COMMUNITY.reddit} target="_blank" rel="noopener noreferrer">Reddit</a>}
+            <Link to="/creators">Creator program</Link>
             <Link to="/support">Support</Link></p>
           <a href="#top" onClick={(e) => { e.preventDefault(); scrollTo({ top: 0, behavior: "smooth" }); }}>Back to top</a>
         </div>
