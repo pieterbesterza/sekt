@@ -1,0 +1,363 @@
+# SEKT: how it's built and where everything is
+
+A map of the whole project, written so you can work on it by hand. For the visual rules see `DESIGN.md`, for who the
+product is for see `PRODUCT.md`, for the pricing maths see `PRICING.md`.
+
+---
+
+## 1. The big picture
+
+SEKT has three parts:
+
+1. **The website** (React + TypeScript, in `frontend/`). This is what people see at sektvideo.com: the landing page,
+   the dashboard and the editor. It runs in the visitor's browser. Firebase Hosting serves it.
+2. **The API** (Python + FastAPI, in `backend/`). The website calls it for everything: sign-in checks, projects,
+   chat edits, credits and billing. It runs on Google Cloud Run as the service **`sekt-api`**.
+3. **The worker** (the *same* Python code, started in a different mode). It does the heavy jobs: analysing uploaded
+   clips, rendering previews and rendering exports with ffmpeg. It runs on Cloud Run as **`sekt-worker`**, which
+   is private and only Cloud Tasks can call it.
+
+```
+ browser (React app from Firebase Hosting)
+    │  every call carries the user's Firebase sign-in token
+    ▼
+ sekt-api (Cloud Run, public) ──► Firestore (all records: users, projects, versions, credits …)
+    │                          ──► Cloud Storage (video files)  ◄── browser uploads/downloads directly via signed links
+    │                          ──► Anthropic API (Claude: turns a request into edit operations)
+    │  queues a job
+    ▼
+ Cloud Tasks (queue "sekt-jobs") ──► sekt-worker (Cloud Run, private): analyse · preview · export (ffmpeg, whisper)
+```
+
+**The key idea:** a video is never edited directly. Every edit produces a new **edit plan**, a JSON document that
+describes the whole output video: which clips and which seconds, captions, titles, music, colour and framing. The AI
+can only return operations from a fixed list (`backend/app/plan/ops.py`). Those operations change the plan, and ffmpeg
+renders the plan. That is where versions, undo and the "What I changed" notes come from.
+
+---
+
+## 2. Where it runs (Google Cloud project `sekt-ai`, region `us-central1`)
+
+| Thing | Google Cloud / Firebase service | Name |
+|---|---|---|
+| Website files | Firebase Hosting | `sekt-ai` (domain sektvideo.com) |
+| API | Cloud Run | `sekt-api` (1 CPU, 2 GB, scales to 0, max 2 instances) |
+| Worker | Cloud Run | `sekt-worker` (4 CPU, 8 GB, one job at a time, private) |
+| Job queue | Cloud Tasks | `sekt-jobs` |
+| Database | Firestore | collections listed in section 6 |
+| Video files | Cloud Storage | bucket `sekt-ai.firebasestorage.app`, mounted into both services at `/mnt/media` |
+| Sign-in | Firebase Authentication (Identity Platform) | email + password, Google |
+| Secrets | Secret Manager | `sekt-app-secret`, `sekt-anthropic-key`, `sekt-anthropic-paid-key`, `sekt-smtp-password`, `payfast-*` |
+| Docker image | Artifact Registry | `us-central1-docker.pkg.dev/sekt-ai/sekt/app` |
+| Service account | IAM | `sekt-run@sekt-ai.iam.gserviceaccount.com` |
+
+Outside Google:
+- **Anthropic** (Claude) for AI edits. Paid with SEKT's key, and users spend credits.
+- **Resend** sends email (verification codes, notifications) over SMTP.
+- **PayFast** handles subscriptions and credit packs.
+
+Useful consoles:
+- Users and data: Firebase console → Firestore → `users`. Or the site's own admin page at `sektvideo.com/admin`.
+- Logs: Google Cloud console → Cloud Run → `sekt-api` or `sekt-worker` → Logs.
+- Deploy history and rollback: Cloud Run → service → Revisions, and Firebase console → Hosting → release history.
+
+---
+
+## 3. Folder map
+
+```
+backend/            Python API + worker (one codebase)
+  app/              the application (details in section 4)
+  tests/            pytest tests (run these after any backend change)
+  requirements.txt  Python packages
+frontend/           React website (details in section 5)
+  src/              the code
+  public/           static files copied as-is: icons, sitemap.xml, robots.txt, landing-page videos/images
+  index.html        the one HTML page (meta tags, fonts, structured data for Google)
+  vite.config.ts    build tool settings
+deploy/             deploy.sh, Firestore/Storage security rules, bucket CORS
+scripts/            helper scripts: end-to-end tests, screenshots, demo music, walkthrough videos
+assets/music/       bundled royalty-free demo music + manifest.json
+samples/            test footage for scripts/e2e.py (sources in samples/SOURCES.md)
+data/               LOCAL ONLY: database + files when you run on your own machine (git-ignored)
+.private/           LOCAL ONLY: generated local secrets (git-ignored)
+Dockerfile          the image for sekt-api and sekt-worker (Python 3.12 + static ffmpeg + whisper model)
+run                 start everything on your machine
+firebase.json       Hosting config (deploy.sh rewrites it each deploy, with the security headers)
+*.md                README, DESIGN, PRODUCT, PRICING, TODO, RESEARCH, this file
+```
+
+---
+
+## 4. The backend, file by file (`backend/app/`)
+
+### Start-up and settings
+| File | What it does |
+|---|---|
+| `main.py` | Creates the FastAPI app and plugs in every router. `SEKT_ROLE` picks the mode: `api` (public API), `worker` (job runner) or `all` (local: both, plus it serves the built website). Also `/api/health`. |
+| `config.py` | **Every setting in one place.** Each value comes from an environment variable with a local default: limits (upload size, minutes a day, storage), credit amounts and AI budgets, admin emails (`SEKT_ADMIN_EMAILS`), email (SMTP), PayFast, Google Cloud names. Also `TERMS_VERSION` / `PRIVACY_VERSION`. Change one and everyone must re-accept. |
+| `plans.py` | The plans (Free, Creator, Pro): prices, limits and the feature lists shown on /pricing. |
+
+### Security and accounts
+| File | What it does |
+|---|---|
+| `security.py` | Checks the Firebase sign-in token on every request, creates the user record on first visit, and enforces the gates: verified email, accepted terms, not suspended, admin only. Also holds the rate limiter and `audit()` (the audit log). |
+| `crypto.py` | HMAC signatures for short-lived media links and email codes. |
+| `mailer.py` | Sends email over SMTP (Resend). Locally it just prints to the log. |
+
+### Data and files
+| File | What it does |
+|---|---|
+| `store.py` | The database layer. Firestore in the cloud, SQLite locally and in tests, both behind the same API: `db().get / put / update / query / transact_update`. The collection names are at the top. |
+| `storage.py` | File storage. Locally it's `data/blobs`. In the cloud it's the bucket, mounted as a folder so ffmpeg can read and write plain paths. It also makes signed upload and download links for the browser. |
+| `jobs.py` | The job system (analyse / preview / export). Locally: background threads. In the cloud: each job becomes a Cloud Task that calls the worker. Job progress lives in the `jobs` collection, and the website polls it. |
+| `services.py` | **Where the heavy work happens.** The job handlers: `handle_analyze` (analyse an upload), `handle_preview` and `handle_export` (render a plan with ffmpeg), plus the loudness pass and the watermark rule. |
+
+### The AI and the edit plan (the "brain")
+| File | What it does |
+|---|---|
+| `ai/rules.py` | Instant edits without AI: "make it vertical", "30 seconds", "add captions", "warmer", "undo". Free and offline. Tried first. |
+| `ai/planner.py` | The planner interface: request + current plan + footage description → a validated list of operations. Also the system prompt Claude receives. |
+| `ai/anthropic_planner.py` | The Claude API call (on SEKT's key). It records the cost in `usage`. |
+| `ai/vision.py` | At upload, one frame per shot goes to Claude Haiku, which describes it, so the AI can find "the shot with the dog". |
+| `ai/types.py` | Shared types for the planners. |
+| `plan/schema.py` | **The edit plan format** (pydantic models): clips, captions, titles, music, colour, aspect ratio. |
+| `plan/ops.py` | **The fixed list of edit operations** the AI may use, each validated and applied to a copy of the plan. To give the AI a new ability, add an operation here. |
+| `plan/auto.py` | The maths the operations call: shot scoring, assembling a montage, removing filler words and pauses, fitting to a length, cutting on the beat. |
+| `plan/styles.py` | The one-click styles (UGC, talking head, lifestyle …). Each is a recipe of ordinary operations. |
+| `plan/diff.py` | Writes the "What I changed" notes by comparing two plans. |
+| `plan/footage.py` | The footage index: everything analysis learned about a clip. |
+
+### Media processing
+| File | What it does |
+|---|---|
+| `media/analyze.py` | Runs once per upload: proxy video, thumbnails, shot detection, quality, faces, speech, silences, loudness, and beats for music. |
+| `media/transcribe.py` | Speech to text with word timings (faster-whisper; the model is built into the Docker image). |
+| `media/ffmpeg.py` | Runs ffmpeg/ffprobe safely: argument lists only (never a shell), with timeouts and cancel. |
+| `render/builder.py` | **Turns a plan into an ffmpeg command.** It's a pure function, so it's easy to test. |
+| `render/captions.py` | Captions and on-screen text as an ASS subtitle file that ffmpeg burns in. |
+| `music.py` | The bundled music library plus music the user uploads. |
+
+### Money
+| File | What it does |
+|---|---|
+| `credits.py` | AI credits: balances (plan / topup / free buckets), the 5 sign-up credits with anti-abuse checks, spending, the ledger (`credits` collection) and daily AI budgets per pool. Top-up pack prices are here. |
+| `payfast.py` | PayFast: builds signed checkout fields, verifies payment notifications (ITN) and calls the subscriptions API. |
+
+### API endpoints (`api/`): what the website calls
+| File | URL prefix | What it covers |
+|---|---|---|
+| `account.py` | `/api/me`, `/api/consent`, `/api/account…` | Who am I, accept terms, settings, data export, delete account |
+| `verify.py` | `/api/verify…` | The 6-digit email code |
+| `projects.py` | `/api/projects…` | Dashboard, create/rename/delete projects, uploads |
+| `editor.py` | `/api/projects/{id}/chat`, versions, export, jobs | **The chat edit flow** (section 7), versions, styles, exports |
+| `studio.py` | various | Timeline and transcript edits, brand kit, share links, storage clean-up |
+| `media.py` | `/api/media…` | Signed links to files; local uploads |
+| `billing.py` | `/api/billing…` | Plans, PayFast checkout, payment notifications, cancel |
+| `referrals.py` | `/api/referrals…` | Invite links: 5 free AI edits for each side |
+| `creators.py` | `/api/creators…`, `/api/admin/creators…` | Creator program: apply, send the video link, admin approve/complete/reject. The tiers are at the top. |
+| `support.py` | `/api/support` | The in-app support form |
+| `legal.py` | `/api/legal…` | Public takedown and abuse report forms |
+| `admin.py` | `/api/admin…` | Admin page data: support, creators, takedowns, reports, users, audit, suspend |
+| `internal.py` | `/internal/run/{job}` | Worker only: Cloud Tasks calls this to run a job |
+| `common.py` | n/a | Shared helpers: ownership checks (a user only ever sees their own things), serializers |
+
+### Data files
+- `data/disposable_domains.txt`: throwaway email domains that get no free credits.
+- `data/made-with-sekt.png`: the "Made with SEKT" watermark on free-plan exports.
+
+---
+
+## 5. The frontend, file by file (`frontend/src/`)
+
+### The app shell
+| File | What it does |
+|---|---|
+| `main.tsx` | Entry point. Starts React and the router, and captures `?ref=` invite codes. |
+| `App.tsx` | **All the routes (URLs → pages)**, the signed-in check and gates (verify email → accept terms → app), the sidebar (`Shell`), the public layout (`Public`), toasts and the cookie notice. To add a page, add a `<Route>` here. |
+| `api.ts` | `api("/api/…")` helper used everywhere. It adds the sign-in token and turns errors into messages. Also handles uploads. |
+| `firebase.ts` | Sign-in (email, Google, password reset) with Firebase Auth. |
+| `config.ts` | Public settings: Firebase web config, brand name and support email, community links (YouTube, Discord, Reddit). |
+| `styles.css` | **All app styles.** The colour and size tokens are at the top (see DESIGN.md). |
+| `consent.ts` | Cookie consent + Google Ads conversion tracking. |
+| `billing.ts`, `limits.ts`, `referral.ts`, `title.ts` | PayFast redirect, plan-limit upsell events, invite-link handling, browser tab titles. |
+
+### Pages (`pages/`)
+| File | URL |
+|---|---|
+| `Landing.tsx` | `/` when signed out: the landing page (its parts are reused by UseCase and Creators) |
+| `UseCase.tsx` | `/for/real-estate`, `/for/fitness` … (text in `landing/useCases.ts`) |
+| `Creators.tsx` | `/creators`: creator program page and application form |
+| `Auth.tsx` | `/login`, `/signup`, `/reset` |
+| `Onboarding.tsx` | `/verify` (email code) and `/welcome` (accept terms) |
+| `Dashboard.tsx` | `/` when signed in, `/exports` |
+| `Editor.tsx` | `/p/<project id>`: the editor (its parts are in `editor/`) |
+| `Settings.tsx` | `/settings`: profile, AI model, brand kit, invite link, delete account |
+| `Pricing.tsx`, `BillingSection.tsx` | `/pricing` and plan/billing management |
+| `wallet/Wallet.tsx` | `/wallet` and the credits chip in the top bar |
+| `Support.tsx` | `/support` |
+| `Admin.tsx` | `/admin` (admins only) |
+| `Legal.tsx` | `/legal/*`, `/report`, `/legal/takedown` (text in `legal/content.ts`) |
+| `Watch.tsx` | `/w/<token>`: public share link |
+| `Status.tsx`, `NotFound.tsx` | `/status`, 404 |
+
+### The editor (`editor/`)
+`Chat.tsx` (the assistant panel), `Player.tsx` (the viewer), `Timeline.tsx` (tracks you can drag), `Transcript.tsx`
+(edit by text), `Bin.tsx` (footage and music), `Styles.tsx` (style cards), `ExportModal.tsx`, `RightsModal.tsx`
+(upload rights confirmation), `ActivityBar.tsx` (upload/render status), `types.ts`.
+
+### The landing page (`landing/`)
+`Hero.tsx` + `cuttingRoom.ts` (the 3D hero: phone photo with real edits playing on it), `backdrop.ts` (the moving
+dark background), `plan.ts` (the "type a prompt" demo), `useCases.ts` (text for the /for pages), `landing.css`
+(all landing styles, under `.lp`).
+
+### Shared components (`components/`)
+`Icon.tsx` (all icons as inline SVG; add new ones here), `Logo.tsx`, `Modal.tsx`, `Confirm.tsx`,
+`StorageModal.tsx`, `Upsell.tsx`.
+
+---
+
+## 6. The database (Firestore collections)
+
+All defined at the top of `backend/app/store.py`. Browsers can't read Firestore directly (`deploy/firestore.rules`
+denies everything). All access goes through the API.
+
+| Collection | One document per | Notes |
+|---|---|---|
+| `users` | account | email, name, plan, `credits` buckets, `is_admin`, `suspended`, strikes, consent, settings |
+| `projects` | project | owner `uid`, name, active version |
+| `assets` | uploaded file | status, file keys, duration |
+| `versions` | edit plan version | the full plan JSON, prompt, "What I changed" |
+| `messages` | chat message | the editor conversation |
+| `jobs` | analyse/preview/export job | status and progress (the website polls it) |
+| `exports` | finished export | file key, preset |
+| `credits` | credit change | the ledger: every +/- with the reason |
+| `usage` | AI call | model, tokens, cost in USD, pool (feeds the daily budgets) |
+| `signup_grants` | real inbox | stops the same inbox getting free credits twice |
+| `subscriptions`, `payments`, `orders` | PayFast records | subscriptions, payment notifications, credit pack orders |
+| `referrals` | invite code | code → inviting user |
+| `creators` | creator program application | id is the applicant's user id |
+| `shares` | share link | public token → project/export |
+| `support`, `takedowns`, `reports` | form submission | shown on the admin page |
+| `audit` | security-relevant action | who did what, from which IP |
+| `email_codes` | pending email code | |
+
+Files in the bucket live under `users/<uid>/…` (uploads, proxies, thumbnails, previews, exports). Original uploads
+are deleted after 7 days by a bucket lifecycle rule.
+
+---
+
+## 7. How things flow
+
+### An upload
+1. The browser asks the API for a signed upload link (`api/projects.py`) and uploads straight to Cloud Storage.
+2. The API queues an **analyse** job → Cloud Tasks → worker → `services.handle_analyze` → `media/analyze.py`
+   (shots, speech, faces, beats) → `ai/vision.py` describes each shot. The result is saved as the footage index.
+
+### A chat edit ("make it 30 seconds with upbeat music")
+1. `Chat.tsx` posts to `/api/projects/<id>/chat` (`api/editor.py → chat`).
+2. `ai/rules.py` tries it as an instant edit first (free). If that fails, `credits.funding()` checks the user can pay,
+   then `ai/anthropic_planner.py` sends the request, the current plan and the footage index to Claude.
+3. Claude returns operations. `plan/ops.py` validates and applies them to a copy of the plan → a new version is
+   saved in `versions`, and `plan/diff.py` writes "What I changed". Credits are spent only if the video changed.
+4. A **preview** job is queued → worker → `services.handle_preview` → `render/builder.py` builds the ffmpeg command
+   → a low-res preview appears in `Player.tsx`.
+
+### An export
+Same as a preview, but at full quality with a loudness pass, at the chosen shape (`handle_export`). Free-plan
+exports get the "Made with SEKT" mark.
+
+### A payment
+`billing.ts` gets signed fields from `/api/billing/…` and sends the user to PayFast. PayFast then calls
+`/api/billing/payfast/itn` (verified in `payfast.py`), which sets the plan or adds top-up credits.
+
+---
+
+## 8. Working on it yourself
+
+### One-time setup (Linux)
+```bash
+sudo apt install -y ffmpeg python3-venv nodejs npm
+./run          # first run creates .venv, installs Python packages, builds the website
+```
+
+### Run it locally
+```bash
+./run                    # http://127.0.0.1:5077 with real sign-in (same accounts as the live site)
+SEKT_AUTH=test ./run     # fake sign-in for scripts/tests: set localStorage "sekt_dev_token" = "test:<id>:<email>"
+```
+Locally, everything runs in one process: SQLite in `data/`, files in `data/blobs`, jobs in threads. AI edits use
+`SEKT_ANTHROPIC_KEY` if you set it, otherwise your own `claude` command-line tool.
+
+`./run` rebuilds the website only when a frontend file changed. For fast frontend work with live reload:
+```bash
+./run                               # terminal 1: the API on :5077
+cd frontend && npm run dev          # terminal 2: http://127.0.0.1:5078, live reload (proxies /api to :5077)
+```
+
+### Check your changes
+```bash
+cd backend && ../.venv/bin/python -m pytest -q     # backend tests (about 20 s)
+cd frontend && npm run typecheck                   # TypeScript errors
+cd frontend && npm run build                       # what deploy runs
+```
+
+### Deploy to production
+```bash
+deploy/deploy.sh             # everything: builds the Docker image (~10 min), deploys worker, API, website, rules
+deploy/deploy.sh --no-build  # website / config only (fast; reuses the last image)
+```
+You need `gcloud` signed in to the `sekt-ai` project (`gcloud auth login` and `gcloud auth application-default login`).
+The script ends with a health check and prints "✔ Deployed".
+
+**Roll back:**
+```bash
+gcloud run revisions list --service sekt-api --region us-central1
+gcloud run services update-traffic sekt-api --region us-central1 --to-revisions=REVISION=100
+npx firebase-tools hosting:rollback
+```
+
+### Change a setting in production
+Settings come from environment variables (see `config.py`). Production values are set in `deploy/deploy.sh`
+(`--set-env-vars`). Secrets are set in Secret Manager. To change a secret:
+`echo -n "value" | gcloud secrets versions add sekt-smtp-password --data-file=- --project sekt-ai`, then redeploy.
+
+---
+
+## 9. "Where do I change…?"
+
+| I want to change… | Go to |
+|---|---|
+| Landing page text | `frontend/src/pages/Landing.tsx` (STEPS, BENEFITS, FAQ at the top) |
+| A /for/ page, or add one | `frontend/src/landing/useCases.ts` (and `frontend/public/sitemap.xml`) |
+| Plan prices, limits, feature lists | `backend/app/plans.py` (+ the price sentence in `Landing.tsx`, `PRICING.md`) |
+| Credit pack prices | `PACKS` in `backend/app/credits.py` |
+| Free sign-up credits, daily AI budgets | `config.py` defaults / `deploy/deploy.sh` env vars |
+| Creator program rewards | `TIERS` in `backend/app/api/creators.py` (and `FALLBACK` in `pages/Creators.tsx`) |
+| Referral reward | `REWARD` in `backend/app/api/referrals.py` |
+| Who is an admin | `SEKT_ADMIN_EMAILS` in `config.py` |
+| What the AI is told | `SYSTEM` (the system prompt) in `backend/app/ai/planner.py` |
+| A new kind of edit | add an operation in `backend/app/plan/ops.py` (+ test in `backend/tests/test_plan_ops.py`) |
+| A one-click style | `backend/app/plan/styles.py` |
+| Caption look | `backend/app/render/captions.py` |
+| Export shapes/quality | `backend/app/render/builder.py`, `frontend/src/editor/ExportModal.tsx` |
+| Colours, fonts, spacing | tokens at the top of `frontend/src/styles.css`; landing in `frontend/src/landing/landing.css` |
+| Legal pages | `frontend/src/legal/content.ts` (bump `TERMS_VERSION`/`PRIVACY_VERSION` in `config.py` to make users re-accept) |
+| Emails sent | text is inline where they're sent (`api/verify.py`, `api/support.py`, `api/creators.py`), sending in `mailer.py` |
+| Site icon, social preview image | `frontend/public/` + `frontend/index.html` |
+| Security headers / CSP | the `CSP=` line in `deploy/deploy.sh` (not `firebase.json`, which is regenerated) |
+| Community links (YouTube, Discord, Reddit) | `frontend/src/config.ts` |
+
+---
+
+## 10. Scripts (`scripts/`)
+
+| Script | Use |
+|---|---|
+| `e2e.py` | Full edit runs through the real API on sample footage (`assemble` or `talk`). Needs `SEKT_AUTH=test ./run`. |
+| `contact_sheet.py` | Frame grids of rendered videos, to eyeball results |
+| `screenshots.py` | Screenshots of the local app pages |
+| `cloud_selftest.py` | Checks the production pipeline (Firestore → Storage → Tasks → worker) |
+| `payfast_sandbox_test.py` | End-to-end PayFast sandbox subscription test |
+| `make_demo_music.py` | Generates the three bundled demo tracks |
+| `walkthrough_*.py` | Record and cut the YouTube walkthrough videos |
