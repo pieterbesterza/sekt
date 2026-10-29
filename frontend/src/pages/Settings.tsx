@@ -52,8 +52,10 @@ export default function Settings() {
 
   return (
     <>
-      <div className="topbar"><div className="grow"><h1>Settings</h1><div className="muted">Your plan, AI editing and data.</div></div></div>
+      <div className="topbar"><div className="grow"><h1>Settings</h1><div className="muted">Your profile, plan, AI editing and data.</div></div></div>
       <div className="settings-grid">
+        <Profile />
+
         <section className="glass pad col" style={{ gap: 12 }}>
           <div className="row"><Icon name="wand" /><h2 className="grow">AI editing</h2>
             {me.credits ? <span className="chip violet"><b>{me.credits.total}</b>&nbsp;credits</span> : <span className="chip">Instant edits only</span>}</div>
@@ -93,7 +95,6 @@ export default function Settings() {
             <button className="btn" onClick={() => downloadJson("/api/account/export", "sekt-my-data.json").catch((e) => toast(e.message, "error"))}><Icon name="download" size={15} /> Download my data</button>
             <button className="btn danger" onClick={() => setDeleting(true)}><Icon name="trash" size={15} /> Delete my account</button>
           </div>
-          <div className="small muted">Signed in as <b>{me.email}</b>.</div>
         </section>
       </div>
       {storageOpen && <StorageModal onClose={() => setStorageOpen(false)} onChange={() => api<Usage>("/api/usage").then(setUsage).catch(() => {})} />}
@@ -112,6 +113,46 @@ export default function Settings() {
   );
 }
 
+/** The display name used around the site ("Good morning, <name>", the sidebar). Sign-in email stays as it is. */
+function Profile() {
+  const { me, setMe, toast } = useApp();
+  const [name, setName] = useState(me?.name ?? "");
+  const [busy, setBusy] = useState(false);
+  if (!me) return null;
+  const clean = name.trim().replace(/\s+/g, " ");
+  const changed = clean !== me.name;
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!clean || !changed) return;
+    setBusy(true);
+    try {
+      const r = await api<{ user: Me }>("/api/settings", { method: "PATCH", body: { name: clean } });
+      setMe({ ...me, ...r.user });
+      setName(r.user.name);
+      toast("Name saved", "ok");
+    } catch (err: any) {
+      toast(err.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="glass pad col" style={{ gap: 12 }}>
+      <div className="row"><Icon name="text" /><h2 className="grow">Profile</h2></div>
+      <form className="col" style={{ gap: 12 }} onSubmit={save}>
+        <label className="field"><span>Display name</span>
+          <input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={60} required autoComplete="nickname" placeholder="What should we call you?" />
+          <span className="tiny faint">Shown on your dashboard and in the menu. Your sign-in email stays the same.</span>
+        </label>
+        <div className="row wrap" style={{ gap: 8 }}>
+          <button className="btn primary" disabled={busy || !clean || !changed}>{busy ? <span className="spinner" /> : <Icon name="check" size={15} />} Save name</button>
+          {changed && <button type="button" className="btn ghost" onClick={() => setName(me.name)}>Cancel</button>}
+        </div>
+      </form>
+      <div className="small muted">Signed in as <b>{me.email}</b>.</div>
+    </section>
+  );
+}
 
 function CookieSettings() {
   const { toast } = useApp();

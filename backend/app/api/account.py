@@ -5,7 +5,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .. import credits
 from ..ai.anthropic_planner import MODELS
@@ -81,10 +81,27 @@ def consent(body: ConsentIn, request: Request, u: dict = Depends(signed_in)) -> 
 
 class SettingsIn(BaseModel):
     model: str | None = None
+    name: str | None = Field(None, max_length=200)  # the display name ("Good morning, <name>")
+
+
+NAME_MAX = 60
+
+
+def clean_name(raw: str) -> str:
+    """One line of printable text, single spaces, at most NAME_MAX characters."""
+    name = " ".join("".join(ch for ch in raw if ch.isprintable()).split())
+    if not name:
+        raise HTTPException(400, "Enter a name.")
+    if len(name) > NAME_MAX:
+        raise HTTPException(400, f"Names can be up to {NAME_MAX} characters.")
+    return name
 
 
 @router.patch("/settings")
 def update_settings(body: SettingsIn, u: dict = Depends(current_user)) -> dict:
+    if body.name is not None:
+        u["name"] = clean_name(body.name)
+        db().update(USERS, u["id"], {"name": u["name"]})
     s = dict(u.get("settings") or {})
     if body.model is not None:
         if body.model not in credits.MODEL_COST:

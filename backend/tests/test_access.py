@@ -268,3 +268,14 @@ def test_consent_reports_a_new_account_only_once(client):
             "privacy_version": PRIVACY_VERSION}
     assert client.post("/api/consent", headers=h, json=body).json()["new_account"] is True
     assert client.post("/api/consent", headers=h, json=body).json()["new_account"] is False  # re-acceptance
+
+
+def test_display_name_can_be_changed(client):
+    from tests.test_credits import user
+    h = user(client, "nia")
+    r = client.patch("/api/settings", headers=h, json={"name": "  Nia \n  Okafor\t"})
+    assert r.status_code == 200 and r.json()["user"]["name"] == "Nia Okafor"
+    assert client.get("/api/me", headers=h).json()["user"]["name"] == "Nia Okafor"  # kept on the next sign-in
+    assert client.patch("/api/settings", headers=h, json={"name": "   "}).status_code == 400
+    assert client.patch("/api/settings", headers=h, json={"name": "x" * 61}).status_code == 400
+    assert client.patch("/api/settings", headers=h, json={"model": "claude-sonnet-5-5"}).json()["user"]["name"] == "Nia Okafor"
