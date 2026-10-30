@@ -12,6 +12,7 @@ from ..plan.schema import EditPlan, Segment, output_size
 XFADE = {"crossfade": "fade", "dip_black": "fadeblack", "dip_white": "fadewhite", "slide": "slideleft",
          "wipe": "wipeleft", "zoom": "zoomin"}
 FMT_A = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
+SPEECH_LUFS = -20.0  # talking clips are levelled to this before the mix (the final loudness pass sets the output)
 
 
 @dataclass
@@ -93,11 +94,49 @@ def track_expr(points: list[tuple[float, float]]) -> str:
     return f"if(lt(t,{pts[0][0]:.3f}),{pts[0][1]:.4f},{expr})"
 
 
+def punch_zooms(plan: EditPlan, index: FootageIndex) -> dict[str, float]:
+    """Segment id -> zoom for the punch-in look: each cut between two clips of the same take toggles between the
+    normal and the tighter framing; a new take starts on the normal one."""
+    out: dict[str, float] = {}
+    if not plan.punch_in.enabled:
+        return out
+    tight, prev = False, None
+    for seg in plan.segments:
+        a = index.assets.get(seg.asset_id)
+        jump = prev is not None and prev.asset_id == seg.asset_id and a is not None and a.kind == "video"
+        tight = (not tight) if jump else False
+        if tight:
+            out[seg.id] = plan.punch_in.amount
+        prev = seg
+    return out
+
+
+def speech_gain_db(index: FootageIndex, seg: Segment) -> float:
+    """Gain that brings a talking clip to a standard speech level (-20 LUFS) before mixing, so the music ducks by the
+    same amount however loud the recording was. Clips without speech keep their level (no boosted wind noise)."""
+    a = index.assets.get(seg.asset_id)
+    if not a or not a.is_speech or a.loudness <= -50:
+        return 0.0
+    return round(max(-10.0, min(12.0, SPEECH_LUFS - a.loudness)), 1)
+
+
 def _frame(src: Source, W: int, H: int, mode: str, fx: float, fy: float, tag: str = "0",
-           track: list[tuple[float, float]] | None = None) -> str:
-    """Filter chain that turns a source frame into exactly WxH (following a tracked subject when given)."""
+           track: list[tuple[float, float]] | None = None, zoom: float = 1.0) -> str:
+    """Filter chain that turns a source frame into exactly WxH (following a tracked subject when given). zoom > 1
+    crops tighter around the subject (punch-in)."""
     R = W / H
     sa = src.width / src.height if src.width and src.height else R
+    if zoom > 1.001 and mode != "fit":
+        if mode == "center":
+            fx, fy = 0.5, 0.5
+        # the largest WxH-shaped window, shrunk by the zoom, centred on the subject (faces in the upper part)
+        cw = f"ih*{R:.6f}" if sa > R else "iw"
+        ch = "ih" if sa > R else f"iw/{R:.6f}"
+        x = track_expr(track) if (track and mode == "subject") else f"{fx:.4f}"
+        y_bias = 0.5 if mode == "center" else 0.42
+        return (f"crop=w='trunc({cw}/{zoom:.4f}/2)*2':h='trunc({ch}/{zoom:.4f}/2)*2':"
+                f"x='max(0,min(iw-ow,({x})*iw-ow/2))':y='max(0,min(ih-oh,{fy:.4f}*ih-oh*{y_bias}))',"
+                f"scale={W}:{H}:flags=lanczos")
     if abs(sa - R) < 0.02:
         return f"scale={W}:{H}:flags=lanczos"
     if mode == "fit":
@@ -185,7 +224,7 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
         src = sources[seg.asset_id]
         chain = segment_video_chain(plan, index, seg, src, spec, W, H, str(i))
         graph.append(f"[{i}:v]" + ",".join(chain) + f"[v{i}]")
-        achain = segment_audio_chain(seg, src)
+        achain = segment_audio_chain(seg, src, speech_gain_db(index, seg))
         if achain:
             graph.append(f"[{i}:a]" + ",".join(achain) + f"[a{i}]")
         else:
@@ -267,7 +306,7 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
                      f"afade=t=out:st={max(0.0, total - fo):.3f}:d={fo:.3f}[mus]")
         if plan.music.duck:
             graph.append("[sp]asplit=2[sp1][sc]")
-            graph.append("[mus][sc]sidechaincompress=threshold=0.025:ratio=9:attack=20:release=400:makeup=1[mduck]")
+            graph.append("[mus][sc]sidechaincompress=threshold=0.025:ratio=8:attack=20:release=1000:makeup=1[mduck]")
             graph.append("[sp1][mduck]amix=inputs=2:duration=first:normalize=0[mix]")
         else:
             graph.append("[sp][mus]amix=inputs=2:duration=first:normalize=0[mix]")
@@ -321,7 +360,8 @@ def segment_video_chain(plan: EditPlan, index: FootageIndex, seg: Segment, src: 
     else:
         if abs(seg.speed - 1.0) > 1e-3:
             chain.append(f"setpts=PTS/{seg.speed:.4f}")
-        chain.append(_frame(src, W, H, plan.reframe.mode, fx, fy, tag, spec.tracks.get(seg.id)))
+        chain.append(_frame(src, W, H, plan.reframe.mode, fx, fy, tag, spec.tracks.get(seg.id),
+                            punch_zooms(plan, index).get(seg.id, 1.0)))
         if src.hdr:
             chain.append(TONEMAP)
     # fps again after the timestamp reset: xfade needs a declared constant frame rate on every input
@@ -330,12 +370,14 @@ def segment_video_chain(plan: EditPlan, index: FootageIndex, seg: Segment, src: 
     return chain
 
 
-def segment_audio_chain(seg: Segment, src: Source) -> list[str]:
-    """The segment's own sound (speed, volume, click-free cut edges), or [] when it has none."""
+def segment_audio_chain(seg: Segment, src: Source, gain_db: float = 0.0) -> list[str]:
+    """The segment's own sound (speech levelled, speed, volume, click-free cut edges), or [] when it has none."""
     if not (src.kind == "video" and src.has_audio and not seg.muted and seg.volume > 0):
         return []
     dur = seg.duration
     achain = ["asetpts=PTS-STARTPTS", *_atempo(seg.speed)]
+    if abs(gain_db) >= 0.1:
+        achain.append(f"volume={gain_db:.1f}dB")
     if abs(seg.volume - 1.0) > 1e-3:
         achain.append(f"volume={seg.volume:.3f}")
     achain += [FMT_A, "apad", f"atrim=duration={dur:.3f}", "asetpts=PTS-STARTPTS"]
@@ -351,7 +393,7 @@ def prerender_args(plan: EditPlan, index: FootageIndex, seg: Segment, src: Sourc
     Returns (args, has_audio)."""
     W, H = output_dims(plan, index, spec.short_side, spec.aspect_override)
     vchain = segment_video_chain(plan, index, seg, src, spec, W, H, "0")
-    achain = segment_audio_chain(seg, src)
+    achain = segment_audio_chain(seg, src, speech_gain_db(index, seg))
     graph = ["[0:v]" + ",".join(vchain) + "[v]"]
     maps = ["-map", "[v]"]
     if achain:

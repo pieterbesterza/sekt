@@ -90,17 +90,29 @@ def output_word_refs(plan: EditPlan, index: FootageIndex) -> list[dict]:
     return words
 
 
+# a caption line that ends on one of these reads as cut off ("WALK INTO THE | KITCHEN"): carry it to the next line
+WEAK_ENDINGS = {"a", "an", "the", "of", "to", "in", "on", "at", "for", "with", "from", "by", "into", "onto", "and",
+                "or", "but", "nor", "as", "if", "than", "my", "your", "our", "their", "his", "its", "i", "we", "very"}
+
+
+def _weak(word: str) -> bool:
+    return re.sub(r"[^\w']", "", word).lower() in WEAK_ENDINGS
+
+
 def chunk_words(words: list[tuple[str, float, float]], max_words: int, max_chars: int) -> list[list]:
-    """Group words into short caption lines, breaking on pauses and sentence ends."""
+    """Group words into short caption lines, breaking on pauses and sentence ends. A line never ends on a weak word
+    like "the" or "of" when it was only broken for length: that word starts the next line instead."""
     chunks: list[list] = []
     cur: list = []
     for w in words:
         if cur:
             gap = w[1] - cur[-1][2]
             text_len = sum(len(x[0]) + 1 for x in cur) + len(w[0])
-            if len(cur) >= max_words or gap > 0.6 or text_len > max_chars or re.search(r"[.!?]$", cur[-1][0]):
+            natural = gap > 0.6 or re.search(r"[.!?]$", cur[-1][0])
+            if natural or len(cur) >= max_words or text_len > max_chars:
+                carry = [cur.pop()] if not natural and len(cur) > 1 and _weak(cur[-1][0]) else []
                 chunks.append(cur)
-                cur = []
+                cur = carry
         cur.append(w)
     if cur:
         chunks.append(cur)
@@ -204,18 +216,21 @@ def _caption_events(c: Captions, words: list, vertical: bool) -> list[tuple[floa
         texts = [esc(w[0].upper() if c.uppercase and c.style in ("bold", "karaoke", "boxed", "pop") else w[0])
                  for w in ch]
         if c.style == "bold":
-            # one event per word: the whole line, current word highlighted and popped slightly
+            # one event per word: the whole line, current word highlighted and popped slightly. Each new line pops
+            # in from 88% to full size in 90 ms (the tags are repeated after the highlighted word, since \r resets)
             for j, w in enumerate(ch):
                 ws = w[1]
                 we = ch[j + 1][1] if j + 1 < len(ch) else end
+                grow = r"\fscx88\fscy88\t(0,90,\fscx100\fscy100)" if j == 0 else ""
+                hl_grow = r"\fscx95\fscy95\t(0,90,\fscx108\fscy108)" if j == 0 else r"\fscx108\fscy108"
                 parts = []
                 for k, tx in enumerate(texts):
                     if k == j:
-                        parts.append(r"{\c" + hl + r"&\fscx108\fscy108}" + tx + r"{\r}")
+                        parts.append(r"{\c" + hl + "&" + hl_grow + "}" + tx + r"{\r" + grow + "}")
                     else:
                         parts.append(tx)
-                pop = r"{\fad(40,0)}" if j == 0 else ""
-                events.append((ws, we, "Cap", f"{pop}{' '.join(parts)}"))
+                lead = r"{\fad(40,0)" + grow + "}" if j == 0 else ""
+                events.append((ws, we, "Cap", f"{lead}{' '.join(parts)}"))
         elif c.style == "pop":
             # each word pops in (scale 70% -> 112% -> 100%) in the highlight colour; earlier words stay white
             for j, w in enumerate(ch):

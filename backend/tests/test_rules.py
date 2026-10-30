@@ -93,3 +93,10 @@ def test_quoted_titles_keep_their_capitals():
     assert res.ops == [{"op": "remove_text", "kind": "title"}, {"op": "add_text", "kind": "title", "text": "Summer Sale 2026"}]
     res = try_rules("end card 'Follow for more'", 3)
     assert res.ops == [{"op": "add_text", "kind": "end_card", "text": "Follow for more", "at": "end"}]
+
+
+def test_punch_in_rules():
+    from app.ai.rules import try_rules
+    for m in ("add punch-ins", "zoom in on the cuts", "punch in on every jump cut"):
+        assert try_rules(m, 5).ops == [{"op": "punch_in", "enabled": True}]
+    assert try_rules("remove the punch-ins", 5).ops == [{"op": "punch_in", "enabled": False}]

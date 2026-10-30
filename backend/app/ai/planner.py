@@ -83,6 +83,8 @@ ON-SCREEN TEXT (titles, popups/cards, lower thirds, end cards; plan.texts lists 
     "vibrant", brightness(-.5..+.5), contrast(.5-2), saturation(0-3), warmth(-1..1), relative}
     relative:true adds to current values (a bit warmer).
 - stabilize {enabled}
+- punch_in {enabled, amount (1.05-1.5, default 1.15)}  every jump cut inside one take alternates to a tighter
+    framing on the face, so cuts feel deliberate ("zoom in on the cuts", "punch-ins"). Talking-head content.
 - length {seconds*}  fit the whole edit to this duration (trims/drops weakest material automatically).
 - hook {}  move the strongest clip to the front.  split {at*}  cut a clip in two at an output time.
 - watermark {enabled, position:"tl"|"tr"|"bl"|"br", size:"s"|"m"|"l"}  the user's brand-kit logo on the video.

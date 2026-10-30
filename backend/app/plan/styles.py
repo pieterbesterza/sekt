@@ -39,14 +39,16 @@ def _ugc(name: str, speech: bool) -> list[dict]:
     return ops + [
         {"op": "captions", "enabled": speech, "style": "karaoke", "size": "l", "position": "middle", "uppercase": True},
         {"op": "transition", "type": "cut"}, {"op": "color", "preset": "natural"},
-        {"op": "music", "mood": "upbeat", "volume": 0.12 if speech else 0.6, "duck": True, "beat_sync": not speech}]
+        {"op": "music", "mood": "upbeat", "volume": 0.12 if speech else 0.6, "duck": True, "beat_sync": not speech},
+        {"op": "punch_in", "enabled": speech}]
 
 
 def _talking(name: str, speech: bool) -> list[dict]:
     body = _speech_cleanup(0.45) if speech else [{"op": "assemble", "target_seconds": 30, "pace": "medium"}]
     return [{"op": "reframe", "aspect": "9:16", "mode": "subject"}, *body,
             {"op": "captions", "enabled": True, "style": "bold", "size": "l", "position": "middle"},
-            {"op": "transition", "type": "cut"}, {"op": "color", "preset": "natural"}, {"op": "music", "track": "none"}]
+            {"op": "transition", "type": "cut"}, {"op": "color", "preset": "natural"}, {"op": "music", "track": "none"},
+            {"op": "punch_in", "enabled": speech}]
 
 
 def _tutorial(name: str, speech: bool) -> list[dict]:

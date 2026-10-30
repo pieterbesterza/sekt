@@ -179,6 +179,13 @@ def _clause(c: str, res: PlannerResult) -> bool:
                     lc):
         res.ops.append({"op": "stabilize", "enabled": True})
         return True
+    if re.fullmatch(r"(add |use )?(punch[- ]?ins?|zoom cuts)( on( the)?( jump)? cuts)?|(punch|zoom) in on( the| every)?"
+                    r"( jump)? cuts?", lc):
+        res.ops.append({"op": "punch_in", "enabled": True})
+        return True
+    if re.fullmatch(r"(remove|no|turn off|stop)( the)? (punch[- ]?ins?|zoom cuts)", lc):
+        res.ops.append({"op": "punch_in", "enabled": False})
+        return True
     if re.fullmatch(r"(use |add |smooth |with )?(smooth )?(cross ?fades?|dissolves?)( between( the)? clips)?"
                     r"|smooth transitions", lc):
         res.ops.append({"op": "transition", "type": "crossfade", "duration": 0.5})

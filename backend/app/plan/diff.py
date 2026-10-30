@@ -112,6 +112,9 @@ def summarize(old: EditPlan, new: EditPlan, track_title: dict[str, str] | None =
         out.append("Speed: " + ", ".join(f"{x:g}×" for x in sorted(speeds)))
     if old.stabilize != new.stabilize:
         out.append("Stabilised shaky footage" if new.stabilize else "Stabilisation off")
+    if old.punch_in != new.punch_in:
+        pi = new.punch_in
+        out.append(f"Punch-in zoom on jump cuts ({pi.amount:g}×)" if pi.enabled else "Punch-in zoom off")
     return out or ["No visible change"]
 
 

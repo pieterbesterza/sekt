@@ -272,6 +272,13 @@ class Stabilize(Op):
     enabled: bool = True
 
 
+class PunchIn(Op):
+    """Alternate a tighter framing on every jump cut within one take."""
+    op: Literal["punch_in"]
+    enabled: bool = True
+    amount: float | None = Field(None, ge=1.05, le=1.5)
+
+
 class Length(Op):
     op: Literal["length"]
     seconds: float = Field(ge=2, le=1800)
@@ -307,7 +314,7 @@ AnyOp = Annotated[Union[
     Assemble, SetSegments, SelectBest, Trim, CutRange, KeepRange, CutSource, CutText, RemoveFillers,
     RemoveSilences, Reorder, Move, Swap, Replace, Insert, Duplicate, Delete, Reframe, CaptionsOp, AddText,
     UpdateText, TextStyleOp, RemoveText, TransitionOp, MusicOp, Speed, AudioOp, ColorOp, Stabilize, Length, Hook, Split,
-    FixCaption, WatermarkOp,
+    FixCaption, WatermarkOp, PunchIn,
 ], Field(discriminator="op")]
 
 OpsAdapter = TypeAdapter(list[AnyOp])
@@ -692,6 +699,12 @@ def _stabilize(p: EditPlan, op: Stabilize, ctx: Context) -> None:
     p.stabilize = op.enabled
 
 
+def _punch_in(p: EditPlan, op: PunchIn, ctx: Context) -> None:
+    p.punch_in.enabled = op.enabled
+    if op.amount is not None:
+        p.punch_in.amount = round(op.amount, 3)
+
+
 def _length(p: EditPlan, op: Length, ctx: Context) -> None:
     p.target_duration = op.seconds
 
@@ -744,7 +757,7 @@ _APPLY: dict[str, Callable] = {
     "reframe": _reframe, "captions": _captions, "add_text": _add_text, "update_text": _update_text,
     "text_style": _text_style, "remove_text": _remove_text, "transition": _transition, "music": _music, "speed": _speed, "audio": _audio,
     "color": _color, "stabilize": _stabilize, "length": _length, "hook": _hook, "split": _split,
-    "fix_caption": _fix_caption, "watermark": _watermark,
+    "fix_caption": _fix_caption, "watermark": _watermark, "punch_in": _punch_in,
 }
 
 

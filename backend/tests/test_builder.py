@@ -299,3 +299,56 @@ def test_silent_edit_skips_loudness_normalisation(index):
     assert "loudnorm" not in g[g.index("-filter_complex") + 1]
     g = build(plan3(), index, sources(index), RenderSpec(), Path("/o.mp4")).args
     assert "loudnorm" in g[g.index("-filter_complex") + 1]
+
+
+def test_caption_lines_never_end_on_a_weak_word():
+    from app.render.captions import chunk_words
+    words = [(w, i * 0.4, i * 0.4 + 0.3) for i, w in enumerate("we walk into the kitchen of my dreams".split())]
+    lines = [" ".join(w[0] for w in ch) for ch in chunk_words(words, 3, 40)]
+    assert lines == ["we walk", "into the kitchen", "of my dreams"]
+    assert not any(ln.split()[-1] in ("into", "the", "of", "my") for ln in lines)
+    # a pause or full stop still ends the line where the speaker did
+    words = [("go", 0, 0.3), ("to", 0.35, 0.6), ("the", 1.5, 1.8), ("shop.", 1.85, 2.2)]
+    assert [len(ch) for ch in chunk_words(words, 3, 40)] == [2, 2]
+
+
+def test_bold_caption_lines_pop_in(index):
+    p = plan3()
+    p.captions.enabled, p.captions.style = True, "bold"
+    ass = build_ass(p, index, 1080, 1920)
+    assert r"{\fad(40,0)\fscx88\fscy88\t(0,90,\fscx100\fscy100)}" in ass
+    assert r"\fscx95\fscy95\t(0,90,\fscx108\fscy108)" in ass
+    # later words in the line only move the highlight; they don't pop the line again
+    assert r"\c&H004DE1FF&\fscx108\fscy108}" in ass
+
+
+def test_punch_in_alternates_on_jump_cuts(index):
+    from app.render.builder import punch_zooms
+    p = EditPlan(segments=[Segment(id="a", asset_id="talk", start=0.5, end=3), Segment(id="b", asset_id="talk", start=6, end=8),
+                           Segment(id="c", asset_id="talk", start=9, end=10.4), Segment(id="d", asset_id="clip1", start=0, end=2),
+                           Segment(id="e", asset_id="talk", start=11, end=12.8)], next_id=6)
+    assert punch_zooms(p, index) == {}
+    p = apply_ops(p, parse_ops([{"op": "punch_in", "amount": 1.2}]), Context(index))
+    assert punch_zooms(p, index) == {"b": 1.2}  # a b c: normal tight normal; a new take resets
+    p.segments[2].start = 9.2
+    g = build(p, index, sources(index), RenderSpec(short_side=1080), Path("/o.mp4")).args
+    graph = g[g.index("-filter_complex") + 1]
+    # same-aspect source, tighter window centred on the face (x .45, y .35), scaled back to the frame
+    assert "crop=w='trunc(iw/1.2000/2)*2':h='trunc(iw/1.777778/1.2000/2)*2':x='max(0,min(iw-ow,(0.4500)*iw-ow/2))'" in graph
+    assert graph.count("/1.2000/2") == 2  # only clip b
+    p.reframe.aspect = "9:16"
+    graph = build(p, index, sources(index), RenderSpec(short_side=540), Path("/o.mp4")).args
+    assert "crop=w='trunc(ih*0.562500/1.2000/2)*2':h='trunc(ih/1.2000/2)*2'" in " ".join(graph)
+
+
+def test_talking_clips_are_levelled_before_the_duck(index):
+    from app.render.builder import speech_gain_db
+    index.assets["talk"].loudness = -31.0
+    index.assets["clip1"].loudness = -40.0  # no speech: left alone
+    p = EditPlan(segments=[Segment(id="a", asset_id="talk", start=0.5, end=3), Segment(id="b", asset_id="clip1", start=0, end=2)])
+    assert speech_gain_db(index, p.segments[0]) == 11.0 and speech_gain_db(index, p.segments[1]) == 0.0
+    p.music.track = "sunny_drive"
+    g = build(p, index, sources(index), RenderSpec(music_path=Path("/m/s.wav")), Path("/o.mp4")).args
+    graph = g[g.index("-filter_complex") + 1]
+    assert graph.count("volume=11.0dB") == 1
+    assert "release=1000" in graph

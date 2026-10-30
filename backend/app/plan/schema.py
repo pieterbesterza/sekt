@@ -160,6 +160,14 @@ class Cleanup(Strict):
     min_pause: float = Field(0.6, ge=0.2, le=3.0)
 
 
+class PunchIn(Strict):
+    """Jump cuts inside one take alternate between the normal framing and a tighter one (centred on the face), so
+    each cut reads as a deliberate camera change instead of a skip. Worked out at render time, so it survives
+    every edit."""
+    enabled: bool = False
+    amount: float = Field(1.15, ge=1.05, le=1.5)  # zoom of the tighter framing
+
+
 class EditPlan(Strict):
     schema_version: int = 1
     segments: list[Segment] = Field(default_factory=list)
@@ -172,6 +180,7 @@ class EditPlan(Strict):
     audio: Audio = Field(default_factory=Audio)
     cleanup: Cleanup = Field(default_factory=Cleanup)
     stabilize: bool = False
+    punch_in: PunchIn = Field(default_factory=PunchIn)
     watermark: Watermark = Field(default_factory=Watermark)
     target_duration: float | None = None
     next_id: int = 1
