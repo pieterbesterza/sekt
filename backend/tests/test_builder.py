@@ -149,7 +149,7 @@ def test_captions_dodge_title_card(index):
     caps = [line for line in ass.splitlines() if line.startswith("Dialogue: 0,")]
     early = [c for c in caps if c.split(",")[1] < "0:00:03.00"]
     late = [c for c in caps if c.split(",")[1] >= "0:00:03.00"]
-    assert early and all("\\pos(540,1430)" in c for c in early)  # the nearest free spot below the title
+    assert early and all("\\pos(540,1365)" in c for c in early)  # the nearest free spot below the title
     assert late and not any("\\pos(" in c for c in late)  # back home once the title is gone
 
 
@@ -311,6 +311,9 @@ def test_caption_lines_never_end_on_a_weak_word():
     # a pause or full stop still ends the line where the speaker did
     words = [("go", 0, 0.3), ("to", 0.35, 0.6), ("the", 1.5, 1.8), ("shop.", 1.85, 2.2)]
     assert [len(ch) for ch in chunk_words(words, 3, 40)] == [2, 2]
+    # a comma ends a line once it has more than one word
+    words = [(w, i * 0.4, i * 0.4 + 0.3) for i, w in enumerate("into trades, and then, finally done".split())]
+    assert [" ".join(w[0] for w in ch) for ch in chunk_words(words, 3, 40)] == ["into trades,", "and then,", "finally done"]
 
 
 def test_bold_caption_lines_pop_in(index):
@@ -318,9 +321,79 @@ def test_bold_caption_lines_pop_in(index):
     p.captions.enabled, p.captions.style = True, "bold"
     ass = build_ass(p, index, 1080, 1920)
     assert r"{\fad(40,0)\fscx88\fscy88\t(0,90,\fscx100\fscy100)}" in ass
-    assert r"\fscx95\fscy95\t(0,90,\fscx108\fscy108)" in ass
-    # later words in the line only move the highlight; they don't pop the line again
-    assert r"\c&H004DE1FF&\fscx108\fscy108}" in ass
+    # later words only move the highlight: no pop, and no size change that would shove the centred line sideways
+    assert r"{\c&H004DE1FF&}" in ass
+    assert "fscx108" not in ass
+
+
+def _caption_plan(index, text: str, **caps) -> EditPlan:
+    from app.plan.footage import Word
+    a = index.assets["talk"].model_copy(deep=True)
+    a.words = [Word(w=w, s=i * .4, e=i * .4 + .35) for i, w in enumerate(text.split())]
+    index.assets["talk"] = a
+    p = EditPlan(segments=[Segment(id="s1", asset_id="talk", start=0.0, end=len(text.split()) * .4)])
+    p.captions.enabled = True
+    for k, v in caps.items():
+        setattr(p.captions, k, v)
+    return p
+
+
+def _lines(ass: str) -> list[str]:
+    """The words of each caption event with its tags removed, leaving out invisible ones."""
+    import re
+    out = []
+    for ln in ass.splitlines():
+        if ln.startswith("Dialogue:"):
+            text = ln.split(",,", 2)[-1].split(",,")[-1]
+            out.append(re.sub(r"{[^}]*}", "", text.split(r"{\alpha&HFF&}")[0]).strip())
+    return out
+
+
+@pytest.mark.parametrize("style", ["bold", "clean", "boxed", "karaoke", "subtle", "spotlight", "serif", "pop", "minimal"])
+@pytest.mark.parametrize("size", ["m", "xl"])
+@pytest.mark.parametrize("frame", [(1080, 1920), (1080, 1080), (1920, 1080)])
+def test_caption_lines_stay_inside_the_frame(index, style, size, frame):
+    """Captions are one line and libass never re-wraps them, so width has to be right before they're drawn."""
+    import re
+    from app.render.captions import ASS_EM, text_width
+    w, h = frame
+    p = _caption_plan(index, "the international certification requirements completely transformed organisational "
+                             "responsibilities when everybody started talking about what happened yesterday", style=style, size=size)
+    ass = build_ass(p, index, w, h)
+    fs = int(re.search(r"Style: Cap,[^,]+,(\d+),", ass).group(1)) / ASS_EM
+    for line in _lines(ass):
+        assert text_width(line, "Bold", fs) <= w * .9, line
+
+
+@pytest.mark.parametrize("style", ["subtle", "pop"])
+def test_words_arriving_one_by_one_keep_their_place(index, style):
+    """The whole line is in every event, the unsaid part invisible: a growing centred line slides sideways."""
+    p = _caption_plan(index, "one two", style=style, uppercase=False)
+    ass = build_ass(p, index, 1080, 1920)
+    events = [ln for ln in ass.splitlines() if ln.startswith("Dialogue:")]
+    assert "two" in events[0] and r"{\alpha&HFF&}" in events[0]
+    assert r"\alpha" not in events[-1]
+
+
+def test_a_caption_line_stays_at_one_height(index):
+    """Regression: words are separate events, and a title ending mid-line made the line jump between two words."""
+    import re
+    p = _caption_plan(index, "one two three four five six", style="subtle", position="middle")
+    p = apply_ops(p, parse_ops([{"op": "add_text", "kind": "title", "text": "Why I Teach", "duration": .6, "position": "lower"}]),
+                  Context(index))
+    caps = [ln for ln in build_ass(p, index, 1080, 1920).splitlines() if ln.startswith("Dialogue: 0,") and ",Cap," in ln]
+    first_line = [re.search(r"\\pos\((\d+),(\d+)\)", c) for c in caps[:3]]
+    assert len({m.group(2) if m else None for m in first_line}) == 1
+
+
+def test_captions_placed_high_keep_off_the_face(index, monkeypatch):
+    from app.plan import lint
+    monkeypatch.setattr(lint, "face_at", lambda *a: (540, 600, 250))
+    p = _caption_plan(index, "one two three", y=.31)
+    ass = build_ass(p, index, 1080, 1920)
+    assert r"\pos(540,595)" not in ass
+    ys = {int(y) for y in __import__("re").findall(r"\\pos\(540,(\d+)\)", ass)}
+    assert ys and all(y < 325 or y > 875 for y in ys)
 
 
 def test_punch_in_alternates_on_jump_cuts(index):

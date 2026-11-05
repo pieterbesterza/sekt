@@ -287,8 +287,12 @@ project and the file is deleted. Later edits read those numbers; nothing of the 
 speaker who moves and clips their head at the frame edge.
 
 ### Caption placement
-`render/captions.py` keeps captions off faces and graphics: `_face_band` finds where faces sit and `_free_y` picks a
-height that clears them and any graphic panel.
+`render/captions.py` keeps captions off faces, on-screen text and graphics: `_face_band` finds where faces sit and
+`_free_y` picks a height that clears them. Each caption line is placed once for its whole time on screen, because its
+words are separate events and placing them one by one made lines jump. Captions are always one line and libass never
+re-wraps them (`WrapStyle: 2`), so `chunk_words` breaks lines by measured width, and the longest word in the video sets
+the font size if it wouldn't otherwise fit. Words that arrive one at a time (`subtle`, `pop`) are drawn with the rest of
+the line invisible, so a centred line doesn't slide sideways.
 
 ### An export
 Same as a preview, but at full quality with a loudness pass, at the chosen shape (`handle_export`). Free-plan

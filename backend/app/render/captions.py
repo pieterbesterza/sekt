@@ -10,6 +10,7 @@ import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from ..plan.footage import FootageIndex
 from ..plan.schema import Captions, EditPlan, TextItem
@@ -104,20 +105,29 @@ def _weak(word: str) -> bool:
     return re.sub(r"[^\w']", "", word).lower() in WEAK_ENDINGS
 
 
-def chunk_words(words: list[tuple[str, float, float]], max_words: int, max_chars: int) -> list[list]:
-    """Group words into short caption lines, breaking on pauses and sentence ends. A line never ends on a weak word
-    like "the" or "of" when it was only broken for length: that word starts the next line instead."""
+def chunk_words(words: list[tuple[str, float, float]], max_words: int, max_chars: int,
+                fits: Callable[[str], bool] | None = None) -> list[list]:
+    """Group words into short caption lines, breaking on pauses, sentence ends and commas. A line never ends on a weak
+    word like "the" or "of" when it was only broken for length: that word starts the next line instead. `fits` says
+    whether a line really fits the frame: captions are one line and nothing re-wraps them, so a line that's too wide
+    would run off the edge."""
+    def too_wide(line: list, w: tuple) -> bool:
+        return fits is not None and not fits(" ".join(x[0] for x in [*line, w]))
+
     chunks: list[list] = []
     cur: list = []
     for w in words:
         if cur:
             gap = w[1] - cur[-1][2]
             text_len = sum(len(x[0]) + 1 for x in cur) + len(w[0])
-            natural = gap > 0.6 or re.search(r"[.!?]$", cur[-1][0])
-            if natural or len(cur) >= max_words or text_len > max_chars:
+            natural = gap > 0.6 or re.search(r"[.!?]$", cur[-1][0]) or (len(cur) > 1 and re.search(r"[,;:]$", cur[-1][0]))
+            if natural or len(cur) >= max_words or text_len > max_chars or too_wide(cur, w):
                 carry = [cur.pop()] if not natural and len(cur) > 1 and _weak(cur[-1][0]) else []
                 chunks.append(cur)
                 cur = carry
+                if cur and too_wide(cur, w):
+                    chunks.append(cur)
+                    cur = []
         cur.append(w)
     if cur:
         chunks.append(cur)
@@ -127,6 +137,9 @@ def chunk_words(words: list[tuple[str, float, float]], max_words: int, max_chars
 # -------------------------------------------------------------- styles
 
 SIZE_SCALE = {"s": 0.75, "m": 1.0, "l": 1.25, "xl": 1.5}
+CAP_SIZE = {"bold": 1.1, "clean": .82, "boxed": .85, "karaoke": 1.0, "subtle": .86, "spotlight": .92, "serif": 1.05,
+            "boxword": 1.0, "pop": 1.35, "minimal": .7}  # each caption style's size, against the frame's base size
+UPPERCASE_STYLES = ("bold", "karaoke", "boxed", "pop", "boxword")
 
 
 def _style_line(name: str, font: str, size: int, primary: str, outline_col: str, back: str, bold: bool,
@@ -147,53 +160,59 @@ def build_ass(plan: EditPlan, index: FootageIndex, width: int, height: int,
     c = plan.captions
     scale = SIZE_SCALE[c.size]
     base = short * (0.075 if vertical else 0.062) * scale
+    side = int(width * (0.09 if vertical else 0.06))
+    words = output_words(plan, index) if c.enabled else []
+    measure = _cap_measure(c)
+    widest = max((measure(w[0], base) for w in words), default=0.0)
+    if widest > width - 2 * side:  # the longest word sets the size, so every line in the video matches
+        base *= (width - 2 * side) / widest
+    size = int(base * CAP_SIZE[c.style])
     styles = []
     align = {"bottom": 2, "middle": 2, "top": 8}[c.position]
     # keep clear of platform UI (TikTok/Shorts overlay the bottom ~20% and the right edge); "middle" sits a bit below
     # centre so it doesn't cover mouths in talking-head framing
     mv = {"bottom": int(height * (0.24 if vertical else 0.08)), "middle": int(height * 0.34),
           "top": int(height * 0.12)}[c.position]
-    side = int(width * (0.09 if vertical else 0.06))
     white = ass_color(c.color)
     black = ass_color("#000000")
     if c.style == "bold":
-        styles.append(_style_line("Cap", font, int(base * 1.1), white, black, ass_color("#000000", 0x60), True, 1,
+        styles.append(_style_line("Cap", font, size, white, black, ass_color("#000000", 0x60), True, 1,
                                   max(2, short * 0.006 * scale), max(1, short * 0.003), align, mv, side, side))
     elif c.style == "clean":
-        styles.append(_style_line("Cap", font, int(base * 0.82), white, ass_color("#000000", 0x40),
+        styles.append(_style_line("Cap", font, size, white, ass_color("#000000", 0x40),
                                   ass_color("#000000", 0x80), False, 1, max(1, short * 0.0025),
                                   max(1, short * 0.002), align, mv, side, side))
     elif c.style == "boxed":
-        styles.append(_style_line("Cap", font, int(base * 0.85), white, ass_color("#101010", 0x30),
+        styles.append(_style_line("Cap", font, size, white, ass_color("#101010", 0x30),
                                   ass_color("#101010", 0x30), True, 3, max(4, short * 0.012), 0, align, mv, side,
                                   side))
     elif c.style == "karaoke":
-        styles.append(_style_line("Cap", font, int(base), ass_color(c.highlight), black,
+        styles.append(_style_line("Cap", font, size, ass_color(c.highlight), black,
                                   ass_color("#000000", 0x60), True, 1, max(2, short * 0.005), 1, align, mv,
                                   side, side, secondary=white))
     elif c.style == "subtle":
         # what the most-watched explainers use: small sentence-case words low in the frame, changing fast
         # (a touch bigger and heavier than the measured look: thin text vanished on patterned clothes)
-        styles.append(_style_line("Cap", font, int(base * .86), white, ass_color("#000000", 0x08), ass_color("#000000", 0x40),
+        styles.append(_style_line("Cap", font, size, white, ass_color("#000000", 0x08), ass_color("#000000", 0x40),
                                   True, 1, max(2, short * 0.0062), max(1, short * 0.0045), align, mv, side, side))
     elif c.style == "spotlight":
         # the whole phrase is there, dimmed; the word being said is lit
-        styles.append(_style_line("Cap", font, int(base * .92), white, ass_color("#000000", 0x38), ass_color("#000000", 0x70),
+        styles.append(_style_line("Cap", font, size, white, ass_color("#000000", 0x38), ass_color("#000000", 0x70),
                                   True, 1, max(1.5, short * 0.0042), max(1, short * 0.003), align, mv, side, side))
     elif c.style == "serif":
-        styles.append(_style_line("Cap", font, int(base * 1.05), white, ass_color("#000000", 0x48), ass_color("#000000", 0x68),
+        styles.append(_style_line("Cap", font, size, white, ass_color("#000000", 0x48), ass_color("#000000", 0x68),
                                   False, 1, max(1, short * 0.0028), max(1, short * 0.004), align, mv, side, side))
     elif c.style == "boxword":
-        styles.append(_style_line("Cap", font, int(base), white, black, ass_color("#000000", 0x50), True, 1,
+        styles.append(_style_line("Cap", font, size, white, black, ass_color("#000000", 0x50), True, 1,
                                   max(2, short * 0.0055), max(1, short * 0.003), 5, 0, side, side))
         styles.append(_style_line("CapBox", font, 20, ass_color(c.highlight), ass_color(c.highlight), black, False, 1, 0, 0, 7,
                                   0, 0, 0))
     elif c.style == "pop":
         # TikTok-style: one or two big words at a time, the current word in the highlight colour, popping in
-        styles.append(_style_line("Cap", font, int(base * 1.35), white, black, ass_color("#000000", 0x40), True, 1,
+        styles.append(_style_line("Cap", font, size, white, black, ass_color("#000000", 0x40), True, 1,
                                   max(3, short * 0.008 * scale), max(1, short * 0.004), align, mv, side, side))
     else:  # minimal
-        styles.append(_style_line("Cap", font, int(base * 0.7), white, ass_color("#000000", 0x50),
+        styles.append(_style_line("Cap", font, size, white, ass_color("#000000", 0x50),
                                   ass_color("#000000", 0x90), False, 1, max(1, short * 0.002), 1, align,
                                   int(mv * 0.6), side, side))
     events: list[str] = []
@@ -208,20 +227,29 @@ def build_ass(plan: EditPlan, index: FootageIndex, width: int, height: int,
             styles.extend(st)
             events.extend(ev)
     if c.enabled:
-        # captions keep clear of on-screen text: an event that would collide moves to the free end of the frame
-        cap_h = base * 1.35 * 2.4
-        home = _caption_band(c.position, mv, cap_h, height)
+        # captions keep clear of on-screen text, graphics and faces. A line is placed once, for its whole time on
+        # screen: its words are separate events, and moving between them makes the line jump mid-phrase
+        cap_h = size * 1.5
+        home = _caption_band(c.position, int(mv * .6) if c.style == "minimal" else mv, cap_h, height)
         home_y = (home[0] + home[1]) / 2
         if c.y is not None:
             home_y = c.y * height
             home = (home_y - cap_h / 2, home_y + cap_h / 2)
-        fs_box = int(base)
-        for start, end, style, text in _caption_events(c, output_words(plan, index), vertical, width, fs_box):
-            busy = [x for x in placed if start < x.end and end > x.start]
-            y_at = home_y if (c.y is not None or Y_MARK in text) else None
-            if any(_overlaps(home, x.band) for x in busy):
-                y_at = _free_y(home_y, [x.band for x in busy] + _face_band(plan, index, (start + end) / 2, width, height),
-                               cap_h, height, vertical)
+        caps = _caption_events(c, words, vertical, width, int(base), lambda t: measure(t, base) <= width - 2 * side)
+        spans: dict[int, tuple[float, float]] = {}
+        for start, end, _, _, line in caps:
+            a, b = spans.get(line, (start, end))
+            spans[line] = (min(a, start), max(b, end))
+        heights: dict[int, float | None] = {}
+        for line, (start, end) in spans.items():
+            blocked = [x.band for x in placed if start < x.end and end > x.start]
+            blocked += _face_band(plan, index, start, width, height) + _face_band(plan, index, end - .05, width, height)
+            heights[line] = (_free_y(home_y, blocked, cap_h, height, vertical)
+                             if any(_overlaps(home, x) for x in blocked) else None)
+        for start, end, style, text, line in caps:
+            y_at = heights[line]
+            if y_at is None and (c.y is not None or Y_MARK in text):
+                y_at = home_y
             if Y_MARK in text:
                 text = text.replace(Y_MARK, str(int(y_at)))  # type: ignore[arg-type]
             elif y_at is not None:
@@ -259,8 +287,23 @@ def _is_key(word: str, keys: set[str]) -> bool:
     return re.sub(r"[^\w']", "", word).lower() in keys
 
 
-def _caption_events(c: Captions, words: list, vertical: bool, width: int = 1080,
-                    fs_box: int = 60) -> list[tuple[float, float, str, str]]:
+def _cased(c: Captions, word: str) -> str:
+    return word.upper() if c.uppercase and c.style in UPPERCASE_STYLES else word
+
+
+def _cap_measure(c: Captions) -> Callable[[str, float], float]:
+    """Width of a caption line in pixels at a base size, with a little room for outlines and the pop-in."""
+    name = c.font if c.font in FONT_FAMILY else "serif" if c.style == "serif" else None
+    weight = FONT_FAMILY[name][1] if name else "Bold"
+
+    def measure(text: str, base: float) -> float:
+        return text_width(_cased(c, text), weight, base * CAP_SIZE[c.style] / ASS_EM) * 1.04
+    return measure
+
+
+def _caption_events(c: Captions, words: list, vertical: bool, width: int = 1080, fs_box: int = 60,
+                    fits: Callable[[str], bool] | None = None) -> list[tuple[float, float, str, str, int]]:
+    """(start, end, style, text, line): `line` numbers the caption line each event belongs to."""
     max_words = {"bold": 3 if vertical else 4, "karaoke": 5, "clean": 7, "boxed": 6, "minimal": 8, "pop": 2, "subtle": 3,
                  "spotlight": 5, "serif": 4, "boxword": 3}[c.style]
     max_chars = {"bold": 18 if vertical else 26, "karaoke": 30, "clean": 42, "boxed": 36, "minimal": 50, "pop": 14,
@@ -268,20 +311,22 @@ def _caption_events(c: Captions, words: list, vertical: bool, width: int = 1080,
     hl = ass_color(c.highlight)
     keys = {re.sub(r"[^\w']", "", k).lower() for k in c.keywords}
     events = []
-    chunks = chunk_words(words, max_words, max_chars)
+    chunks = chunk_words(words, max_words, max_chars, fits)
     for i, ch in enumerate(chunks):
+        first = len(events)
         start = ch[0][1]
         nxt = chunks[i + 1][0][1] if i + 1 < len(chunks) else ch[-1][2] + 0.6
         end = min(ch[-1][2] + 0.35, nxt)
-        texts = [esc(w[0].upper() if c.uppercase and c.style in ("bold", "karaoke", "boxed", "pop", "boxword") else w[0])
-                 for w in ch]
+        texts = [esc(_cased(c, w[0])) for w in ch]
+        unsaid = lambda j: [r"{\alpha&HFF&}" + " ".join(texts[j + 1:])] if j + 1 < len(texts) else []  # noqa: E731
         if c.style == "subtle":
-            # words arrive as they're said; a keyword wears the highlight
+            # words arrive as they're said; the rest of the line is laid out but invisible, so nothing slides sideways.
+            # A keyword wears the highlight
             for j, w in enumerate(ch):
                 we = ch[j + 1][1] if j + 1 < len(ch) else end
                 shown = [(r"{\c" + hl + "&}" + texts[k] + r"{\r}") if _is_key(ch[k][0], keys) else texts[k]
                          for k in range(j + 1)]
-                events.append((w[1], we, "Cap", " ".join(shown)))
+                events.append((w[1], we, "Cap", " ".join(shown + unsaid(j))))
         elif c.style == "spotlight":
             for j, w in enumerate(ch):
                 we = ch[j + 1][1] if j + 1 < len(ch) else end
@@ -318,23 +363,24 @@ def _caption_events(c: Captions, words: list, vertical: bool, width: int = 1080,
                                + " ".join(texts)))
                 x += (ws[j] + space) * k_fit
         elif c.style == "bold":
-            # one event per word: the whole line, current word highlighted and popped slightly. Each new line pops
-            # in from 88% to full size in 90 ms (the tags are repeated after the highlighted word, since \r resets)
+            # one event per word: the whole line, current word highlighted. Each new line pops in from 88% to full size
+            # in 90 ms (the tags are repeated after the highlighted word, since \r resets). The word changes colour
+            # only: growing it would push the rest of the centred line sideways on every word
             for j, w in enumerate(ch):
                 ws = w[1]
                 we = ch[j + 1][1] if j + 1 < len(ch) else end
                 grow = r"\fscx88\fscy88\t(0,90,\fscx100\fscy100)" if j == 0 else ""
-                hl_grow = r"\fscx95\fscy95\t(0,90,\fscx108\fscy108)" if j == 0 else r"\fscx108\fscy108"
                 parts = []
                 for k, tx in enumerate(texts):
                     if k == j:
-                        parts.append(r"{\c" + hl + "&" + hl_grow + "}" + tx + r"{\r" + grow + "}")
+                        parts.append(r"{\c" + hl + "&" + grow + "}" + tx + r"{\r" + grow + "}")
                     else:
                         parts.append(tx)
                 lead = r"{\fad(40,0)" + grow + "}" if j == 0 else ""
                 events.append((ws, we, "Cap", f"{lead}{' '.join(parts)}"))
         elif c.style == "pop":
-            # each word pops in (scale 70% -> 112% -> 100%) in the highlight colour; earlier words stay white
+            # each word pops in (scale 70% -> 112% -> 100%) in the highlight colour; earlier words stay white and the
+            # words still to come hold their place, invisible
             for j, w in enumerate(ch):
                 ws = w[1]
                 we = ch[j + 1][1] if j + 1 < len(ch) else end
@@ -345,7 +391,7 @@ def _caption_events(c: Captions, words: list, vertical: bool, width: int = 1080,
                                      r"\t(90,160,\fscx100\fscy100)}" + texts[k] + r"{\r}")
                     else:
                         shown.append(texts[k])
-                events.append((ws, we, "Cap", " ".join(shown)))
+                events.append((ws, we, "Cap", " ".join(shown + unsaid(j))))
         elif c.style == "karaoke":
             parts = []
             for j, w in enumerate(ch):
@@ -354,6 +400,7 @@ def _caption_events(c: Captions, words: list, vertical: bool, width: int = 1080,
             events.append((start, end, "Cap", " ".join(parts)))
         else:
             events.append((start, end, "Cap", " ".join(texts)))
+        events[first:] = [(*e, i) for e in events[first:]]
     return events
 
 
