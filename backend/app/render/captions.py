@@ -16,6 +16,11 @@ from ..plan.schema import Captions, EditPlan, TextItem
 from . import icons
 from .icons import FONTS_DIR
 
+# display fonts anyone can pick: (ASS family, key in metrics.json)
+FONT_FAMILY = {"anton": ("Anton", "Anton"), "bebas": ("Bebas Neue", "Bebas"), "serif": ("DM Serif Display", "DMSerif"),
+               "marker": ("Permanent Marker", "Marker")}
+ASS_EM = 1.219  # Montserrat's ascent + descent in ems
+Y_MARK = "@@Y@@"  # stands for a caption's height in an event until build_ass has placed it
 FONT_PREFERENCE = ["Montserrat", "Poppins", "Open Sans", "Ubuntu Sans", "Ubuntu", "Noto Sans", "DejaVu Sans"]
 
 
@@ -131,8 +136,12 @@ def _style_line(name: str, font: str, size: int, primary: str, outline_col: str,
             f"100,100,{spacing},0,{border_style},{outline},{shadow},{align},{ml},{mr},{mv},1")
 
 
-def build_ass(plan: EditPlan, index: FootageIndex, width: int, height: int) -> str:
+def build_ass(plan: EditPlan, index: FootageIndex, width: int, height: int,
+              follow: dict[str, list] | None = None) -> str:
     font = caption_font()
+    c0 = plan.captions
+    if c0.font in FONT_FAMILY or c0.style == "serif":
+        font = FONT_FAMILY[c0.font if c0.font in FONT_FAMILY else "serif"][0]
     short = min(width, height)
     vertical = height > width
     c = plan.captions
@@ -162,6 +171,23 @@ def build_ass(plan: EditPlan, index: FootageIndex, width: int, height: int) -> s
         styles.append(_style_line("Cap", font, int(base), ass_color(c.highlight), black,
                                   ass_color("#000000", 0x60), True, 1, max(2, short * 0.005), 1, align, mv,
                                   side, side, secondary=white))
+    elif c.style == "subtle":
+        # what the most-watched explainers use: small sentence-case words low in the frame, changing fast
+        # (a touch bigger and heavier than the measured look: thin text vanished on patterned clothes)
+        styles.append(_style_line("Cap", font, int(base * .86), white, ass_color("#000000", 0x08), ass_color("#000000", 0x40),
+                                  True, 1, max(2, short * 0.0062), max(1, short * 0.0045), align, mv, side, side))
+    elif c.style == "spotlight":
+        # the whole phrase is there, dimmed; the word being said is lit
+        styles.append(_style_line("Cap", font, int(base * .92), white, ass_color("#000000", 0x38), ass_color("#000000", 0x70),
+                                  True, 1, max(1.5, short * 0.0042), max(1, short * 0.003), align, mv, side, side))
+    elif c.style == "serif":
+        styles.append(_style_line("Cap", font, int(base * 1.05), white, ass_color("#000000", 0x48), ass_color("#000000", 0x68),
+                                  False, 1, max(1, short * 0.0028), max(1, short * 0.004), align, mv, side, side))
+    elif c.style == "boxword":
+        styles.append(_style_line("Cap", font, int(base), white, black, ass_color("#000000", 0x50), True, 1,
+                                  max(2, short * 0.0055), max(1, short * 0.003), 5, 0, side, side))
+        styles.append(_style_line("CapBox", font, 20, ass_color(c.highlight), ass_color(c.highlight), black, False, 1, 0, 0, 7,
+                                  0, 0, 0))
     elif c.style == "pop":
         # TikTok-style: one or two big words at a time, the current word in the highlight colour, popping in
         styles.append(_style_line("Cap", font, int(base * 1.35), white, black, ass_color("#000000", 0x40), True, 1,
@@ -175,19 +201,33 @@ def build_ass(plan: EditPlan, index: FootageIndex, width: int, height: int) -> s
     for item in placed:
         styles.extend(item.styles)
         events.extend(item.events)
+    placed = placed + element_bands(plan, width, height)  # captions keep clear of graphics too
+    for t in plan.texts:  # name tags riding on someone's head (paths from services.follow_paths)
+        if t.follow and (follow or {}).get(t.id):
+            st, ev = _follow_events(t, follow[t.id], width, height)  # type: ignore[index]
+            styles.extend(st)
+            events.extend(ev)
     if c.enabled:
         # captions keep clear of on-screen text: an event that would collide moves to the free end of the frame
         cap_h = base * 1.35 * 2.4
         home = _caption_band(c.position, mv, cap_h, height)
-        for start, end, style, text in _caption_events(c, output_words(plan, index), vertical):
+        home_y = (home[0] + home[1]) / 2
+        if c.y is not None:
+            home_y = c.y * height
+            home = (home_y - cap_h / 2, home_y + cap_h / 2)
+        fs_box = int(base)
+        for start, end, style, text in _caption_events(c, output_words(plan, index), vertical, width, fs_box):
             busy = [x for x in placed if start < x.end and end > x.start]
+            y_at = home_y if (c.y is not None or Y_MARK in text) else None
             if any(_overlaps(home, x.band) for x in busy):
-                for y in (height * (0.80 if vertical else 0.90), height * 0.14, height * 0.52):
-                    band = (y - cap_h / 2, y + cap_h / 2)
-                    if not any(_overlaps(band, x.band) for x in busy):
-                        text = r"{\an5\pos(" + f"{width // 2},{int(y)}" + r")}" + text
-                        break
-            events.append(f"Dialogue: 0,{ass_time(start)},{ass_time(end)},{style},,0,0,0,,{text}")
+                y_at = _free_y(home_y, [x.band for x in busy] + _face_band(plan, index, (start + end) / 2, width, height),
+                               cap_h, height, vertical)
+            if Y_MARK in text:
+                text = text.replace(Y_MARK, str(int(y_at)))  # type: ignore[arg-type]
+            elif y_at is not None:
+                text = r"{\an5\pos(" + f"{width // 2},{int(y_at)}" + r")}" + text
+            layer = 1 if c.style == "boxword" and style == "Cap" else 0
+            events.append(f"Dialogue: {layer},{ass_time(start)},{ass_time(end)},{style},,0,0,0,,{text}")
     return "\n".join([
         "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {width}", f"PlayResY: {height}",
         "WrapStyle: 2", "ScaledBorderAndShadow: yes", "YCbCr Matrix: TV.709", "",
@@ -202,20 +242,82 @@ def build_ass(plan: EditPlan, index: FootageIndex, width: int, height: int) -> s
     ])
 
 
-def _caption_events(c: Captions, words: list, vertical: bool) -> list[tuple[float, float, str, str]]:
-    max_words = {"bold": 3 if vertical else 4, "karaoke": 5, "clean": 7, "boxed": 6, "minimal": 8, "pop": 2}[c.style]
-    max_chars = {"bold": 18 if vertical else 26, "karaoke": 30, "clean": 42, "boxed": 36, "minimal": 50,
-                 "pop": 14}[c.style]
+def element_bands(plan: EditPlan, width: int, height: int) -> list[Placed]:
+    """Where the graphics are, so captions can step around them. Thin or pointing pieces don't block anything."""
+    from .motion import FULL_FRAME, element_box
+
+    out = []
+    for e in plan.elements:
+        if e.kind in FULL_FRAME or e.kind in ("arrow", "circle", "callout", "censor", "hud_stat") or e.follow:
+            continue
+        b = element_box(e, width, height)
+        out.append(Placed(e.start, e.start + e.duration, (b.y, b.y + b.h), [], []))
+    return out
+
+
+def _is_key(word: str, keys: set[str]) -> bool:
+    return re.sub(r"[^\w']", "", word).lower() in keys
+
+
+def _caption_events(c: Captions, words: list, vertical: bool, width: int = 1080,
+                    fs_box: int = 60) -> list[tuple[float, float, str, str]]:
+    max_words = {"bold": 3 if vertical else 4, "karaoke": 5, "clean": 7, "boxed": 6, "minimal": 8, "pop": 2, "subtle": 3,
+                 "spotlight": 5, "serif": 4, "boxword": 3}[c.style]
+    max_chars = {"bold": 18 if vertical else 26, "karaoke": 30, "clean": 42, "boxed": 36, "minimal": 50, "pop": 14,
+                 "subtle": 22, "spotlight": 28, "serif": 24, "boxword": 18}[c.style]
     hl = ass_color(c.highlight)
+    keys = {re.sub(r"[^\w']", "", k).lower() for k in c.keywords}
     events = []
     chunks = chunk_words(words, max_words, max_chars)
     for i, ch in enumerate(chunks):
         start = ch[0][1]
         nxt = chunks[i + 1][0][1] if i + 1 < len(chunks) else ch[-1][2] + 0.6
         end = min(ch[-1][2] + 0.35, nxt)
-        texts = [esc(w[0].upper() if c.uppercase and c.style in ("bold", "karaoke", "boxed", "pop") else w[0])
+        texts = [esc(w[0].upper() if c.uppercase and c.style in ("bold", "karaoke", "boxed", "pop", "boxword") else w[0])
                  for w in ch]
-        if c.style == "bold":
+        if c.style == "subtle":
+            # words arrive as they're said; a keyword wears the highlight
+            for j, w in enumerate(ch):
+                we = ch[j + 1][1] if j + 1 < len(ch) else end
+                shown = [(r"{\c" + hl + "&}" + texts[k] + r"{\r}") if _is_key(ch[k][0], keys) else texts[k]
+                         for k in range(j + 1)]
+                events.append((w[1], we, "Cap", " ".join(shown)))
+        elif c.style == "spotlight":
+            for j, w in enumerate(ch):
+                we = ch[j + 1][1] if j + 1 < len(ch) else end
+                parts = []
+                for k, tx in enumerate(texts):
+                    if k == j:
+                        col = (r"\c" + hl + "&") if _is_key(ch[k][0], keys) else ""
+                        parts.append(r"{\1a&H00&\3a&H38&" + col + "}" + tx + r"{\r}")
+                    else:
+                        parts.append(r"{\1a&H78&\3a&HB0&}" + tx + r"{\r}")
+                events.append((w[1], we, "Cap", " ".join(parts)))
+        elif c.style == "serif":
+            # the key word in italics and the highlight colour (the longest one when the plan names none)
+            pick = next((k for k, w in enumerate(ch) if _is_key(w[0], keys)), None)
+            if pick is None and not keys:
+                pick = max(range(len(ch)), key=lambda k: len(ch[k][0])) if len(ch) > 1 else None
+            parts = [(r"{\i1\c" + hl + "&}" + tx + r"{\r}") if k == pick else tx for k, tx in enumerate(texts)]
+            events.append((start, end, "Cap", r"{\fad(70,50)}" + " ".join(parts)))
+        elif c.style == "boxword":
+            # the word being said sits on a coloured pill, drawn at the word's exact place in the line
+            fs = fs_box / ASS_EM  # libass scales a font to its ascent + descent, not its em
+            ws = [text_width(t, "Bold", fs) for t in texts]
+            space = fs * .3
+            line_w = sum(ws) + space * (len(ws) - 1)
+            k_fit = min(1.0, width * .86 / line_w) if line_w else 1.0
+            pad, h = fs * .28 * k_fit, fs * 1.5 * k_fit
+            x = width / 2 - line_w * k_fit / 2
+            for j, w in enumerate(ch):
+                we = ch[j + 1][1] if j + 1 < len(ch) else end
+                bw = ws[j] * k_fit + 2 * pad
+                path = rounded_rect(bw, h, h * .28)
+                events.append((w[1], we, "CapBox", rf"{{\an4\pos({int(x - pad)},{Y_MARK})\p1}}" + path))
+                events.append((w[1], we, "Cap", rf"{{\an5\pos({width // 2},{Y_MARK})\fscx{int(k_fit * 100)}\fscy{int(k_fit * 100)}}}"
+                               + " ".join(texts)))
+                x += (ws[j] + space) * k_fit
+        elif c.style == "bold":
             # one event per word: the whole line, current word highlighted and popped slightly. Each new line pops
             # in from 88% to full size in 90 ms (the tags are repeated after the highlighted word, since \r resets)
             for j, w in enumerate(ch):
@@ -262,12 +364,18 @@ def _caption_events(c: Captions, words: list, vertical: bool) -> list[tuple[floa
 # anchor (\an5), so pop/bounce/pulse scale from the middle. Styles button / panel / sticker / list are drawn on a
 # rounded shape (an ASS vector drawing under the text, with a soft shadow).
 
+def _family(weight: str) -> str | None:
+    return next((fam for fam, key in FONT_FAMILY.values() if key == weight), None)
+
+
 def caption_font() -> str:
     return "Montserrat" if (FONTS_DIR / "Montserrat-Bold.ttf").exists() else font_family()
 
 
 def text_font(weight: str) -> str:
     """ExtraBold for display text, SemiBold for quieter styles; system font if the bundled one is missing."""
+    if _family(weight):
+        return _family(weight)  # type: ignore[return-value]
     if not (FONTS_DIR / f"Montserrat-{weight}.ttf").exists():
         return font_family()
     return "Montserrat" if weight == "Bold" else f"Montserrat {weight}"
@@ -275,13 +383,13 @@ def text_font(weight: str) -> str:
 
 KIND_SIZE = {"title": 0.100, "end_card": 0.098, "card": 0.084, "lower_third": 0.050}  # of the short side
 SIZE_MUL = {"s": 0.75, "m": 1.0, "l": 1.2, "xl": 1.45}
-STYLE_MUL = {"statement": 1.12, "button": 0.8, "panel": 0.8, "sticker": 0.78, "list": 0.7}
+STYLE_MUL = {"statement": 1.12, "button": 0.8, "panel": 0.8, "sticker": 0.78, "list": 0.7, "tag": 0.72}
 DEFAULT_POS = {"title": "upper", "card": "center", "end_card": "center", "lower_third": "lower"}
 # centre of the text block, as a share of the frame height. Vertical keeps the bottom ~20% free for platform buttons.
 POS_V = {"top": 0.14, "upper": 0.29, "center": 0.47, "lower": 0.63, "bottom": 0.72}
 POS_H = {"top": 0.14, "upper": 0.30, "center": 0.50, "lower": 0.70, "bottom": 0.83}
 SAFE_V, SAFE_H = (0.07, 0.80), (0.06, 0.93)
-SHAPES = {"button", "panel", "sticker", "list"}
+SHAPES = {"button", "panel", "sticker", "list", "tag"}
 ICON_W = 1.0  # an icon is one em wide (the icon font's advance)
 LINE_H = 1.22
 
@@ -303,6 +411,32 @@ def _caption_band(position: str, mv: int, cap_h: float, height: int) -> tuple[fl
     if position == "top":
         return mv, mv + cap_h
     return height - mv - cap_h, height - mv
+
+
+def _face_band(plan: EditPlan, index: FootageIndex, t: float, width: int, height: int) -> list[tuple[float, float]]:
+    from ..plan.lint import face_at
+
+    f = face_at(plan, index, t, width, height)
+    return [(f[1] - f[2] * 1.1, f[1] + f[2] * 1.1)] if f else []
+
+
+def _free_y(home_y: float, blocked: list[tuple[float, float]], cap_h: float, height: int, vertical: bool) -> float:
+    """The caption's centre nearest its usual place in a gap between what's on screen (graphics, text, the speaker's
+    face). A tight gap still takes a one-line caption; with no gap at all it stays low, because a caption on a graphic's
+    edge reads better than one on someone's forehead."""
+    top, bottom = height * (0.10 if vertical else 0.05), height * (0.86 if vertical else 0.95)
+    gaps, edge = [], top
+    for a, b in sorted(blocked):
+        if a > edge:
+            gaps.append((edge, min(a, bottom)))
+        edge = max(edge, b)
+    if edge < bottom:
+        gaps.append((edge, bottom))
+    for need in (cap_h, cap_h / 2):
+        fits = [min(max(home_y, a + need / 2), b - need / 2) for a, b in gaps if b - a >= need]
+        if fits:
+            return min(fits, key=lambda y: abs(y - home_y))
+    return bottom - cap_h / 4
 
 
 def _luma(hex_rgb: str) -> float:
@@ -447,8 +581,19 @@ def _render_words(lines: list[list[tuple[str, bool]]], accent: str, base: str, f
 
 
 def _text_look(t: TextItem, fs: float, short: int) -> dict:
+    look = _base_look(t, fs, short)
+    if t.font in FONT_FAMILY:
+        look["weight"] = FONT_FAMILY[t.font][1]
+    return look
+
+
+def _base_look(t: TextItem, fs: float, short: int) -> dict:
     """ASS style values for a text's look (fill: the colour of the box/shape behind it, if any)."""
     fill = t.background
+    if t.style == "tag":  # the white header card seen across the most-watched explainers
+        fill = fill or "#FFFFFF"
+        return dict(weight="ExtraBold", border=1, outline=0, outline_col=ass_color(fill), back=ass_color(fill), shadow=0,
+                    primary=_ink_on(fill, t.color if t.color != "#FFFFFF" else "#0B0B0C"), fill=fill, fill_alpha=0)
     if t.style == "box":
         fill = fill or "#0B0B0C"
         return dict(weight="ExtraBold", border=3, outline=fs * 0.28, outline_col=ass_color(fill, 0x14),
@@ -498,6 +643,8 @@ def _layout_one(t: TextItem, width: int, height: int, total: float) -> tuple[flo
     short, vertical = min(width, height), height > width
     fs = short * KIND_SIZE[t.kind] * SIZE_MUL[t.size] * STYLE_MUL.get(t.style, 1.0)
     text = t.text.upper() if t.uppercase else t.text
+    if t.style != "list":
+        text = " ".join(text.replace("|", " ").split())
     if t.style == "list":  # one ticked line per item
         mark = f":{t.icon or 'check_circle'}:"
         items = [[(mark, False)] + words_with_accent(x) for x in text.split("|") if x.strip()][:6]
@@ -508,12 +655,14 @@ def _layout_one(t: TextItem, width: int, height: int, total: float) -> tuple[flo
         return None
     shaped = t.style in SHAPES
     usable = width * ((0.84 if vertical else 0.72) if t.kind != "lower_third" else (0.80 if vertical else 0.55))
-    max_lines = 6 if t.style == "list" else 1 if t.style == "button" else 2 if t.kind == "lower_third" else 3
+    max_lines = 6 if t.style == "list" else 1 if t.style == "button" else 2 if t.kind == "lower_third" or t.style == "tag" else 3
     while True:  # shrink until it fits and no single word is wider than the frame
         look = _text_look(t, fs, short)
         pad_x = fs * (0.9 if t.style == "button" else 0.65) if shaped else 0
         room = usable - 2 * pad_x - 2 * (look["outline"] if look["border"] == 3 else look["outline"] + look["shadow"])
-        measure = functools.partial(lambda txt, f, wt: text_width(txt, wt, f), f=fs, wt=look["weight"])
+        # a header hugs its words (libass draws at ascent + descent, so measured widths run a fifth wide)
+        hug = 1 / ASS_EM if t.style == "tag" else 1.0
+        measure = functools.partial(lambda txt, f, wt: text_width(txt, wt, f) * hug, f=fs, wt=look["weight"])
         lines = [ln for it in items for ln in wrap_words(it, room, measure)]
         widest = max(measure(w[0]) for it in items for w in it)
         if (len(lines) <= max_lines and widest <= room) or fs < short * (0.045 if t.style == "button" else 0.03):
@@ -552,11 +701,17 @@ def layout_texts(plan: EditPlan, width: int, height: int) -> list[Placed]:
     total = plan.total_duration()
     placed: list[Placed] = []
     for t in sorted(plan.texts, key=lambda x: (x.start, x.id)):
+        if t.follow:  # drawn where the person is (_follow_events), or not at all when they can't be found
+            continue
         laid = _layout_one(t, width, height, total)
         if not laid:
             continue
         start, end, h, L = laid
-        want = t.position or DEFAULT_POS[t.kind]
+        want = t.position or ("top" if t.anchor == "whole" else DEFAULT_POS[t.kind])
+        if t.y is not None:  # an exact height: that's where it goes
+            top = min(max(t.y * height - h / 2, safe[0] * height), safe[1] * height - h)
+            placed.append(_events_for(t, start, end, (top, top + h), L, width, height, side, short))
+            continue
         order = [want] + sorted((p for p in pos_map if p != want), key=lambda p: abs(pos_map[p] - pos_map[want]))
         band = (0.0, 0.0)
         for name in order:
@@ -607,7 +762,7 @@ def _events_for(t: TextItem, start: float, end: float, band: tuple[float, float]
                          (ass_color("#0B0B0C"), look["outline_col"]) if t.style == "outline" else None)
     if shaped:
         w, h = L["shape_w"], L["shape_h"]
-        radius = min(h / 2, fs * 0.9) if t.style == "button" else fs * 0.45  # a pill; two lines: a soft card
+        radius = min(h / 2, fs * 0.9) if t.style == "button" else fs * (0.3 if t.style == "tag" else 0.45)  # a pill; two lines: a soft card
         path = rounded_rect(w, h, radius)
         styles.append(_style_line(shape_name, font, 20, ass_color(look["fill"]), ass_color(look["fill"]),
                                   ass_color("#000000"), False, 1, 0, 0, 5, 0, 0, 0))
@@ -657,3 +812,75 @@ def _events_for(t: TextItem, start: float, end: float, band: tuple[float, float]
         events.append(f"Dialogue: 2,{ass_time(min(end, start + 0.18))},{ass_time(end)},{sub_name},,0,0,0,,"
                       + r"{\pos(" + f"{cx},{sub_y}" + r")\fad(220,180)}" + sub)
     return Placed(start, end, band, styles, events)
+
+
+TAG_SIZE = {"s": 0.036, "m": 0.044, "l": 0.054, "xl": 0.064}  # name size as a share of the frame's short side
+
+
+def _follow_events(t: TextItem, path: list, width: int, height: int) -> tuple[list[str], list[str]]:
+    """A name tag on someone: a rounded card (the name, the role smaller under it) with a pointer at the face,
+    re-positioned every sample along the path (\\move between neighbouring samples, so it glides), fading in when
+    they appear and out when they leave. It sits above the head, or under the chin when the head is near the top of
+    the frame (the pointer then points up)."""
+    short = min(width, height)
+    fs = short * TAG_SIZE[t.size]
+    sub_fs = fs * 0.7
+    name_txt = t.text.upper() if t.uppercase else t.text
+    name_w = text_width(name_txt, "ExtraBold", fs)
+    sub_w = text_width(t.subtitle, "SemiBold", sub_fs) if t.subtitle else 0.0
+    if max(name_w, sub_w) > width * 0.8:  # a long name: shrink to fit
+        k = width * 0.8 / max(name_w, sub_w)
+        fs, sub_fs, name_w, sub_w = fs * k, sub_fs * k, name_w * k, sub_w * k
+    pad_x, pad_y = fs * 0.7, fs * 0.42
+    w = max(name_w, sub_w) + 2 * pad_x
+    h = fs * 1.15 + (sub_fs * 1.25 if t.subtitle else 0) + 2 * pad_y
+    fill = t.background or "#FFFFFF"
+    ink = _ink_on(fill, t.color)
+    name, shape_name = f"T_{t.id}", f"D_{t.id}"
+    styles = [_style_line(name, text_font("ExtraBold"), int(fs), ass_color(ink), ass_color(fill),
+                          ass_color("#000000", 0xFF), False, 1, 0, 0, 5, 0, 0, 0),
+              _style_line(shape_name, text_font("ExtraBold"), 20, ass_color(fill), ass_color(fill),
+                          ass_color("#000000"), False, 1, 0, 0, 7, 0, 0, 0)]
+    accent = ass_color(t.accent)
+    body = "".join(rf"{{\c{accent}}}{esc(wd)}{{\c{ass_color(ink)}}}" if hi else esc(wd)
+                   for wd, hi in [(x[0] + " ", x[1]) for x in words_with_accent(name_txt)]).rstrip()
+    if t.subtitle:
+        body += r"\N{\fn" + text_font("SemiBold") + rf"\fs{int(sub_fs)}\1a&H38&" + "}" + esc(t.subtitle)
+    pointer = max(6.0, fs * 0.32)
+    card = rounded_rect(w, h, min(h / 2, fs * 0.55))
+    down = f"m {w / 2 - pointer:.1f} {h - 1:.1f} l {w / 2 + pointer:.1f} {h - 1:.1f} l {w / 2:.1f} {h + pointer:.1f}"
+    up = f"m {w / 2 - pointer:.1f} 1 l {w / 2 + pointer:.1f} 1 l {w / 2:.1f} {-pointer:.1f}"
+    margin = w / 2 + short * 0.02
+    runs: list[list] = [[]]  # stretches where the person is on screen
+    for p in path:
+        if p is None:
+            if runs[-1]:
+                runs.append([])
+        else:
+            runs[-1].append(p)
+    events: list[str] = []
+    for run in (r for r in runs if len(r) >= 2):
+        # above the head if the whole card fits there for most of the run, else under the chin; decided once per
+        # run so the tag doesn't flip back and forth
+        room = sorted(p[2] for p in run)[len(run) // 2]
+        above = room - pointer - h - max(fs * 0.3, run[0][3] * 0.12) > short * 0.03
+
+        def place(p: tuple) -> tuple[float, float]:
+            gap = max(fs * 0.3, p[3] * 0.12) + pointer
+            cx = min(max(p[1], margin), width - margin)
+            cy = p[2] - gap - h / 2 if above else p[2] + p[3] * 1.08 + gap + h / 2
+            return cx, min(max(cy, h / 2 + 4), height - h / 2 - 4)
+        for i, (a, b) in enumerate(zip(run, run[1:])):
+            (x0, y0), (x1, y1) = place(a), place(b)
+            last = i == len(run) - 2
+            fade = rf"\fad({180 if i == 0 else 0},{180 if last else 0})"
+            t0, t1 = ass_time(a[0]), ass_time(b[0])
+            shadow = rf"\move({x0 - w / 2:.0f},{y0 - h / 2 + fs * 0.12:.0f},{x1 - w / 2:.0f},{y1 - h / 2 + fs * 0.12:.0f})"
+            events.append(f"Dialogue: 4,{t0},{t1},{shape_name},,0,0,0,,{{" + shadow + fade
+                          + rf"\p1\c&H000000&\1a&HA0&\blur{max(4, int(fs * 0.35))}" + "}" + card)
+            events.append(f"Dialogue: 5,{t0},{t1},{shape_name},,0,0,0,,{{"
+                          + rf"\move({x0 - w / 2:.0f},{y0 - h / 2:.0f},{x1 - w / 2:.0f},{y1 - h / 2:.0f})" + fade
+                          + r"\p1}" + card + " " + (down if above else up))
+            events.append(f"Dialogue: 6,{t0},{t1},{name},,0,0,0,,{{"
+                          + rf"\move({x0:.0f},{y0:.0f},{x1:.0f},{y1:.0f})" + fade + "}" + body)
+    return styles, events

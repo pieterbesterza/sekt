@@ -33,7 +33,8 @@ router = APIRouter(prefix="/api", tags=["studio"])
 # ---------------------------------------------------------------- direct edits (timeline, transcript)
 
 MANUAL_OPS = {"trim", "move", "swap", "delete", "duplicate", "split", "cut_range", "fix_caption", "watermark",
-              "captions", "music", "color", "transition", "speed", "reorder", "hook", "remove_text", "add_text", "update_text"}
+              "captions", "music", "color", "transition", "speed", "reorder", "hook", "remove_text", "add_text", "update_text",
+              "freeze", "spotlight"}
 
 
 class EditIn(BaseModel):
@@ -287,7 +288,7 @@ def clear_previews(u: dict = Depends(current_user)) -> dict:
             if v.get("number") == p.get("current_version"):
                 keep = v.get("preview_key", "")
         for key, size in storage.list_sizes(f"{project_prefix(u['id'], p['id'])}/previews"):
-            if key != keep:
+            if key not in (keep, keep.replace(".mp4", ".jpg")):  # the current preview and its poster stay
                 storage.delete_prefix(key)
                 freed += size
         for v in versions:

@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import logging
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from .. import credits
+from .. import credits, push
 from ..ai.anthropic_planner import MODELS
 from ..config import PRIVACY_VERSION, TERMS_VERSION, settings
 from ..jobs import request_cancel
@@ -31,7 +32,7 @@ def user_out(u: dict) -> dict:
         "require_verified": settings.require_verified_email, "verify_mode": settings.verify_mode,
         "plan": plan_for(u).id, "can_checkout": settings.billing_enabled or u.get("is_admin", False) or (
             bool(u.get("email_verified")) and u.get("email", "").lower() in settings.billing_testers),
-        "settings": {"model": credits.model_for(u)},
+        "settings": {"model": credits.model_for(u), "tutorial": (u.get("settings") or {}).get("tutorial")},
         "ai_available": bool(settings.anthropic_key) or settings.planner == "claude_cli",
     }
 
@@ -82,6 +83,7 @@ def consent(body: ConsentIn, request: Request, u: dict = Depends(signed_in)) -> 
 class SettingsIn(BaseModel):
     model: str | None = None
     name: str | None = Field(None, max_length=200)  # the display name ("Good morning, <name>")
+    tutorial: Literal["active", "done", "skipped"] | None = None  # the first-video guide
 
 
 NAME_MAX = 60
@@ -107,6 +109,8 @@ def update_settings(body: SettingsIn, request: Request, u: dict = Depends(curren
         if body.model not in credits.MODEL_COST:
             raise HTTPException(400, "Unknown model")
         s["model"], s["model_chosen"] = body.model, True
+    if body.tutorial is not None:
+        s["tutorial"] = body.tutorial
     db().update(USERS, u["id"], {"settings": s})
     u["settings"] = s
     out = user_out(u)
@@ -162,6 +166,18 @@ def delete_project_data(uid: str, pid: str) -> None:
 
 class DeleteIn(BaseModel):
     confirm: str
+
+
+class PushTokenIn(BaseModel):
+    token: str = Field(min_length=20, max_length=4096)
+
+
+@router.post("/account/push-token")
+def push_token(body: PushTokenIn, u: dict = Depends(current_user)) -> dict:
+    """The Android app's notification address (Firebase Cloud Messaging), for "your video is ready"."""
+    limiter.hit(f"push:{u['id']}", 30, 3600)
+    push.save_token(u["id"], body.token)
+    return {"ok": True}
 
 
 @router.post("/account/delete")

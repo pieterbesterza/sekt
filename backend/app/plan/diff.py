@@ -8,7 +8,9 @@ from .schema import EditPlan
 ASPECT_NAMES = {"16:9": "landscape 16:9", "9:16": "vertical 9:16", "1:1": "square 1:1", "4:5": "portrait 4:5",
                 "source": "original shape"}
 TRANSITION_NAMES = {"cut": "straight cuts", "crossfade": "crossfades", "dip_black": "dips to black",
-                    "dip_white": "dips to white", "slide": "slides", "wipe": "wipes", "zoom": "zoom transitions"}
+                    "dip_white": "dips to white", "slide": "slides", "wipe": "wipes", "zoom": "zoom transitions",
+                    "whip": "whip pans", "flash": "flash cuts", "slide_up": "slides up", "blur": "blur transitions",
+                    "pixelize": "pixel transitions", "circle": "circle reveals", "squeeze": "squeeze transitions"}
 
 
 def fmt_t(sec: float) -> str:
@@ -115,12 +117,43 @@ def summarize(old: EditPlan, new: EditPlan, track_title: dict[str, str] | None =
     if old.punch_in != new.punch_in:
         pi = new.punch_in
         out.append(f"Punch-in zoom on jump cuts ({pi.amount:g}×)" if pi.enabled else "Punch-in zoom off")
+    out.extend(_layer_changes(old, new))
     return out or ["No visible change"]
+
+
+def _layer_changes(old: EditPlan, new: EditPlan) -> list[str]:
+    out: list[str] = []
+    before = {e.id: e for e in old.elements}
+    for e in new.elements:
+        name = e.kind.replace("_", " ")
+        if e.id not in before:
+            out.append(f"Added {name} graphic")
+        elif before[e.id] != e:
+            out.append(f"Updated {name} graphic")
+    gone = [e.kind.replace("_", " ") for i, e in before.items() if i not in {x.id for x in new.elements}]
+    if gone:
+        out.append("Removed graphic: " + ", ".join(gone))
+    if len(new.overlays) != len(old.overlays):
+        out.append(f"B-roll layers: {len(old.overlays)} → {len(new.overlays)}")
+    if len(new.sfx) != len(old.sfx):
+        out.append(f"Sound effects: {len(old.sfx)} → {len(new.sfx)}")
+    if new.finish != old.finish:
+        out.append("Finishing look changed")
+    moved = sum(1 for s in new.segments if s.motion != "none")
+    if moved != sum(1 for s in old.segments if s.motion != "none"):
+        out.append(f"Camera moves on {moved} clip(s)")
+    fx = sum(1 for s in new.segments if s.fx or s.look)
+    if fx != sum(1 for s in old.segments if s.fx or s.look):
+        out.append(f"Effects on {fx} clip(s)")
+    if [s.transition_in for s in old.segments] != [s.transition_in for s in new.segments] and any(
+            s.transition_in for s in new.segments):
+        out.append("Custom transitions on some cuts")
+    return out
 
 
 LOOK_NAMES = {"position": "position", "style": "style", "color": "colour", "accent": "accent colour",
               "background": "box colour", "size": "size", "animation": "animation", "uppercase": "capitals",
-              "icon": "icon"}
+              "icon": "icon", "font": "font"}
 
 
 def _plain(text: str) -> str:

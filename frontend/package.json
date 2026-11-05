@@ -6,16 +6,33 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "typecheck": "tsc -b --noEmit"
+    "typecheck": "tsc -b --noEmit",
+    "build:android": "tsc -b && VITE_API_BASE=${VITE_API_BASE:-https://sekt-api-210932987987.us-central1.run.app} vite build --outDir dist-android && cap sync android"
   },
   "dependencies": {
-    "firebase": "^11.10.0",
+    "@capacitor-community/media": "^9.1.0",
+    "@capacitor-firebase/authentication": "^8.6.0",
+    "@capacitor-firebase/crashlytics": "^8.6.0",
+    "@capacitor-firebase/messaging": "^8.6.0",
+    "@capacitor/android": "^8.6.0",
+    "@capacitor/app": "^8.1.2",
+    "@capacitor/core": "^8.6.0",
+    "@capacitor/file-transfer": "^2.0.6",
+    "@capacitor/filesystem": "^8.1.5",
+    "@capacitor/haptics": "^8.0.2",
+    "@capacitor/share": "^8.0.3",
+    "@capacitor/status-bar": "^8.0.4",
+    "@capawesome/capacitor-app-review": "^8.1.0",
+    "@capawesome/capacitor-app-update": "^8.1.1",
+    "@capgo/native-purchases": "^8.9.6",
+    "firebase": "^12.19.0",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "react-router-dom": "6.30.6",
     "three": "0.180.0"
   },
   "devDependencies": {
+    "@capacitor/cli": "^8.6.0",
     "@types/react": "18.3.12",
     "@types/react-dom": "18.3.1",
     "@types/three": "0.180.0",

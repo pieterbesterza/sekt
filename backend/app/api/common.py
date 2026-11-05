@@ -73,7 +73,8 @@ def version_out(v: dict) -> dict:
     return {"number": v["number"], "parent": v.get("parent", 0), "prompt": v.get("prompt", ""),
             "summary": v.get("summary") or [], "duration": plan.total_duration(), "segments": len(plan.segments),
             "aspect": plan.reframe.aspect, "created_at": v.get("created_at"),
-            "preview": media_url("vprev", v["id"], v["uid"]) if v.get("preview_key") else None}
+            "preview": media_url("vprev", v["id"], v["uid"]) if v.get("preview_key") else None,
+            "poster": media_url("vposter", v["id"], v["uid"]) if v.get("preview_key") else None}
 
 
 def export_out(e: dict, project_name: str = "") -> dict:

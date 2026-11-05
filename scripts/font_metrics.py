@@ -16,12 +16,14 @@ CHARS = [chr(c) for c in range(0x20, 0x250)] + list("‘’“”–—…€£�
 
 def main() -> None:
     out = {}
-    for path in sorted(FONTS.glob("Montserrat-*.ttf")):
+    display = {"Anton-Regular": "Anton", "BebasNeue-Regular": "Bebas", "DMSerifDisplay-Regular": "DMSerif",
+               "PermanentMarker-Regular": "Marker"}
+    for path in [*sorted(FONTS.glob("Montserrat-*.ttf")), *(FONTS / f"{n}.ttf" for n in display)]:
         f = TTFont(path)
         upm = f["head"].unitsPerEm
         cmap, hmtx = f.getBestCmap(), f["hmtx"]
         widths = {ch: round(hmtx[cmap[ord(ch)]][0] / upm, 4) for ch in CHARS if ord(ch) in cmap}
-        out[path.stem.split("-", 1)[1]] = widths  # "Montserrat-ExtraBold" -> "ExtraBold"
+        out[display.get(path.stem) or path.stem.split("-", 1)[1]] = widths  # "Montserrat-ExtraBold" -> "ExtraBold"
     (FONTS / "metrics.json").write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
     print(f"{len(out)} fonts, {sum(len(w) for w in out.values())} glyphs -> {FONTS / 'metrics.json'}")
     # icon names -> codepoints, only those the bundled Material Icons font really contains

@@ -27,3 +27,4 @@ firebase.json
 /.impeccable/questions/
 /.taste-skill/
 .playwright-cli/
+frontend/dist-android/

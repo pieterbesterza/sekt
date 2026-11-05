@@ -1,16 +1,18 @@
 """Plan -> ffmpeg argument list. Pure function: no I/O, no shell strings, fully testable."""
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from statistics import median
 
 from ..media.ffmpeg import TONEMAP
 from ..plan.footage import FootageIndex
-from ..plan.schema import EditPlan, Segment, output_size
+from ..plan.schema import CARD, EditPlan, Overlay, Segment, output_size
 
 XFADE = {"crossfade": "fade", "dip_black": "fadeblack", "dip_white": "fadewhite", "slide": "slideleft",
-         "wipe": "wipeleft", "zoom": "zoomin"}
+         "wipe": "wipeleft", "zoom": "zoomin", "whip": "smoothleft", "flash": "fadewhite", "slide_up": "slideup",
+         "blur": "hblur", "pixelize": "pixelize", "circle": "circleopen", "squeeze": "squeezeh"}
 FMT_A = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
 SPEECH_LUFS = -20.0  # talking clips are levelled to this before the mix (the final loudness pass sets the output)
 
@@ -18,7 +20,7 @@ SPEECH_LUFS = -20.0  # talking clips are levelled to this before the mix (the fi
 @dataclass
 class Source:
     path: Path
-    kind: str  # video | image | audio
+    kind: str  # video | image | audio | card
     width: int
     height: int
     has_audio: bool
@@ -41,6 +43,10 @@ class RenderSpec:
     badge_path: Path | None = None  # the "Made with SEKT" mark on free-plan renders (paid plans render without it)
     # segment id -> that segment rendered on its own at the output size (exports; see prerender_args)
     prerendered: dict[str, Source] = field(default_factory=dict)
+    # graphics laid over the picture, under the text: (start seconds, x, y, transparent video)
+    elements: list[tuple[float, int, int, Path]] = field(default_factory=list)
+    overlay_masks: dict[str, Path] = field(default_factory=dict)  # overlay id -> rounded-corner mask
+    sfx: list[tuple[float, Path, float]] = field(default_factory=list)  # (start, sound file, volume)
 
 
 @dataclass
@@ -52,7 +58,7 @@ class BuiltCommand:
 
 
 def output_dims(plan: EditPlan, index: FootageIndex, short_side: int, aspect_override: str | None = None) -> tuple[int, int]:
-    first = index.assets.get(plan.segments[0].asset_id) if plan.segments else None
+    first = next((index.assets[s.asset_id] for s in plan.segments if s.asset_id in index.assets), None)
     src_aspect = first.aspect if first else 16 / 9
     p = plan
     if aspect_override:
@@ -66,6 +72,15 @@ def subject_center(index: FootageIndex, seg: Segment) -> tuple[float, float]:
     a = index.assets.get(seg.asset_id)
     if not a:
         return 0.5, 0.5
+    # the people tracks (YuNet: faces at any angle) win over the older per-shot face guess: the person on screen
+    # longest in this clip, at the median of their head positions
+    best: list[list[float]] = []
+    for person in a.people or []:
+        pts = [pt for tr in person.tracks for pt in tr.pts if seg.start <= pt[0] <= seg.end]
+        if len(pts) > len(best):
+            best = pts
+    if len(best) >= 3:
+        return median(pt[1] for pt in best), median(pt[2] for pt in best)
     xs = [sh.face_x for sh in a.shots_in(seg.start, seg.end) if sh.face_x is not None and sh.faces > 0.2]
     ys = [sh.face_y for sh in a.shots_in(seg.start, seg.end) if sh.face_y is not None and sh.faces > 0.2]
     return (median(xs) if xs else 0.5), (median(ys) if ys else 0.45)
@@ -155,31 +170,83 @@ def _frame(src: Source, W: int, H: int, mode: str, fx: float, fy: float, tag: st
     return f"{crop},scale={W}:{H}:flags=lanczos"
 
 
+def _track_at(points: list[tuple[float, float]], t: float) -> float:
+    """track_expr's value at time t, in Python."""
+    pts = sorted(points)
+    if t <= pts[0][0]:
+        return pts[0][1]
+    for (t0, x0), (t1, x1) in zip(pts, pts[1:]):
+        if t < t1:
+            return x0 + (x1 - x0) * (t - t0) / max(1e-3, t1 - t0)
+    return pts[-1][1]
+
+
+def frame_point(src: Source, W: int, H: int, mode: str, fx: float, fy: float, nx: float, ny: float, t: float = 0.0,
+                track: list[tuple[float, float]] | None = None, zoom: float = 1.0) -> tuple[float, float, float]:
+    """Where a point of the source frame (nx, ny in 0..1) lands in the WxH output, and output pixels per source
+    pixel: the same crop and scale `_frame` builds, worked out in Python (name tags that follow a head use it).
+    t is seconds into the segment's output (for a tracked crop)."""
+    iw, ih = float(src.width or W), float(src.height or H)
+    R = W / H
+    sa = iw / ih
+    px, py = nx * iw, ny * ih
+    if zoom > 1.001 and mode != "fit":
+        if mode == "center":
+            fx, fy = 0.5, 0.5
+        cw, ch = (ih * R, ih) if sa > R else (iw, iw / R)
+        ow, oh = cw / zoom, ch / zoom
+        x = _track_at(track, t) if (track and mode == "subject") else fx
+        y_bias = 0.5 if mode == "center" else 0.42
+        cx0 = max(0.0, min(iw - ow, x * iw - ow / 2))
+        cy0 = max(0.0, min(ih - oh, fy * ih - oh * y_bias))
+        k = W / ow
+        return (px - cx0) * k, (py - cy0) * k, k
+    if abs(sa - R) < 0.02:
+        return px * W / iw, py * H / ih, W / iw
+    if mode == "fit":
+        k = min(W / iw, H / ih)
+        return (W - iw * k) / 2 + px * k, (H - ih * k) / 2 + py * k, k
+    if mode == "center":
+        fx, fy = 0.5, 0.5
+    if sa > R:  # sides cropped
+        ow = ih * R
+        x = _track_at(track, t) if (track and mode == "subject") else fx
+        cx0 = max(0.0, min(iw - ow, x * iw - ow / 2))
+        k = H / ih
+        return (px - cx0) * k, py * k, k
+    oh = iw / R  # top and bottom cropped
+    cy0 = max(0.0, min(ih - oh, fy * ih - oh * 0.42))
+    k = W / iw
+    return px * k, (py - cy0) * k, k
+
+
+COLOR_PRESETS = {
+    "natural": ["eq=contrast=1.04:saturation=1.06"],
+    "warm": ["colorbalance=rs=0.06:gs=0.01:bs=-0.07:rm=0.05:gm=0.0:bm=-0.06:rh=0.03:bh=-0.04", "eq=saturation=1.08"],
+    "cool": ["colorbalance=rs=-0.06:bs=0.07:rm=-0.04:bm=0.06:rh=-0.02:bh=0.03", "eq=saturation=1.02"],
+    "bw": ["hue=s=0", "eq=contrast=1.12"],
+    "film": ["colorbalance=rs=-0.03:gs=0.0:bs=0.05:rh=0.05:gh=0.01:bh=-0.04",
+             "eq=contrast=1.06:saturation=0.85:gamma=1.02", "vignette=PI/7"],
+    "punchy": ["eq=contrast=1.14:saturation=1.32", "unsharp=5:5:0.4"],
+    "golden": ["colorbalance=rs=0.09:gs=0.03:bs=-0.1:rm=0.07:gm=0.02:bm=-0.08:rh=0.05:bh=-0.05",
+               "eq=brightness=0.02:saturation=1.12"],
+    "moody": ["colorbalance=rs=-0.02:bs=0.06:rm=0.02:bm=-0.02", "eq=brightness=-0.03:contrast=1.12:saturation=0.82",
+              "vignette=PI/6"],
+    # blockbuster look: teal shadows, warm highlights; kept light in the midtones, where skin sits
+    "teal_orange": ["colorbalance=rs=-0.09:gs=0.0:bs=0.09:rm=-0.01:bm=0.01:rh=0.06:gh=0.02:bh=-0.06",
+                    "eq=contrast=1.08:saturation=1.06"],
+    # faded film: lifted blacks and a warm cast. curves=preset=vintage turned faces purple, so this is built by hand
+    "vintage": ["curves=r='0/0.06 0.5/0.52 1/0.96':g='0/0.05 0.5/0.5 1/0.94':b='0/0.09 0.5/0.47 1/0.86'",
+                "eq=saturation=0.82", "vignette=PI/7"],
+    # bold colour that leaves skin tones alone
+    "vibrant": ["vibrance=intensity=0.45", "eq=contrast=1.06:saturation=1.08"],
+}
+
+
 def color_filter(plan: EditPlan) -> str:
     c = plan.color
     parts: list[str] = []
-    presets = {
-        "natural": ["eq=contrast=1.04:saturation=1.06"],
-        "warm": ["colorbalance=rs=0.06:gs=0.01:bs=-0.07:rm=0.05:gm=0.0:bm=-0.06:rh=0.03:bh=-0.04",
-                 "eq=saturation=1.08"],
-        "cool": ["colorbalance=rs=-0.06:bs=0.07:rm=-0.04:bm=0.06:rh=-0.02:bh=0.03", "eq=saturation=1.02"],
-        "bw": ["hue=s=0", "eq=contrast=1.12"],
-        "film": ["colorbalance=rs=-0.03:gs=0.0:bs=0.05:rh=0.05:gh=0.01:bh=-0.04",
-                 "eq=contrast=1.06:saturation=0.85:gamma=1.02", "vignette=PI/5"],
-        "punchy": ["eq=contrast=1.14:saturation=1.32", "unsharp=5:5:0.4"],
-        "golden": ["colorbalance=rs=0.09:gs=0.03:bs=-0.1:rm=0.07:gm=0.02:bm=-0.08:rh=0.05:bh=-0.05",
-                   "eq=brightness=0.02:saturation=1.12"],
-        "moody": ["colorbalance=rs=-0.02:bs=0.06:rm=0.02:bm=-0.02", "eq=brightness=-0.04:contrast=1.14:saturation=0.8",
-                  "vignette=PI/4"],
-        # blockbuster look: teal shadows, warm skin and highlights
-        "teal_orange": ["colorbalance=rs=-0.10:gs=0.0:bs=0.10:rm=-0.02:bm=0.02:rh=0.10:gh=0.03:bh=-0.10",
-                        "eq=contrast=1.10:saturation=1.12"],
-        # faded film: lifted blacks, softer colour, warm cast
-        "vintage": ["curves=preset=vintage", "eq=contrast=0.94:saturation=0.82:brightness=0.02", "vignette=PI/5"],
-        # bold colour that leaves skin tones alone
-        "vibrant": ["vibrance=intensity=0.45", "eq=contrast=1.06:saturation=1.08"],
-    }
-    parts.extend(presets.get(c.preset, []))
+    parts.extend(COLOR_PRESETS.get(c.preset, []))
     if abs(c.warmth) > 1e-3:
         w = c.warmth * 0.12
         parts.append(f"colorbalance=rs={w:.3f}:bs={-w:.3f}:rm={w * 0.8:.3f}:bm={-w * 0.8:.3f}")
@@ -188,11 +255,45 @@ def color_filter(plan: EditPlan) -> str:
     return ",".join(parts)
 
 
+def card_input(seg: Segment, W: int, H: int, fps: int) -> list[str]:
+    """A generated background: one colour, or a slowly moving gradient (two colours)."""
+    cols = (seg.bg or "#0B0B0C").split(",")
+    if len(cols) >= 2:
+        src = f"gradients=s={W}x{H}:c0={cols[0]}:c1={cols[1]}:n=2:speed=0.008:r={fps}:d={seg.duration:.3f}"
+    else:
+        src = f"color=c={cols[0]}:s={W}x{H}:r={fps}:d={seg.duration:.3f}"
+    return ["-f", "lavfi", "-i", src]
+
+
+def overlay_geometry(ov: Overlay, W: int, H: int) -> tuple[int, int, int, int]:
+    """(x, y, width, height) of a b-roll layer in the frame. On vertical video the lower corners stay above the
+    platform buttons."""
+    vertical = H > W
+    even = lambda v: int(v) // 2 * 2  # noqa: E731
+    if ov.layout == "full":
+        return 0, 0, W, H
+    if ov.layout in ("top", "bottom"):
+        return 0, 0 if ov.layout == "top" else H - even(H / 2), W, even(H / 2)
+    if ov.layout in ("left", "right"):
+        return 0 if ov.layout == "left" else W - even(W / 2), 0, even(W / 2), H
+    w = even(W * ov.size)
+    h = even(w * (5 / 4 if vertical else 9 / 16))
+    if ov.layout == "card":
+        h = even(w * 3 / 4)
+        return (W - w) // 2, even(H * .3 - h / 2), w, h
+    mx, my = int(W * .04), int(H * (.07 if vertical else .05))
+    low = int(H * (.24 if vertical else .06))
+    x = mx if ov.layout.endswith("l") else W - w - mx
+    y = my if ov.layout in ("pip_tl", "pip_tr") else H - h - low
+    return x, y, w, h
+
+
 def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec: RenderSpec,
           out_path: Path) -> BuiltCommand:
     if not plan.segments:
         raise ValueError("the edit is empty")
     W, H = output_dims(plan, index, spec.short_side, spec.aspect_override)
+    sources = {**sources, CARD: Source(path=Path("card"), kind="card", width=W, height=H, has_audio=False)}
     fps = spec.fps
     args: list[str] = []
     graph: list[str] = []
@@ -202,6 +303,8 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
         src = spec.prerendered.get(seg.id) or sources[seg.asset_id]
         if seg.id in spec.prerendered:
             args += ["-threads", "2", "-i", str(src.path)]
+        elif src.kind == "card":
+            args += card_input(seg, W, H, fps)
         elif src.kind == "image":
             args += ["-loop", "1", "-framerate", str(fps), "-t", f"{seg.duration:.3f}", "-i", str(src.path)]
         else:
@@ -230,31 +333,29 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
         else:
             graph.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={dur:.3f},{FMT_A}[a{i}]")
 
-    td = plan.effective_transition()
     total = plan.total_duration()
+    cuts = [plan.cut_into(i) for i in range(n)]
     if n == 1:
         graph.append("[v0]null[vj]")
         graph.append("[a0]anull[aj]")
-    elif td <= 0:
+    elif all(ov <= 0 for _k, ov in cuts):
         graph.append("".join(f"[v{i}][a{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=1[vj][aj]")
     else:
-        kind = XFADE[plan.transition.type]
-        prev_v, prev_a, offset = "v0", "a0", 0.0
+        prev_v, prev_a, length = "v0", "a0", plan.segments[0].duration
         for i in range(1, n):
-            offset += plan.segments[i - 1].duration - td
+            kind, ov = cuts[i]
             out_v, out_a = ("vj", "aj") if i == n - 1 else (f"xv{i}", f"xa{i}")
-            graph.append(f"[{prev_v}][v{i}]xfade=transition={kind}:duration={td:.3f}:offset={offset:.3f}[{out_v}]")
-            graph.append(f"[{prev_a}][a{i}]acrossfade=d={td:.3f}:c1=tri:c2=tri[{out_a}]")
+            if ov <= 0:  # a straight cut in a video that also has transitions
+                graph.append(f"[{prev_v}][v{i}]concat=n=2:v=1:a=0,fps={fps}[{out_v}]")
+                graph.append(f"[{prev_a}][a{i}]concat=n=2:v=0:a=1[{out_a}]")
+            else:
+                graph.append(f"[{prev_v}][v{i}]xfade=transition={XFADE[kind]}:duration={ov:.3f}:"
+                             f"offset={length - ov:.3f}[{out_v}]")
+                graph.append(f"[{prev_a}][a{i}]acrossfade=d={ov:.3f}:c1=tri:c2=tri[{out_a}]")
+            length += plan.segments[i].duration - ov
             prev_v, prev_a = out_v, out_a
 
-    # ---- video finishing: colour, captions/titles, gentle fade out
-    post = []
-    cf = color_filter(plan)
-    if cf:
-        post.append(cf)
-    if spec.ass_path:
-        fonts = f":fontsdir='{spec.fonts_dir}'" if spec.fonts_dir else ""
-        post.append(f"ass=filename='{spec.ass_path}'{fonts}")
+    # ---- video finishing: b-roll layers, colour, graphics, captions/titles, gentle fade out
     finish = [f"fade=t=out:st={max(0.0, total - 0.4):.3f}:d=0.4", "format=yuv420p"]
     wm = plan.watermark
     # overlays after the music input, in this order: the user's logo, then the SEKT badge
@@ -263,12 +364,73 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
     if wm.enabled and spec.logo_path is not None:
         logo_input, next_input = next_input, next_input + 1
     if spec.badge_path is not None:
-        badge_input = next_input
+        badge_input, next_input = next_input, next_input + 1
+    tail_args: list[str] = []  # inputs after the logo and badge: b-roll, its masks, graphics, sound effects
+    extra_audio: list[str] = []
+    cur = "vj"
+    for k, ov in enumerate(plan.overlays):
+        src = sources.get(ov.asset_id)
+        if src is None or ov.start >= total:
+            continue
+        x, y, w, h = overlay_geometry(ov, W, H)
+        inp, next_input = next_input, next_input + 1
+        tail_args += ["-threads", "2", "-ss", f"{ov.src_start:.3f}"]
+        if src.kind == "image":
+            tail_args = tail_args[:-2] + ["-loop", "1", "-framerate", str(fps), "-t", f"{ov.duration:.3f}"]
+        else:
+            tail_args += ["-t", f"{ov.src_end - ov.src_start:.3f}"]
+        tail_args += ["-i", str(src.path)]
+        fx, fy = subject_center(index, Segment(id="_", asset_id=ov.asset_id, start=ov.src_start, end=ov.src_end))
+        chain = ["setpts=PTS-STARTPTS"]
+        if abs(ov.speed - 1) > 1e-3:
+            chain.append(f"setpts=PTS/{ov.speed:.4f}")
+        chain.append(_frame(src, w, h, "subject", fx, fy, f"o{k}"))
+        if src.hdr:
+            chain.append(TONEMAP)
+        chain += [f"fps={fps}", f"trim=duration={ov.duration:.3f}", "setpts=PTS-STARTPTS", "format=yuva420p"]
+        mask = spec.overlay_masks.get(ov.id)
+        if mask:
+            mi, next_input = next_input, next_input + 1
+            tail_args += ["-loop", "1", "-framerate", str(fps), "-t", f"{ov.duration:.3f}", "-i", str(mask)]
+            graph.append(f"[{inp}:v]" + ",".join(chain) + f"[ob{k}]")
+            graph.append(f"[{mi}:v]format=gray,scale={w}:{h}[om{k}]")
+            graph.append(f"[ob{k}][om{k}]alphamerge[oc{k}]")
+            pre = f"[oc{k}]"
+        else:
+            graph.append(f"[{inp}:v]" + ",".join(chain) + f"[oc{k}]")
+            pre = f"[oc{k}]"
+        fade = min(.15, ov.duration / 3)
+        graph.append(f"{pre}fade=t=in:st=0:d={fade:.3f}:alpha=1,"
+                     f"fade=t=out:st={max(0.0, ov.duration - fade):.3f}:d={fade:.3f}:alpha=1,"
+                     f"setpts=PTS+{ov.start:.3f}/TB[oo{k}]")
+        graph.append(f"[{cur}][oo{k}]overlay={x}:{y}:eof_action=pass[ol{k}]")
+        cur = f"ol{k}"
+        if ov.volume > 0 and src.has_audio:
+            ms = int(ov.start * 1000)
+            graph.append(f"[{inp}:a]asetpts=PTS-STARTPTS,{FMT_A},volume={ov.volume:.3f},"
+                         f"atrim=duration={ov.duration:.3f},adelay={ms}|{ms}[oa{k}]")
+            extra_audio.append(f"[oa{k}]")
+    post = []
+    cf = color_filter(plan)
+    if cf:
+        post.append(cf)
+    post += finish_filters(plan)
+    if post:
+        graph.append(f"[{cur}]" + ",".join(post) + "[vgr]")
+        cur = "vgr"
+    for k, (start, ex, ey, path) in enumerate(spec.elements):
+        inp, next_input = next_input, next_input + 1
+        tail_args += ["-i", str(path)]
+        graph.append(f"[{inp}:v]setpts=PTS+{start:.3f}/TB[eo{k}]")
+        graph.append(f"[{cur}][eo{k}]overlay={ex}:{ey}:eof_action=pass:alpha=premultiplied[el{k}]")
+        cur = f"el{k}"
+    if spec.ass_path:
+        fonts = f":fontsdir='{spec.fonts_dir}'" if spec.fonts_dir else ""
+        graph.append(f"[{cur}]ass=filename='{spec.ass_path}'{fonts}[vtx]")
+        cur = "vtx"
     if logo_input is None and badge_input is None:
-        graph.append("[vj]" + ",".join(post + finish) + "[vout]")
+        graph.append(f"[{cur}]" + ",".join(finish) + "[vout]")
     else:
-        graph.append("[vj]" + (",".join(post) if post else "null") + "[vpre]")
-        cur = "vpre"
         if logo_input is not None:
             lw = int(min(W, H) * {"s": 0.16, "m": 0.22, "l": 0.30}[wm.size]) // 2 * 2
             mx, my = int(W * 0.04), int(H * (0.05 if H > W else 0.05))
@@ -311,10 +473,22 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
         else:
             graph.append("[sp][mus]amix=inputs=2:duration=first:normalize=0[mix]")
         final_a = "mix"
+    for k, (start, path, volume) in enumerate(spec.sfx):
+        if start >= total:
+            continue
+        inp, next_input = next_input, next_input + 1
+        tail_args += ["-i", str(path)]
+        ms = int(start * 1000)
+        graph.append(f"[{inp}:a]{FMT_A},volume={volume:.3f},adelay={ms}|{ms}[sx{k}]")
+        extra_audio.append(f"[sx{k}]")
+    if extra_audio:
+        graph.append(f"[{final_a}]" + "".join(extra_audio)
+                     + f"amix=inputs={len(extra_audio) + 1}:duration=first:normalize=0[fx]")
+        final_a = "fx"
     tail = []
     # loudnorm on pure digital silence divides by zero loudness and hands the encoder NaNs (the render then fails):
     # only normalise when there is sound to normalise
-    has_sound = spec.music_path is not None or any(
+    has_sound = spec.music_path is not None or bool(extra_audio) or any(
         (spec.prerendered.get(s.id) or sources[s.asset_id]).has_audio and not s.muted and s.volume > 0 for s in plan.segments
         if (spec.prerendered.get(s.id) or sources[s.asset_id]).kind == "video")
     if plan.audio.normalize and has_sound:
@@ -334,6 +508,7 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
         args += ["-loop", "1", "-i", str(spec.logo_path)]
     if badge_input is not None:
         args += ["-loop", "1", "-i", str(spec.badge_path)]
+    args += tail_args
     args += ["-filter_complex", ";".join(graph), "-map", "[vout]", "-map", "[aout]", *venc,
              "-pix_fmt", "yuv420p", "-r", str(fps), *aenc, "-ar", "48000", "-t", f"{total:.3f}",
              "-movflags", "+faststart", str(out_path)]
@@ -346,6 +521,9 @@ def segment_video_chain(plan: EditPlan, index: FootageIndex, seg: Segment, src: 
     fps, dur = spec.fps, seg.duration
     fx, fy = subject_center(index, seg)
     chain: list[str] = []
+    if src.kind == "card":
+        return ["setpts=PTS-STARTPTS", *clip_filters(seg, W, H, fps, spec.quality), f"fps={fps}", "setsar=1",
+                "format=yuv420p", f"trim=duration={dur:.3f}", "setpts=PTS-STARTPTS", f"fps={fps}"]
     if seg.id in spec.stab_paths:
         chain.append(f"vidstabtransform=input='{spec.stab_paths[seg.id]}':smoothing=18:zoom=4:optzoom=0")
     chain.append("setpts=PTS-STARTPTS")
@@ -364,10 +542,97 @@ def segment_video_chain(plan: EditPlan, index: FootageIndex, seg: Segment, src: 
                             punch_zooms(plan, index).get(seg.id, 1.0)))
         if src.hdr:
             chain.append(TONEMAP)
+        if seg.hold > 0:  # freeze-frame: repeat the last frame, with a camera-flash as the picture stops
+            p0 = seg.play_duration
+            chain.append(f"tpad=stop_mode=clone:stop_duration={seg.hold:.3f}")
+            chain.append(f"eq=brightness='0.32*gte(t,{p0:.3f})*max(0,1-(t-{p0:.3f})/0.28)':"
+                         f"saturation='1-0.25*gte(t,{p0:.3f})':eval=frame")
+    chain += clip_filters(seg, W, H, fps, spec.quality)
     # fps again after the timestamp reset: xfade needs a declared constant frame rate on every input
     chain += [f"fps={fps}", "setsar=1", "format=yuv420p", f"trim=duration={dur:.3f}", "setpts=PTS-STARTPTS",
               f"fps={fps}"]
     return chain
+
+
+def motion_filter(seg: Segment, W: int, H: int, fps: int, quality: str) -> str | None:
+    """A camera move inside one clip, as a sub-pixel warp of the finished frame. `in` counts frames; the expressions
+    describe the window of the picture that fills the screen at that frame."""
+    if seg.motion == "none":
+        return None
+    a = seg.motion_amount
+    frames = max(1, int(round(seg.duration * fps)))
+    p = f"(in/{frames})"
+    cx, cy, z = f"{W / 2}", f"{H / 2}", "1"
+    if seg.motion == "push_in":
+        z = f"(1+{0.14 * a:.4f}*{p})"
+    elif seg.motion == "pull_out":
+        z = f"(1+{0.14 * a:.4f}*(1-{p}))"
+    elif seg.motion in ("pan_left", "pan_right", "tilt_up", "tilt_down"):
+        z = f"{1 + 0.12 * a:.4f}"
+        room = 0.05 * a
+        sign = 1 if seg.motion in ("pan_left", "tilt_up") else -1
+        if seg.motion.startswith("pan"):
+            cx = f"({W / 2}+{W * room * sign:.2f}*(1-2*{p}))"
+        else:
+            cy = f"({H / 2}+{H * room * sign:.2f}*(1-2*{p}))"
+    elif seg.motion == "shake":
+        z = f"{1 + 0.06 * a:.4f}"
+        cx = f"({W / 2}+{W * 0.012 * a:.2f}*sin(in*1.9)+{W * 0.006 * a:.2f}*sin(in*3.1))"
+        cy = f"({H / 2}+{H * 0.008 * a:.2f}*sin(in*2.3+1))"
+    elif seg.motion == "pulse":
+        z = f"(1+{0.05 * a:.4f}*abs(sin(in*{math.pi / fps * 2:.5f})))"
+    x0, x1 = f"{cx}-{W / 2}/{z}", f"{cx}+{W / 2}/{z}"
+    y0, y1 = f"{cy}-{H / 2}/{z}", f"{cy}+{H / 2}/{z}"
+    interp = "cubic" if quality == "export" else "linear"
+    return (f"perspective=x0='{x0}':y0='{y0}':x1='{x1}':y1='{y0}':x2='{x0}':y2='{y1}':x3='{x1}':y3='{y1}':"
+            f"interpolation={interp}:eval=frame")
+
+
+FX = {"bw": "hue=s=0", "sepia": "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131",
+      "grain": "noise=alls=12:allf=t", "mirror": "hflip", "flip": "vflip", "invert": "negate",
+      "vignette": "vignette=PI/6", "sharpen": "unsharp=5:5:0.7",
+      "flash_in": "eq=brightness='0.6*max(0,1-t/0.22)':eval=frame"}
+
+
+def clip_filters(seg: Segment, W: int, H: int, fps: int, quality: str) -> list[str]:
+    """One clip's own look, camera move and effects, on the finished WxH picture."""
+    out: list[str] = []
+    if seg.look and seg.look != "none":
+        out += COLOR_PRESETS.get(seg.look, [])
+    mv = motion_filter(seg, W, H, fps, quality)
+    if mv:
+        out.append(mv)
+    shift = max(2, W // 160)
+    for fx in seg.fx:
+        if fx in FX:
+            out.append(FX[fx])
+        elif fx == "blur":
+            out.append(f"gblur=sigma={W * 0.012:.1f}")
+        elif fx == "pixelate":
+            out.append(f"scale={max(8, W // 28)}:-2:flags=neighbor,scale={W}:{H}:flags=neighbor")
+        elif fx == "rgb_split":
+            out.append(f"rgbashift=rh={-shift}:bh={shift}")
+        elif fx == "glitch":
+            out += [f"rgbashift=rh={-shift * 3}:gv={shift}:bh={shift * 3}", "noise=alls=18:allf=t"]
+        elif fx == "vhs":
+            out += ["eq=saturation=1.3:contrast=0.94:brightness=0.02", f"rgbashift=rh={shift}:bh={-shift}",
+                    "gblur=sigma=0.7", "noise=alls=14:allf=t"]
+    return out
+
+
+def finish_filters(plan: EditPlan) -> list[str]:
+    f = plan.finish
+    out: list[str] = []
+    if f.sharpen > 0:
+        out.append(f"unsharp=5:5:{f.sharpen * 1.2:.2f}")
+    if f.vignette > 0:
+        out.append(f"vignette=angle=PI/{8 - 4 * f.vignette:.2f}")
+    if f.grain > 0:
+        out.append(f"noise=alls={int(6 + 22 * f.grain)}:allf=t")
+    if f.letterbox > 0:
+        out.append(f"drawbox=x=0:y=0:w=iw:h=ih*{f.letterbox:.3f}:color=black:t=fill")
+        out.append(f"drawbox=x=0:y=ih*{1 - f.letterbox:.3f}:w=iw:h=ih*{f.letterbox:.3f}:color=black:t=fill")
+    return out
 
 
 def segment_audio_chain(seg: Segment, src: Source, gain_db: float = 0.0) -> list[str]:
@@ -382,7 +647,7 @@ def segment_audio_chain(seg: Segment, src: Source, gain_db: float = 0.0) -> list
         achain.append(f"volume={seg.volume:.3f}")
     achain += [FMT_A, "apad", f"atrim=duration={dur:.3f}", "asetpts=PTS-STARTPTS"]
     # 15ms fades at each cut so jump cuts don't click
-    achain += ["afade=t=in:d=0.015", f"afade=t=out:st={max(0.0, dur - 0.015):.3f}:d=0.015"]
+    achain += ["afade=t=in:d=0.015", f"afade=t=out:st={max(0.0, seg.play_duration - 0.015):.3f}:d=0.015"]
     return achain
 
 

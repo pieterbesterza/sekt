@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { Suspense, createContext, lazy, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { api } from "./api";
 import { Icon } from "./components/Icon";
@@ -9,29 +9,35 @@ import { auth, logOut, onAuth, redirectResult } from "./firebase";
 import { cookieChoice, initConsent, onCookieChoice, setCookieChoice } from "./consent";
 
 initConsent();
-import Admin from "./pages/Admin";
 import AuthPage from "./pages/Auth";
 import Dashboard from "./pages/Dashboard";
 import Editor from "./pages/Editor";
-import Landing from "./pages/Landing";
-import { LegalPage, ReportPage, TakedownPage } from "./pages/Legal";
 import NotFound from "./pages/NotFound";
 import Pricing from "./pages/Pricing";
 import WalletPage, { WalletChip } from "./wallet/Wallet";
 import Support from "./pages/Support";
 import Settings from "./pages/Settings";
-import Status from "./pages/Status";
-import Watch from "./pages/Watch";
 import { VerifyEmail, Welcome } from "./pages/Onboarding";
-import UseCase from "./pages/UseCase";
-import Creators from "./pages/Creators";
 import { claimReferral } from "./referral";
+import { UPDATE_EVENT, checkForUpdate, initApp, initCrashReports, initPush, installUpdate, isApp } from "./native";
+import { AppShell, SharedClips } from "./components/AppShell";
+
+// pages most people (and the whole Android app) never open load on demand, so starting up stays quick
+const Admin = lazy(() => import("./pages/Admin"));
+const Landing = lazy(() => import("./pages/Landing"));
+const LegalPage = lazy(() => import("./pages/Legal").then((m) => ({ default: m.LegalPage })));
+const ReportPage = lazy(() => import("./pages/Legal").then((m) => ({ default: m.ReportPage })));
+const TakedownPage = lazy(() => import("./pages/Legal").then((m) => ({ default: m.TakedownPage })));
+const Status = lazy(() => import("./pages/Status"));
+const Watch = lazy(() => import("./pages/Watch"));
+const UseCase = lazy(() => import("./pages/UseCase"));
+const Creators = lazy(() => import("./pages/Creators"));
 
 export type Me = {
   id: string; email: string; name: string; email_verified: boolean; is_admin: boolean; suspended: boolean;
   consent_ok: boolean; terms_version: string; privacy_version: string; require_verified: boolean;
   verify_mode: "code" | "link"; plan: string;
-  settings: { model: string };
+  settings: { model: string; tutorial?: "active" | "done" | "skipped" | null };
   ai_available: boolean; can_checkout: boolean;
   credits: { plan: number; free: number; topup: number; total: number; allowance: number; capacity: number; signup?: string | null } | null;
 };
@@ -103,6 +109,12 @@ export default function App() {
   }, [gateNow, toast, reloadMe]);
   // a page that sent someone to sign up (the creator program) gets them back once the account is set up
   const navigate = useNavigate();
+  // Android: hardware back button (registered once; reads the current page at press time)
+  useEffect(() => {
+    initApp(() => navigate(-1), () => ["/", "/login"].includes(window.location.pathname), (path) => navigate(path));
+  }, [navigate]);
+  useEffect(() => { initCrashReports(me?.id); }, [me?.id]);
+  useEffect(() => { if (gateNow === "in") initPush((pid) => navigate(`/p/${pid}`)); }, [gateNow, navigate]);
   useEffect(() => {
     if (gateNow !== "in") return;
     try {
@@ -119,8 +131,9 @@ export default function App() {
   return (
     <AppCtx.Provider value={{ me, models, signedIn, reloadMe, setMe, toast }}>
       <Aurora />
+      <Suspense fallback={<div className="boot"><Logo size={40} /></div>}>
       <Routes>
-        <Route path="/" element={gate === "in" ? <Shell><Dashboard view="home" /></Shell> : gate === "out" ? <Landing /> : app(null)} />
+        <Route path="/" element={gate === "in" ? <Shell><Dashboard view="home" /></Shell> : gate === "out" ? (isApp ? <Navigate to="/login" replace /> : <Landing />) : app(null)} />
         <Route path="/login" element={gate === "out" ? <AuthPage mode="login" /> : <Navigate to="/" replace />} />
         <Route path="/signup" element={gate === "out" ? <AuthPage mode="signup" /> : <Navigate to="/" replace />} />
         <Route path="/reset" element={<AuthPage mode="reset" />} />
@@ -137,6 +150,7 @@ export default function App() {
         <Route path="/legal/privacy" element={<Public><LegalPage doc="privacy" /></Public>} />
         <Route path="/legal/acceptable-use" element={<Public><LegalPage doc="aup" /></Public>} />
         <Route path="/legal/cookies" element={<Public><LegalPage doc="cookies" /></Public>} />
+        <Route path="/delete-account" element={<Public><LegalPage doc="deletion" /></Public>} />
         <Route path="/legal/takedown" element={<Public><TakedownPage /></Public>} />
         <Route path="/report" element={<Public><ReportPage /></Public>} />
         <Route path="/status" element={<Public><Status /></Public>} />
@@ -145,8 +159,12 @@ export default function App() {
         <Route path="/creators" element={<Creators />} />
         <Route path="*" element={<Public><NotFound /></Public>} />
       </Routes>
+      </Suspense>
+      <OfflineBar />
+      {isApp && <UpdateOffer />}
       <StorageNotice />
       {gate === "in" && <LimitUpsell />}
+      {gate === "in" && isApp && <SharedClips />}
       <div className="toast-wrap" role="status" aria-live="polite">
         {toasts.map((t) => (
           <div key={t.id} className={`glass strong toast ${t.kind === "error" ? "msg error" : ""}`}>
@@ -163,6 +181,17 @@ export default function App() {
 
 function AccountError({ message, retry }: { message: string; retry: () => Promise<Me | null> }) {
   const [busy, setBusy] = useState(false);
+  const online = useOnline();
+  useEffect(() => { if (online) retry(); }, [online, retry]); // back online: try again by itself
+  if (!online) return (
+    <div className="public center-page">
+      <div className="glass strong gate">
+        <Logo size={32} />
+        <h1 style={{ marginTop: 18 }}>You're offline</h1>
+        <p className="muted">SEKT needs the internet to load your projects. It carries on by itself as soon as you're connected again.</p>
+      </div>
+    </div>
+  );
   return (
     <div className="public center-page">
       <div className="glass strong gate">
@@ -184,6 +213,7 @@ function Aurora() {
 }
 
 export function Footer() {
+  if (isApp) return null; // the app's Settings tab has Help, Terms, Privacy and Sign out
   return (
     <footer className="site-footer">
       <div className="row wrap" style={{ gap: 18 }}>
@@ -204,6 +234,16 @@ export function Footer() {
 
 export function Public({ children }: { children: ReactNode }) {
   const { signedIn } = useApp();
+  const nav = useNavigate();
+  if (isApp) return ( // legal pages and the like: a back arrow and the page, no website header or footer
+    <div className="ashell">
+      <header className="appbar">
+        <button className="btn icon ghost" onClick={() => (window.history.length > 1 ? nav(-1) : nav("/"))} aria-label="Back"><Icon name="back" /></button>
+        <Logo size={24} />
+      </header>
+      <main className="amain public-main">{children}</main>
+    </div>
+  );
   return (
     <div className="public">
       <header className="public-nav">
@@ -221,10 +261,48 @@ export function Public({ children }: { children: ReactNode }) {
   );
 }
 
+/** Whether the browser thinks it has a connection, updated live. */
+export function useOnline() {
+  const [online, setOnline] = useState(() => navigator.onLine);
+  useEffect(() => {
+    const on = () => setOnline(true), off = () => setOnline(false);
+    window.addEventListener("online", on);
+    window.addEventListener("offline", off);
+    return () => { window.removeEventListener("online", on); window.removeEventListener("offline", off); };
+  }, []);
+  return online;
+}
+
+/** A newer version is on Google Play: a quiet offer at the bottom, never a blocker (urgent ones install on start). */
+function UpdateOffer() {
+  const [show, setShow] = useState(false);
+  useEffect(() => {
+    const on = () => setShow(true);
+    window.addEventListener(UPDATE_EVENT, on);
+    checkForUpdate();
+    return () => window.removeEventListener(UPDATE_EVENT, on);
+  }, []);
+  if (!show) return null;
+  return (
+    <div className="glass strong update-offer" role="status">
+      <Icon name="sparkles" size={16} /><span className="grow small">A new version of SEKT is ready.</span>
+      <button className="btn sm ghost" onClick={() => setShow(false)}>Later</button>
+      <button className="btn sm primary" onClick={() => installUpdate()}>Update</button>
+    </div>
+  );
+}
+
+/** A slim bar while the connection is gone: uploads pause and resume, edits wait. */
+function OfflineBar() {
+  const online = useOnline();
+  if (online) return null;
+  return <div className="offline-bar" role="status"><Icon name="alert" size={15} /> You're offline. Uploads and edits carry on when you're back.</div>;
+}
+
 function StorageNotice() {
   const [choice, setChoice] = useState(cookieChoice());
   useEffect(() => onCookieChoice(setChoice), []);
-  if (choice) return null;
+  if (choice || isApp) return null; // the app has no ads tag, so only essential storage: nothing to ask
   return (
     <div className="glass strong storage-notice" role="region" aria-label="Cookie notice">
       <span className="small">We use essential storage to keep you signed in. With your OK, we also use Google Ads cookies to see which of our ads work. <Link to="/legal/cookies">Details</Link></span>
@@ -237,6 +315,11 @@ function StorageNotice() {
 }
 
 function Shell({ children }: { children: ReactNode }) {
+  if (isApp) return <AppShell>{children}</AppShell>;
+  return <WebShell>{children}</WebShell>;
+}
+
+function WebShell({ children }: { children: ReactNode }) {
   const { me, toast } = useApp();
   const nav = useNavigate();
   const loc = useLocation();
@@ -261,7 +344,7 @@ function Shell({ children }: { children: ReactNode }) {
         {item("/support", "help", "Support")}
         {me?.is_admin && item("/admin", "layers", "Admin")}
         <div className="spacer" />
-        <SidebarUpsell />
+        {!isApp && <SidebarUpsell />}
         <div className="nav-item" role="button" tabIndex={0} onClick={out} onKeyDown={(e) => e.key === "Enter" && out()} title={me?.email}>
           <Icon name="logout" /> <span className="ellipsis">Sign out · {me?.name}</span>
         </div>

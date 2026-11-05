@@ -4,13 +4,25 @@ import { fmtBytes } from "../api";
 import Modal from "../components/Modal";
 import type { ProjectState } from "./types";
 
-export default function RightsModal({ files, limits, onConfirm, onCancel, music = false }: {
-  files: File[]; limits: ProjectState["limits"]; onConfirm: () => void; onCancel: () => void; music?: boolean;
+export default function RightsModal({ files, limits, onConfirm, onCancel, music = false, reference = false }: {
+  files: { name: string; size: number }[]; limits: ProjectState["limits"]; onConfirm: () => void; onCancel: () => void; music?: boolean; reference?: boolean;
 }) {
   const [own, setOwn] = useState(false);
-  const [people, setPeople] = useState(music);
+  const [people, setPeople] = useState(music || reference);
   const total = files.reduce((n, f) => n + f.size, 0);
   const tooBig = files.filter((f) => f.size > limits.max_upload_mb * 1024 * 1024);
+  if (reference) return (
+    <Modal onClose={onCancel}>
+      <h2>Copy this video's style</h2>
+      <p className="muted small" style={{ marginTop: 6 }}>SEKT measures how it's edited (pace, captions, colour), keeps those notes and deletes the video. None of it appears in your edit.</p>
+      <label className="check" style={{ margin: "12px 0" }}><input type="checkbox" checked={own} onChange={(e) => setOwn(e.target.checked)} /> <span>I'm allowed to upload this video for SEKT to study.</span></label>
+      {tooBig.length > 0 && <div className="err">{tooBig[0].name} is over {limits.max_upload_mb} MB.</div>}
+      <div className="row" style={{ justifyContent: "flex-end", marginTop: 16 }}>
+        <button className="btn ghost" onClick={onCancel}>Cancel</button>
+        <button className="btn primary" disabled={!own || tooBig.length > 0} onClick={onConfirm}>Study this video</button>
+      </div>
+    </Modal>
+  );
   return (
     <Modal onClose={onCancel}>
       <h2>Upload {files.length} {music ? "track" : "file"}{files.length > 1 ? "s" : ""} ({fmtBytes(total)})</h2>

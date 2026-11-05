@@ -1,3 +1,4 @@
+import { askNotifications } from "../native";
 import { useState } from "react";
 import { api } from "../api";
 import { Link } from "react-router-dom";
@@ -22,6 +23,7 @@ export default function ExportModal({ st, jobs, onClose, onChange }: { st: Proje
   const go = async (preset: string, quiet = false) => {
     try {
       await api(`/api/projects/${st.project.id}/export`, { body: { preset } });
+      askNotifications(); // "your video is ready", in case they leave the app while it renders
       try { localStorage.setItem(LAST_KEY, preset); } catch { /* ignore */ }
       setLast(preset);
       if (!quiet) toast("Export started", "ok");
@@ -44,7 +46,7 @@ export default function ExportModal({ st, jobs, onClose, onChange }: { st: Proje
     <Modal onClose={onClose} wide>
       <div className="row" style={{ marginBottom: 4 }}>
         <h2 className="grow">Export v{st.current_version}</h2>
-        <button className="btn sm icon ghost" onClick={onClose}><Icon name="x" /></button>
+        <button className="btn sm icon ghost" onClick={onClose} aria-label="Close"><Icon name="x" /></button>
       </div>
       <div className="muted small" style={{ marginBottom: 16 }}>Full quality H.264 MP4, loudness set to −14 LUFS (what YouTube and TikTok expect). If the shape differs from your edit, I reframe it around the subject.</div>
       {me?.plan === "free" && (
@@ -53,6 +55,20 @@ export default function ExportModal({ st, jobs, onClose, onChange }: { st: Proje
           <Link className="btn sm" to="/pricing">Remove it with Creator</Link>
         </div>
       )}
+      {st.exports.length > 0 && <>{/* above the choices: on a phone, progress below them would be off screen */}
+        <h3 style={{ margin: "0 0 10px" }}>Exports for this project</h3>
+        <div className="exports-list" style={{ marginBottom: 18 }}>
+          {st.exports.map((e: ExportItem) => {
+            const j = progress(e);
+            return (
+              <div key={e.id}>
+                <ExportRow e={e} onWatch={setWatch} onShare={setShare} />
+                {j && <div className={`progress ${j.status === "queued" ? "indeterminate" : ""}`} style={{ margin: "6px 10px 0" }}><i style={{ width: `${j.progress * 100}%` }} /></div>}
+              </div>
+            );
+          })}
+        </div>
+      </>}
       <div className="presets">
         <button className="preset all" onClick={goAll} title="YouTube 16:9, vertical 9:16 (TikTok, Shorts, Reels) and 4:5 for feeds">
           <div className="row" style={{ gap: 4, marginBottom: 10, alignItems: "flex-end" }}>
@@ -73,20 +89,6 @@ export default function ExportModal({ st, jobs, onClose, onChange }: { st: Proje
           );
         })}
       </div>
-      <h3 style={{ margin: "22px 0 10px" }}>Exports for this project</h3>
-      {st.exports.length === 0 ? <div className="small faint">None yet.</div> : (
-        <div className="exports-list">
-          {st.exports.map((e: ExportItem) => {
-            const j = progress(e);
-            return (
-              <div key={e.id}>
-                <ExportRow e={e} onWatch={setWatch} onShare={setShare} />
-                {j && <div className={`progress ${j.status === "queued" ? "indeterminate" : ""}`} style={{ margin: "6px 10px 0" }}><i style={{ width: `${j.progress * 100}%` }} /></div>}
-              </div>
-            );
-          })}
-        </div>
-      )}
       {watch && <WatchModal e={watch} onClose={() => setWatch(null)} />}
       {share && <ShareModal e={share} onClose={() => { setShare(null); onChange(); }} />}
     </Modal>

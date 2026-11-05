@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import re
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -18,7 +19,7 @@ from ..security import client_ip, current_user, limiter
 from ..store import ASSETS, EXPORTS, MESSAGES, PROJECTS, db, new_id, newest, now_iso
 from ..storage import ORIGINAL_PREFIXES, asset_prefix, original_key, storage
 from .account import delete_project_data
-from .common import (active_jobs, asset_out, export_out, job_out, own_asset, own_project, today, user_storage_bytes,
+from .common import (active_jobs, asset_out, media_url, export_out, job_out, own_asset, own_project, today, user_storage_bytes,
                      version_out)
 from .media import local_upload_url
 
@@ -42,6 +43,9 @@ def project_card(p: dict, assets: list[dict] | None = None) -> dict:
         v = services.get_version(p["id"], p["current_version"])
         if v:
             duration = EditPlan.model_validate(v["plan"]).total_duration()
+            poster = (v.get("preview_key") or "").replace(".mp4", ".jpg")
+            if poster and storage.exists(poster):  # the edit itself says more than its first raw clip
+                thumb = media_url("vposter", v["id"], v["uid"])
     return {"id": p["id"], "name": p["name"], "created_at": p["created_at"], "updated_at": p.get("updated_at"),
             "clips": len(assets), "ready": sum(1 for a in assets if a.get("status") == "ready"),
             "analyzing": sum(1 for a in assets if a.get("status") in ("uploading", "uploaded", "analyzing")),
@@ -102,7 +106,7 @@ def get_project(pid: str, u: dict = Depends(current_user)) -> dict:
     thumbs = {a["id"]: asset_out(a)["thumb"] for a in assets}
     names = {a["id"]: a["filename"] for a in assets}
     timeline = [{"id": seg.id, "asset_id": seg.asset_id, "clip": names.get(seg.asset_id, "deleted clip"),
-                 "start": seg.start, "end": seg.end, "speed": seg.speed, "muted": seg.muted, "volume": seg.volume, "note": seg.note,
+                 "start": seg.start, "end": seg.end, "speed": seg.speed, "muted": seg.muted, "volume": seg.volume, "note": seg.note, "hold": seg.hold,
                  "out_start": round(t0, 3), "duration": round(seg.duration, 3), "thumb": thumbs.get(seg.asset_id)}
                 for seg, t0 in plan.timeline()]
     exports = newest(db().query(EXPORTS, project_id=pid))
@@ -117,6 +121,7 @@ def get_project(pid: str, u: dict = Depends(current_user)) -> dict:
         "presets": [{"id": k, **v} for k, v in services.EXPORT_PRESETS.items()],
         "music": [{"id": t["id"], "title": t["title"], "moods": t.get("moods", []), "bpm": t.get("bpm"),
                    "url": f"/api/music/{t['id']}"} for t in music.load()],
+        "reference": bool(p.get("reference")),
         "limits": {"max_upload_mb": lim.max_upload_bytes // 1024**2,
                    "max_asset_minutes": lim.max_asset_seconds / 60,
                    "raw_minutes_per_day": lim.raw_minutes_per_day,
@@ -129,7 +134,7 @@ def project_status(pid: str, u: dict = Depends(current_user)) -> dict:
     """Cheap poll target: active jobs only (the UI reloads the full project when something finishes)."""
     p = own_project(u, pid)
     return {"jobs": [job_out(j) for j in active_jobs(project_id=pid)], "last_job_at": p.get("last_job_at"),
-            "current_version": p.get("current_version", 0)}
+            "current_version": p.get("current_version", 0), "agent_status": p.get("agent_status")}
 
 
 @router.patch("/projects/{pid}")
@@ -154,6 +159,7 @@ class UploadInit(BaseModel):
     size: int = Field(gt=0)
     content_type: str = Field(max_length=100)
     rights_confirmed: bool
+    role: Literal["footage", "reference"] = "footage"  # reference: studied for its style, then deleted
 
 
 @router.post("/projects/{pid}/assets/init")
@@ -184,6 +190,7 @@ def upload_init(pid: str, body: UploadInit, request: Request, u: dict = Depends(
         "width": 0, "height": 0, "fps": 0, "has_audio": False, "flags": [], "created_at": now_iso(),
         "original_key": original_key(u["id"], aid, Path(name).suffix, lim.original_retention_days),
         "rights": {"confirmed": True, "at": now_iso(), "ip": client_ip(request), "terms_version": TERMS_VERSION},
+        "role": body.role,
     })
     db().update(PROJECTS, pid, {"updated_at": now_iso()})
     headers = {"Content-Type": ctype}
@@ -192,8 +199,15 @@ def upload_init(pid: str, body: UploadInit, request: Request, u: dict = Depends(
         headers["x-goog-content-length-range"] = f"0,{body.size}"
     else:
         url = local_upload_url(aid, u["id"])
+    origin = request.headers.get("origin")
+    try:  # optional: older clients and local runs use the single PUT above
+        resumable = storage.resumable_session(a["original_key"], ctype, body.size,
+                                              origin if origin in settings.public_origins else None)
+    except Exception:
+        log.warning("resumable upload session failed for %s", aid, exc_info=True)
+        resumable = None
     return {"asset": asset_out(a), "upload": {"method": "PUT", "url": url, "headers": headers,
-                                              "direct": storage.direct_upload}}
+                                              "direct": storage.direct_upload, "resumable": resumable}}
 
 
 @router.post("/assets/{aid}/complete")
@@ -254,7 +268,8 @@ def upload_complete(aid: str, u: dict = Depends(current_user)) -> dict:
               "original_expires": expires}
     db().update(ASSETS, aid, fields)
     a.update(fields)
-    job = jobs.enqueue(uid=u["id"], project_id=a["project_id"], kind="analyze", payload={"asset_id": aid},
+    job = jobs.enqueue(uid=u["id"], project_id=a["project_id"], payload={"asset_id": aid},
+                       kind="reference" if a.get("role") == "reference" else "analyze",
                        message="Waiting to analyse")
     return {"asset": asset_out(a), "job": job_out(job)}
 

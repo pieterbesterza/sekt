@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { api, fmtTime, uploadFile } from "../api";
 import { useApp } from "../App";
+import { saveTutorial } from "../tutorial";
+import Tutorial from "../editor/Tutorial";
 import { useConfirm } from "../components/Confirm";
 import { Icon } from "../components/Icon";
 import Modal from "../components/Modal";
@@ -14,13 +16,15 @@ import Player, { type PlayerApi } from "../editor/Player";
 import RightsModal from "../editor/RightsModal";
 import Timeline from "../editor/Timeline";
 import type { Job, Msg, ProjectState } from "../editor/types";
+import { HANDOFF_EVENT, takeHandoff } from "../handoff";
+import { RESUME_EVENT, askNotifications, isApp, tap, type Uploadable } from "../native";
 
-export type Uploading = { key: string; name: string; progress: number; intent: "footage" | "music"; error?: string };
-type Pending = { file: File; intent: "footage" | "music" };
+export type Uploading = { key: string; name: string; progress: number; intent: "footage" | "music" | "reference"; error?: string };
+type Pending = { file: Uploadable; intent: "footage" | "music" | "reference" };
 type MobileTab = "chat" | "tl" | "media";
 
 const LAYOUT = "sekt-editor-layout";
-const isAudio = (f: File) => f.type.startsWith("audio/") || /\.(mp3|m4a|wav|aac|ogg|flac|opus)$/i.test(f.name);
+const isAudio = (f: Uploadable) => f.type.startsWith("audio/") || /\.(mp3|m4a|wav|aac|ogg|flac|opus)$/i.test(f.name);
 
 function loadLayout(): { chatW: number; mediaOpen: boolean } {
   try {
@@ -84,6 +88,9 @@ export default function Editor() {
 
   useEffect(() => {
     load();
+    window.addEventListener(RESUME_EVENT, load); // back in the app: pick up what finished meanwhile
+    window.addEventListener("online", load);
+    return () => { window.removeEventListener(RESUME_EVENT, load); window.removeEventListener("online", load); };
   }, [load]);
 
   // live job progress: poll quickly while something is running, slowly when idle; reload when a job finishes
@@ -113,6 +120,7 @@ export default function Editor() {
   }, [id, load]);
 
   const send = async (message: string) => {
+    tap();
     if (!message.trim() || thinking) return;
     const temp: Msg = { id: "tmp" + Date.now(), role: "user", text: message, data: { scope_asset_id: scope }, created_at: new Date().toISOString() };
     setPending([temp]);
@@ -156,6 +164,37 @@ export default function Editor() {
     }
   };
 
+  const applyTrend = async (trend: string) => {
+    if (thinking) return;
+    setThinking(true);
+    try {
+      await api(`/api/projects/${id}/trend`, { body: { trend } });
+      await load();
+    } catch (e: any) {
+      toast(e.message, "error");
+    } finally {
+      setThinking(false);
+    }
+  };
+
+  const closeTutorial = async (finished: boolean) => {
+    try {
+      await saveTutorial(finished ? "done" : "skipped");
+      await reloadMe();
+      if (!finished) toast("Guide closed. Reopen it any time with the ? button.");
+    } catch (e: any) {
+      toast(e.message, "error");
+    }
+  };
+  const openTutorial = async () => {
+    try {
+      await saveTutorial("active");
+      await reloadMe();
+    } catch (e: any) {
+      toast(e.message, "error");
+    }
+  };
+
   // A style chosen when the project was created is applied as soon as the footage is ready
   const autoStyled = useRef(false);
   useEffect(() => {
@@ -183,7 +222,7 @@ export default function Editor() {
   const [pendingFiles, setPendingFiles] = useState<Pending[] | null>(null);
   /** Every way in (drop anywhere, the viewer, either media tab) ends here. Without an explicit intent, files are
    *  sorted by type: songs go to Music, everything else to Footage. */
-  const addFiles = (list: FileList | File[], intent?: "footage" | "music") => {
+  const addFiles = (list: FileList | Uploadable[], intent?: "footage" | "music" | "reference") => {
     const arr = Array.from(list);
     if (!arr.length) return;
     const items = arr.map((file) => ({ file, intent: intent ?? (isAudio(file) ? "music" : "footage") } as Pending));
@@ -203,7 +242,7 @@ export default function Editor() {
       while (next < queue.length) {
         const { key, p } = queue[next++];
         try {
-          const r = await uploadFile(id, p.file, (f) => setUploads((u) => u.map((x) => (x.key === key ? { ...x, progress: f } : x))));
+          const r = await uploadFile(id, p.file, (f) => setUploads((u) => u.map((x) => (x.key === key ? { ...x, progress: f } : x))), p.intent === "reference" ? "reference" : "footage");
           if (p.intent === "music" && r?.asset?.id) { autoUse.current.add(r.asset.id); saveAuto(); }
           files.current.delete(key);
           setUploads((u) => u.filter((x) => x.key !== key));
@@ -218,6 +257,7 @@ export default function Editor() {
   };
   const startUploads = (list: Pending[]) => {
     setPendingFiles(null);
+    askNotifications(); // "your clips are ready" when analysis finishes
     const queue = list.map((p, i) => ({ p, key: `${Date.now()}-${i}-${p.file.name}` }));
     queue.forEach((q) => files.current.set(q.key, q.p));
     setUploads((u) => [...u, ...queue.map((q) => ({ key: q.key, name: q.p.file.name, progress: 0, intent: q.p.intent }))]);
@@ -233,6 +273,19 @@ export default function Editor() {
     files.current.delete(key);
     setUploads((u) => u.filter((x) => x.key !== key));
   };
+
+  // clips picked before this screen opened ("New video", Share to SEKT) join the usual rights check and queue
+  const loaded = !!st;
+  useEffect(() => {
+    if (!loaded) return;
+    const take = () => {
+      const waiting = takeHandoff(id);
+      if (waiting?.length) addFiles(waiting);
+    };
+    take();
+    window.addEventListener(HANDOFF_EVENT, take);
+    return () => window.removeEventListener(HANDOFF_EVENT, take);
+  }, [loaded, id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const rename = async () => {
     if (!st || !name.trim() || name === st.project.name) return;
@@ -339,7 +392,7 @@ export default function Editor() {
   const versionsDesc = [...st.versions].sort((a, b) => b.number - a.number);
 
   return (
-    <div className={`editor ${layout.mediaOpen ? "" : "media-closed"}`} data-m={mTab}
+    <div className={`editor ${layout.mediaOpen ? "" : "media-closed"} ${isApp ? "app-editor" : ""}`} data-m={mTab}
       style={{ ["--chat-w" as any]: `${layout.chatW}px` }}
       onDragEnter={(e) => { if (e.dataTransfer.types.includes("Files")) { dragDepth.current++; setDragging(true); } }}
       onDragLeave={() => { dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragging(false); }}
@@ -383,14 +436,15 @@ export default function Editor() {
         {editing && <span className="save-state"><span className="spinner" style={{ width: 12, height: 12 }} /> <span className="hide-sm">Saving</span></span>}
         <div className="grow" />
         <span className="hide-sm"><WalletChip compact /></span>
+        <button className="btn sm icon ghost" onClick={openTutorial} title="Show the first-video guide" aria-label="Show the first-video guide"><Icon name="help" size={16} /></button>
         <button className="btn sm icon ghost hide-sm" onClick={() => setShowKeys(true)} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts"><Icon name="keyboard" size={16} /></button>
         <button className={`btn sm icon ${layout.mediaOpen ? "on" : "ghost"} hide-sm`} onClick={() => setLayout((l) => ({ ...l, mediaOpen: !l.mediaOpen }))} aria-pressed={layout.mediaOpen} title="Show or hide the media panel" aria-label="Media panel"><Icon name="panel" size={16} /></button>
-        <button className="btn sm primary" onClick={() => setShowExport(true)} disabled={!st.current_version} title="Export (E)">
+        <button className="btn sm primary" data-tour="export" onClick={() => setShowExport(true)} disabled={!st.current_version} title="Export (E)">
           <Icon name="download" size={15} /> Export{exportJobs.length > 0 && <span className="tc"> {Math.round(exportJobs[0].progress * 100)}%</span>}
         </button>
       </header>
 
-      <Chat messages={messages} thinking={thinking} onSend={send} onStyle={applyStyle} st={st} scope={scope} setScope={setScope}
+      <Chat messages={messages} thinking={thinking} onSend={send} onStyle={applyStyle} onTrend={applyTrend} st={st} scope={scope} setScope={setScope}
         onActivate={activate} jobs={jobs} playhead={playhead} onSeek={seek} onEdit={edit} brand={brand} inputRef={chatInput} />
 
       <Player st={st} previewJob={previewJob} apiRef={player} onTime={setPlayhead} busy={editing || thinking}
@@ -398,9 +452,9 @@ export default function Editor() {
         onRender={async (n) => { await api(`/api/projects/${id}/versions/${n}/render`, { method: "POST" }); load(); }} />
 
       <nav className="ed-mtabs" aria-label="Editor panels">
-        <button className={`tab ${mTab === "chat" ? "on" : ""}`} onClick={() => setMTab("chat")}>Assistant</button>
-        <button className={`tab ${mTab === "tl" ? "on" : ""}`} onClick={() => setMTab("tl")}>Timeline</button>
-        <button className={`tab ${mTab === "media" ? "on" : ""}`} onClick={() => setMTab("media")}>Media</button>
+        {([["chat", "Edit"], ["tl", "Timeline"], ["media", "Media"]] as const).map(([k, label]) => (
+          <button key={k} className={`tab ${mTab === k ? "on" : ""}`} aria-pressed={mTab === k} onClick={() => { if (mTab !== k) tap(); setMTab(k); }}>{label}</button>
+        ))}
       </nav>
 
       <Bin st={st} jobs={jobs} uploads={uploads} scope={scope} setScope={setScope} tab={mediaTab} setTab={setMediaTab} busy={editing || thinking}
@@ -422,7 +476,11 @@ export default function Editor() {
           onPointerDown={startResize} onDoubleClick={() => setLayout((l) => ({ ...l, chatW: 360 }))} title="Drag to resize · double-click to reset" aria-hidden="true" />
       </div>
 
-      {pendingFiles && <RightsModal files={pendingFiles.map((p) => p.file)} music={pendingFiles.every((p) => p.intent === "music")} limits={st.limits}
+      {me?.settings?.tutorial === "active" && (
+        <Tutorial st={st} uploads={uploads.length} thinking={thinking} onSend={send} onTab={setMTab} onClose={closeTutorial} />
+      )}
+      {pendingFiles && <RightsModal files={pendingFiles.map((p) => p.file)} music={pendingFiles.every((p) => p.intent === "music")}
+        reference={pendingFiles.every((p) => p.intent === "reference")} limits={st.limits}
         onCancel={() => setPendingFiles(null)} onConfirm={() => startUploads(pendingFiles)} />}
       {dragging && <div className="drop-overlay"><div><Icon name="upload" size={30} /><b>Drop to upload</b><span className="small muted">Videos and photos go to Footage, songs to Music</span></div></div>}
       {showKeys && <KeysModal onClose={() => setShowKeys(false)} />}

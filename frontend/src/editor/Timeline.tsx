@@ -49,6 +49,11 @@ export default function Timeline({ st, playhead, onSeek, selected, onSelect, onE
   const ticks: number[] = [];
   for (let t = 0; t <= total + 0.001; t += step) ticks.push(t);
   const texts = (st.plan?.texts ?? []) as { id: string; start: number; duration: number; text: string }[];
+  const graphics = (st.plan?.elements ?? []) as { id: string; kind: string; start: number; duration: number }[];
+  const broll = (st.plan?.overlays ?? []) as { id: string; start: number; src_start: number; src_end: number; speed: number; layout: string }[];
+  const sounds = (st.plan?.sfx ?? []) as { id: string; sound: string; start: number }[];
+  const hasLayers = graphics.length + broll.length + sounds.length > 0;
+  const plainKind = (k: string) => k.replace(/_/g, " ");
   const idx = segs.findIndex((s) => s.id === selected);
   const sel = idx >= 0 ? segs[idx] : null;
   const atHead = segs.find((s) => playhead > s.out_start + 0.15 && playhead < s.out_start + s.duration - 0.15);
@@ -120,6 +125,7 @@ export default function Timeline({ st, playhead, onSeek, selected, onSelect, onE
           <div style={{ height: 23 }} />
           <div style={{ height: 59 }}><Icon name="film" size={13} /> <span>Video</span></div>
           <div style={{ height: 25 }}><Icon name="text" size={13} /> <span>Text</span></div>
+          {hasLayers && <div style={{ height: 25 }}><Icon name="layers" size={13} /> <span>Layers</span></div>}
           <div style={{ height: 35 }}><Icon name="music" size={13} /> <span>Music</span></div>
         </div>
         <div className="tl-scroll" ref={scrollRef}>
@@ -151,7 +157,7 @@ export default function Timeline({ st, playhead, onSeek, selected, onSelect, onE
                     onDrop={(e) => { e.preventDefault(); e.stopPropagation(); if (over) drop(s.id, over.after); setDrag(null); setOver(null); }}
                     style={{ flex: `${Math.max(s.duration, 0.01)} 1 0`, backgroundImage: s.thumb ? `url(${abs(s.thumb)})` : undefined }}>
                     <span className="idx">{i + 1}</span>
-                    {(s.speed !== 1 || s.muted) && <span className="badges">{s.speed !== 1 && <b>{s.speed}×</b>}{s.muted && <b>mute</b>}</span>}
+                    {(s.speed !== 1 || s.muted || !!s.hold) && <span className="badges">{s.speed !== 1 && <b>{s.speed}×</b>}{s.muted && <b>mute</b>}{!!s.hold && <b title="The picture pauses here">pause {s.hold}s</b>}</span>}
                     <span className="lbl">{s.clip}</span>
                   </div>
                 ))}
@@ -162,6 +168,18 @@ export default function Timeline({ st, playhead, onSeek, selected, onSelect, onE
                 <div key={t.id} className="tl-text" title={t.text.replace(/\*|:[a-z0-9_]+:/g, "").trim()} style={{ left: `${(t.start / total) * 100}%`, width: `${Math.max(1, (t.duration / total) * 100)}%` }}>{t.text.replace(/\*|:[a-z0-9_]+:/g, "").trim()}</div>
               ))}
             </div>
+            {hasLayers && (
+              <div className="tl-lane t">
+                {broll.map((o) => {
+                  const d = (o.src_end - o.src_start) / (o.speed || 1);
+                  return <div key={o.id} className="tl-layer broll" title={`B-roll · ${o.layout}`} style={{ left: `${(o.start / total) * 100}%`, width: `${Math.max(1, (d / total) * 100)}%` }}>B-roll</div>;
+                })}
+                {graphics.map((e) => (
+                  <div key={e.id} className="tl-layer" title={plainKind(e.kind)} style={{ left: `${(e.start / total) * 100}%`, width: `${Math.max(1, (e.duration / total) * 100)}%` }}>{plainKind(e.kind)}</div>
+                ))}
+                {sounds.map((c) => <span key={c.id} className="tl-sfx" title={`Sound: ${c.sound}`} style={{ left: `${(c.start / total) * 100}%` }} />)}
+              </div>
+            )}
             <div className="tl-lane m">
               {music.track ? (
                 <div className="tl-music" title={`${trackName} · click to change`} onClick={onMusic} style={{ cursor: "pointer" }}>

@@ -114,6 +114,11 @@ class Settings:
     # Paid plans are listed on /pricing but can't be bought until this is switched on (admins can always test in
     # the PayFast sandbox)
     billing_enabled: bool = _env("SEKT_BILLING", "0") == "1"
+    # Google Play Billing in the Android app (api/play.py): on once the products exist in Play Console. The RTDN key
+    # is the secret in the Pub/Sub push URL that tells us about renewals, cancellations and refunds.
+    play_billing: bool = _env("SEKT_PLAY_BILLING", "0") == "1"
+    play_package: str = _env("SEKT_PLAY_PACKAGE", "sekt.ai")
+    play_rtdn_key: str = _env("SEKT_PLAY_RTDN_KEY", "")
     billing_testers: list[str] = field(default_factory=lambda: [e.strip().lower() for e in _env(
         "SEKT_BILLING_TESTERS", "tester@example.com").split(",") if e.strip()])  # may check out before launch
     public_api: str = _env("SEKT_PUBLIC_API", "http://127.0.0.1:5077")  # where PayFast posts payment notifications

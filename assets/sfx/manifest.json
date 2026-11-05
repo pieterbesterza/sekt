@@ -1,0 +1,122 @@
+[
+ {
+  "id": "whoosh",
+  "file": "whoosh.wav",
+  "description": "fast air past the mic: cuts, slides",
+  "seconds": 0.55
+ },
+ {
+  "id": "whoosh_long",
+  "file": "whoosh_long.wav",
+  "description": "a long sweep: big transitions",
+  "seconds": 1.1
+ },
+ {
+  "id": "swipe",
+  "file": "swipe.wav",
+  "description": "a short flick: popups sliding in",
+  "seconds": 0.22
+ },
+ {
+  "id": "pop",
+  "file": "pop.wav",
+  "description": "a clean bubble pop: text and popups",
+  "seconds": 0.09
+ },
+ {
+  "id": "click",
+  "file": "click.wav",
+  "description": "a soft UI click: buttons",
+  "seconds": 0.03
+ },
+ {
+  "id": "tick",
+  "file": "tick.wav",
+  "description": "a small tick: lists, counters",
+  "seconds": 0.03
+ },
+ {
+  "id": "ding",
+  "file": "ding.wav",
+  "description": "a bright bell: a point lands",
+  "seconds": 1.2
+ },
+ {
+  "id": "success",
+  "file": "success.wav",
+  "description": "two rising bell notes: a win",
+  "seconds": 1.3
+ },
+ {
+  "id": "cash",
+  "file": "cash.wav",
+  "description": "a register ching: money",
+  "seconds": 1.0
+ },
+ {
+  "id": "notification",
+  "file": "notification.wav",
+  "description": "a phone notification",
+  "seconds": 0.7
+ },
+ {
+  "id": "riser",
+  "file": "riser.wav",
+  "description": "tension rising into a reveal",
+  "seconds": 1.8
+ },
+ {
+  "id": "boom",
+  "file": "boom.wav",
+  "description": "a deep cinematic hit",
+  "seconds": 1.4
+ },
+ {
+  "id": "impact",
+  "file": "impact.wav",
+  "description": "a tight punchy hit",
+  "seconds": 0.5
+ },
+ {
+  "id": "bass_drop",
+  "file": "bass_drop.wav",
+  "description": "a falling sub drop",
+  "seconds": 1.2
+ },
+ {
+  "id": "glitch",
+  "file": "glitch.wav",
+  "description": "digital stutter",
+  "seconds": 0.35
+ },
+ {
+  "id": "camera",
+  "file": "camera.wav",
+  "description": "a shutter: photos and freeze frames",
+  "seconds": 0.2
+ },
+ {
+  "id": "typing",
+  "file": "typing.wav",
+  "description": "keys tapping",
+  "seconds": 0.75
+ },
+ {
+  "id": "buzzer",
+  "file": "buzzer.wav",
+  "description": "a wrong-answer buzz",
+  "seconds": 0.55
+ },
+ {
+  "id": "heartbeat",
+  "file": "heartbeat.wav",
+  "description": "two low thumps",
+  "seconds": 0.75
+ },
+ {
+  "id": "record_scratch",
+  "file": "record_scratch.wav",
+  "description": "the record stops",
+  "seconds": 0.4
+ }
+]

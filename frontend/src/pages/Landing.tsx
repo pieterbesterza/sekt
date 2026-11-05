@@ -150,6 +150,7 @@ export function LandingFooter() {
         <div className="lp-foot-top">
           <p>SEKT is an AI video editor for short-form creators: raw clips in, finished TikToks, Shorts and Reels out.</p>
           <p>{COMMUNITY.youtube && <a href={COMMUNITY.youtube} target="_blank" rel="noopener noreferrer">YouTube</a>}
+            {COMMUNITY.instagram && <a href={COMMUNITY.instagram} target="_blank" rel="noopener noreferrer">Instagram</a>}
             {COMMUNITY.reddit && <a href={COMMUNITY.reddit} target="_blank" rel="noopener noreferrer">Reddit</a>}
             <Link to="/creators">Creator program</Link>
             <Link to="/support">Support</Link></p>

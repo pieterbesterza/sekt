@@ -110,6 +110,21 @@ def test_upload_flow_checks_content_rights_and_quota(client, tmp_path):
     assert db().get(ASSETS, r["asset"]["id"]) is None
 
 
+def test_upload_offers_a_resumable_session_only_for_known_origins(client, monkeypatch):
+    from app.storage import storage
+    seen = []
+    monkeypatch.setattr(storage, "resumable_session",
+                        lambda key, ctype, size, origin: seen.append((size, origin)) or "https://upload/session")
+    h = as_user(client, "fay")
+    pid = client.post("/api/projects", headers=h, json={"name": "p"}).json()["id"]
+    init = {"filename": "clip.mp4", "size": 1000, "content_type": "video/mp4", "rights_confirmed": True}
+    good = settings.public_origins[0]
+    r = client.post(f"/api/projects/{pid}/assets/init", headers=h | {"Origin": good}, json=init).json()
+    assert r["upload"]["resumable"] == "https://upload/session" and r["upload"]["url"]  # old clients keep the PUT
+    client.post(f"/api/projects/{pid}/assets/init", headers=h | {"Origin": "https://evil.example"}, json=init)
+    assert seen == [(1000, good), (1000, None)]  # the session is held to the declared size; no CORS for strangers
+
+
 def test_music_does_not_use_the_daily_footage_allowance(client, tmp_path, monkeypatch):
     import dataclasses
     from app.api import projects as projects_api
@@ -288,3 +303,30 @@ def test_changing_the_model_keeps_the_credits_in_the_reply(client, monkeypatch):
     r = client.patch("/api/settings", headers=h, json={"model": "claude-opus-5-5"}).json()["user"]
     assert r["settings"]["model"] == "claude-opus-5-5"
     assert r["credits"] and r["credits"]["total"] == settings.signup_credits
+
+
+def test_push_tokens_are_kept_per_device_and_capped(client):
+    h = as_user(client, "gil")
+    for i in range(7):
+        assert client.post("/api/account/push-token", headers=h, json={"token": f"device-token-{i:02d}-xxxxxxxxxxxx"}).status_code == 200
+    client.post("/api/account/push-token", headers=h, json={"token": "device-token-03-xxxxxxxxxxxx"})  # seen again
+    tokens = db().get(USERS, "gil")["push_tokens"]
+    assert len(tokens) == 5 and tokens[-1] == "device-token-03-xxxxxxxxxxxx" and len(set(tokens)) == 5
+    from app import push
+    assert push.notify("gil", "Your video is ready", "test") == 0  # local runs never call Firebase
+    assert "push_tokens" not in client.get("/api/me", headers=h).json()["user"]
+
+
+def test_the_first_video_guide_is_remembered_on_the_account(client):
+    from tests.test_credits import user
+    h = user(client, "guide")
+    assert client.get("/api/me", headers=h).json()["user"]["settings"]["tutorial"] is None
+    assert client.patch("/api/settings", headers=h, json={"tutorial": "active"}).json()["user"]["settings"]["tutorial"] == "active"
+    assert client.patch("/api/settings", headers=h, json={"tutorial": "skipped"}).json()["user"]["settings"]["tutorial"] == "skipped"
+    assert client.patch("/api/settings", headers=h, json={"tutorial": "hacked"}).status_code == 422
+
+
+def test_every_job_kind_has_a_lane():
+    """A handler without a lane fails at enqueue with a 500, after the upload has finished."""
+    from app import jobs, services  # noqa: F401 - services registers the handlers
+    assert set(jobs.HANDLERS) <= set(jobs.LANES)

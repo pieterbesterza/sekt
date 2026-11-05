@@ -1,3 +1,4 @@
 Material Icons font from google/material-design-icons @ f7bd4f25f3764883717c09a1fd867f560c9a9581 (Apache-2.0, see MaterialIcons-LICENSE.txt)
 Montserrat v7.222 from JulietaUla/Montserrat (SIL OFL 1.1, see OFL.txt)
 SEKTIcons-Regular.ttf: Material Icons with every glyph moved down 0.15 em and renamed (made by scripts/font_metrics.py; Apache-2.0)
+Anton, Bebas Neue, DM Serif Display (SIL OFL 1.1, see OFL.txt) and Permanent Marker (Apache-2.0) from google/fonts @ main, fetched 2026-11-04

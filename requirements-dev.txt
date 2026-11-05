@@ -1,4 +1,5 @@
 -r backend/requirements.txt
 pytest>=8
+pillow>=10  # scripts/verify_tools.py saves stills
 websockets>=12
 fonttools>=4.54  # scripts/font_metrics.py only

@@ -172,4 +172,34 @@ export const cookies: Doc = {
   ],
 };
 
-export const DOCS = { terms, privacy, aup, cookies };
+export const deletion: Doc = {
+  title: "Delete your SEKT account or data",
+  version: "2026-11-03",
+  intro: `How to delete your ${BRAND.name} account, or just some of your data, in the SEKT app (SEKT: AI Video Editor on Google Play) or on sektvideo.com. Deletion is free and you don't need to contact us.`,
+  sections: [
+    { h: "Delete your whole account", p: [
+      "1. Open the SEKT app, or sign in at sektvideo.com.",
+      "2. Go to Settings → Your data.",
+      "3. Tap Delete my account, type DELETE to confirm, then tap Delete everything.",
+      "Your account is deleted straight away. If you subscribed through Google Play, also cancel the subscription in the Play Store (Payments & subscriptions), because Google handles those charges.",
+      `Can't sign in? Email ${BRAND.privacy} from the address on your account and ask us to delete it. We'll confirm it's you and delete it within 30 days.`,
+    ] },
+    { h: "Delete some data and keep your account", p: [
+      "A project, with its clips, versions and exports: on the home screen, tap the bin icon on the project, then confirm.",
+      "A single clip or music track: open the project, then tap the bin icon next to it in the media list.",
+      "A shared watch link: open the video's Share for review window and tap Turn off link. The link stops working immediately.",
+      "Original uploads are also deleted automatically after 7 days on the free plan, or 30 days on paid plans.",
+    ] },
+    { h: "What is deleted", p: [
+      "Deleting your account removes your profile (name and email), sign-in, projects, uploaded clips, analysis, versions, exports, credits and credit history, usage records, notification tokens and support messages. Share links stop working.",
+    ] },
+    { h: "What we keep, and for how long", p: [
+      "Payment records: 5 years, as tax law requires.",
+      "Consent, copyright takedown, abuse report and strike records, and a minimal record that the account was deleted: up to 3 years, to handle disputes and meet legal duties.",
+      "Server logs: up to 30 days.",
+      "Details are in the Privacy Policy (sektvideo.com/legal/privacy).",
+    ] },
+  ],
+};
+
+export const DOCS = { terms, privacy, aup, cookies, deletion };

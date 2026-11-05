@@ -3,7 +3,8 @@ import { Link } from "react-router-dom";
 import { api } from "../api";
 import { useApp } from "../App";
 import { Icon } from "../components/Icon";
-import { startCheckout, type Pack } from "../billing";
+import { startCheckout, usePlay, type Pack } from "../billing";
+import { isApp } from "../native";
 import { PackButtons } from "../wallet/Wallet";
 import { useTitle } from "../title";
 
@@ -14,7 +15,8 @@ type Plan = {
 
 export default function Pricing() {
   useTitle("Pricing");
-  const { me, signedIn, toast } = useApp();
+  const { me, signedIn, toast, reloadMe } = useApp();
+  const play = usePlay(() => reloadMe());
   const [plans, setPlans] = useState<Plan[]>([]);
   const [billing, setBilling] = useState(false);
   const [yearly, setYearly] = useState(true);
@@ -27,15 +29,21 @@ export default function Pricing() {
       .catch(() => {});
   }, []);
   const current = me?.plan ?? "free";
-  const canBuy = billing || !!me?.can_checkout; // admins and testers can try it before launch
-  const testing = !billing && canBuy;
+  // website: admins and testers can try it before launch. The Android app sells through Google Play (Play's rules)
+  const canBuy = isApp ? play.enabled : (billing || !!me?.can_checkout);
+  const testing = !isApp && !billing && canBuy;
   const buy = async (plan: string) => {
     setBusy(plan);
     try {
-      await startCheckout(plan, yearly ? "year" : "month");
+      await startCheckout(plan, yearly ? "year" : "month"); // website: leaves for PayFast; app: returns when done
+      if (isApp) {
+        await reloadMe();
+        toast(`You're on ${plans.find((x) => x.id === plan)?.name ?? "your new plan"}. Thank you!`, "ok");
+      }
     } catch (e: any) {
-      toast(e.message, "error");
-      setBusy("");
+      if (!/cancel/i.test(e?.message || "")) toast(e.message, "error");
+    } finally {
+      if (isApp) setBusy("");
     }
   };
   useEffect(() => {
@@ -47,7 +55,7 @@ export default function Pricing() {
       <div className="pricing-head">
         <h1>Plans</h1>
         <p className="muted">Start free with instant edits. Upgrade when you want AI to edit for you, with much more room to work.</p>
-        {!billing && <div className="chip amber"><Icon name="clock" size={13} /> Paid plans are coming soon. Prices may change before launch.</div>}
+        {!(isApp ? play.enabled : billing) && <div className="chip amber"><Icon name="clock" size={13} /> Paid plans are coming soon. Prices may change before launch.</div>}
         <div className="seg-toggle" role="group" aria-label="Billing period">
           <button className={!yearly ? "on" : ""} onClick={() => setYearly(false)} aria-pressed={!yearly}>Monthly</button>
           <button className={yearly ? "on" : ""} onClick={() => setYearly(true)} aria-pressed={yearly}>Yearly <span className="save">save 20%</span></button>
@@ -58,16 +66,18 @@ export default function Pricing() {
           const free = p.price_month === 0;
           const perMonth = yearly ? p.price_year / 12 : p.price_month;
           const isCurrent = signedIn && current === p.id;
+          const playPrice = play.prices[`${p.id}:${yearly ? "yearly" : "monthly"}`]; // Google Play's, in local currency
           return (
             <section key={p.id} className={`glass plan-card ${p.highlight ? "highlight" : ""}`} aria-label={`${p.name} plan`}>
               {p.highlight && <span className="chip violet tiny plan-badge">Most popular</span>}
               <h2>{p.name}</h2>
               <p className="muted small">{p.tagline}</p>
               <div className="plan-price">
-                <span className="amount">${Number.isInteger(perMonth) ? perMonth : perMonth.toFixed(2)}</span>
-                <span className="muted small">{free ? "forever, during the beta" : "/ month"}</span>
+                <span className="amount">{playPrice && !free ? playPrice : `$${Number.isInteger(perMonth) ? perMonth : perMonth.toFixed(2)}`}</span>
+                <span className="muted small">{free ? "forever, during the beta" : playPrice && yearly ? "/ year" : "/ month"}</span>
               </div>
-              <div className="tiny faint plan-billed">{free ? "No card needed" : yearly ? `$${p.price_year} billed yearly` : "Billed monthly · cancel any time"}</div>
+              <div className="tiny faint plan-billed">{free ? "No card needed" : playPrice ? "Through Google Play · cancel any time"
+                : yearly ? `$${p.price_year} billed yearly` : "Billed monthly · cancel any time"}</div>
               {isCurrent ? <button className="btn" disabled>Your plan</button>
                 : free ? (signedIn ? <button className="btn" disabled>Included</button> : <Link className="btn" to="/signup">Start free</Link>)
                 : !signedIn && billing ? <Link className={`btn ${p.highlight ? "primary" : ""}`} to="/signup">Get {p.name}</Link>
@@ -87,12 +97,12 @@ export default function Pricing() {
             <h2>Need more AI edits?</h2>
             <p className="muted small">Top up on any plan, including Free. Bought credits don't expire.</p>
           </div>
-          <PackButtons packs={packs} canBuy={canBuy} label="AI edits" />
+          <PackButtons packs={packs} canBuy={canBuy} label="AI edits" prices={play.prices} onBought={() => reloadMe()} />
         </section>
       )}
       <div className="pricing-notes muted small">
         <p><b>What's an AI edit?</b> One request the AI plans for you, such as "make a 30-second highlight with music". It costs one credit, or two with Opus, our most capable model. Instant commands like "make it vertical", "add captions" or "undo", and the one-click styles, are free. Questions and failed edits never cost credits.</p>
-        <p>Prices are in US dollars. Checkout is processed securely by PayFast and charged in South African rand at the equivalent amount (Creator R279 a month, Pro R549), so your bank may show a small conversion. We never see your card number. Cancel any time in Settings: your plan stays active until the end of the period you've paid for.</p>
+        {isApp ? <p>Purchases go through Google Play and use your Google account's payment method. Manage or cancel a plan any time in Google Play (Payments and subscriptions) or in Settings here: your plan stays active until the end of the period you've paid for.</p> : <p>Prices are in US dollars. Checkout is processed securely by PayFast and charged in South African rand at the equivalent amount (Creator R279 a month, Pro R549), so your bank may show a small conversion. We never see your card number. Cancel any time in Settings: your plan stays active until the end of the period you've paid for.</p>}
       </div>
     </div>
   );

@@ -1,16 +1,19 @@
 import { initializeApp } from "firebase/app";
 import {
-  GoogleAuthProvider, browserLocalPersistence, createUserWithEmailAndPassword, getAuth, initializeRecaptchaConfig,
-  onIdTokenChanged,
+  GoogleAuthProvider, browserLocalPersistence, createUserWithEmailAndPassword, getAuth, indexedDBLocalPersistence,
+  initializeAuth, initializeRecaptchaConfig, onIdTokenChanged, signInWithCredential,
   getRedirectResult, sendEmailVerification, sendPasswordResetEmail, setPersistence, signInWithEmailAndPassword,
   signInWithPopup, signInWithRedirect,
   signOut, updateProfile, type User,
 } from "firebase/auth";
 import { firebaseConfig } from "./config";
+import { PUBLIC_ORIGIN, isApp, nativeGoogleIdToken, nativeSignOut } from "./native";
 
 const app = initializeApp(firebaseConfig);
-export const auth = getAuth(app);
-setPersistence(auth, browserLocalPersistence).catch(() => {});
+// The Android app has no popups or redirects (Google sign-in is native, see googleSignIn), so it skips the
+// redirect machinery, which would otherwise load a hidden frame from firebaseapp.com on every start.
+export const auth = isApp ? initializeAuth(app, { persistence: indexedDBLocalPersistence }) : getAuth(app);
+if (!isApp) setPersistence(auth, browserLocalPersistence).catch(() => {});
 // Bot check on email sign-up and sign-in (reCAPTCHA Enterprise, enforced by Identity Platform). Loaded up front so
 // the first attempt isn't rejected; a failure here just means the SDK fetches it on demand.
 initializeRecaptchaConfig(auth).catch(() => {});
@@ -41,7 +44,7 @@ export function onAuth(cb: (u: User | null) => void) {
   return onIdTokenChanged(auth, cb);
 }
 
-const continueUrl = () => `${window.location.origin}/`;
+const continueUrl = () => `${PUBLIC_ORIGIN}/`; // email links open on the website, also from the app
 
 export async function emailSignUp(name: string, email: string, password: string) {
   const cred = await createUserWithEmailAndPassword(auth, email, password);
@@ -55,7 +58,7 @@ export const emailSignIn = (email: string, password: string) => signInWithEmailA
 // on our own domain (sektvideo.com), because browsers block the third-party storage it would otherwise need.
 const ua = navigator.userAgent;
 export const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
-export const inAppBrowser = /FBAN|FBAV|FB_IAB|Instagram|Line\/|MicroMessenger|TikTok|BytedanceWebview|Snapchat|LinkedInApp|; wv\)/i.test(ua);
+export const inAppBrowser = !isApp && /FBAN|FBAV|FB_IAB|Instagram|Line\/|MicroMessenger|TikTok|BytedanceWebview|Snapchat|LinkedInApp|; wv\)/i.test(ua);
 const canRedirect = auth.config.authDomain === window.location.hostname || isLocal;
 
 const googleProvider = () => {
@@ -65,6 +68,7 @@ const googleProvider = () => {
 };
 
 export async function googleSignIn() {
+  if (isApp) return signInWithCredential(auth, GoogleAuthProvider.credential(await nativeGoogleIdToken()));
   if (isMobile && canRedirect) return signInWithRedirect(auth, googleProvider());
   try {
     return await signInWithPopup(auth, googleProvider());
@@ -77,7 +81,7 @@ export async function googleSignIn() {
 }
 
 /** Finishes a redirect sign-in when the user comes back from Google. Errors are kept for the sign-in page. */
-export const redirectResult: Promise<string | null> = getRedirectResult(auth)
+export const redirectResult: Promise<string | null> = isApp ? Promise.resolve(null) : getRedirectResult(auth)
   .then(() => null)
   .catch((e) => authError(e));
 export const resetPassword = (email: string) => sendPasswordResetEmail(auth, email, { url: continueUrl() });
@@ -89,6 +93,7 @@ export const logOut = async () => {
   } catch {
     /* ignore */
   }
+  await nativeSignOut();
   await signOut(auth);
   if (isLocal) window.location.assign("/");
 };

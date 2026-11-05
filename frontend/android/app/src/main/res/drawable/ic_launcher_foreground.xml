@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SEKT app icon: the play-button mark (SEKT Logos/SEKT Logo Play.jpeg) as vector paths. The cyan play sits behind a slate outline of the same rounded triangle, offset up and left. 108dp canvas, the mark inside the 66dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:translateX="18.000" android:translateY="11.550" android:scaleX="0.060000" android:scaleY="0.060000">
+        <path android:fillColor="#A4EDF4" android:pathData="M411.00,469.28 A68.00,68.00 0 0 1 513.00,410.39 L1055.51,723.61 A68.00,68.00 0 0 1 1055.51,841.39 L513.00,1154.61 A68.00,68.00 0 0 1 411.00,1095.72 Z" />
+        <path android:strokeColor="#223039" android:strokeWidth="35" android:strokeLineJoin="round" android:pathData="M337.50,338.01 A69.00,69.00 0 0 1 441.00,278.26 L980.51,589.74 A69.00,69.00 0 0 1 980.51,709.26 L441.00,1020.74 A69.00,69.00 0 0 1 337.50,960.99 Z" />
+    </group>
+</vector>

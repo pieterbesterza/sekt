@@ -22,6 +22,7 @@ KINDS = {
     "athumb": (ASSETS, lambda d: services.thumb_key(d), "image/jpeg", False),
     "aproxy": (ASSETS, lambda d: services.proxy_key(d), "video/mp4", False),
     "vprev": (VERSIONS, lambda d: d.get("preview_key", ""), "video/mp4", False),
+    "vposter": (VERSIONS, lambda d: (d.get("preview_key") or "").replace(".mp4", ".jpg"), "image/jpeg", False),
     "xwatch": (EXPORTS, lambda d: d.get("key", ""), "video/mp4", False),
     "xfile": (EXPORTS, lambda d: d.get("key", ""), "video/mp4", True),
     "xthumb": (EXPORTS, lambda d: d.get("thumb_key", ""), "image/jpeg", False),

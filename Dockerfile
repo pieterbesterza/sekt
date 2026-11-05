@@ -4,8 +4,9 @@ FROM python:3.12-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 \
     HF_HOME=/models SEKT_BACKEND=gcp FFMPEG=/opt/ffmpeg/ffmpeg FFPROBE=/opt/ffmpeg/ffprobe
 
+# libgl1 + libegl1: skia-python links them even for pure CPU drawing
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils fontconfig \
-      fonts-open-sans fonts-dejavu-core \
+      fonts-open-sans fonts-dejavu-core libgl1 libegl1 \
  && rm -rf /var/lib/apt/lists/*
 
 # Static ffmpeg 7.0.2 (GPL build: libx264, libass, vid.stab), pinned by SHA-256. The publisher's own .md5 file
@@ -26,7 +27,15 @@ RUN pip install -r backend/requirements.txt
 RUN python -c "from faster_whisper import WhisperModel; WhisperModel('small', device='cpu', compute_type='int8')"
 ENV HF_HUB_OFFLINE=1
 
+# Face detection (YuNet) and recognition (SFace) for "who is who" (backend/app/media/people.py), checksummed
+RUN mkdir -p /opt/models && cd /opt/models \
+ && curl -fsSL -o face_detection_yunet_2023mar.onnx https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx \
+ && curl -fsSL -o face_recognition_sface_2021dec.onnx https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx \
+ && echo "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4  face_detection_yunet_2023mar.onnx" | sha256sum -c - \
+ && echo "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79  face_recognition_sface_2021dec.onnx" | sha256sum -c -
+
 COPY assets/music assets/music
+COPY assets/sfx assets/sfx
 COPY assets/fonts assets/fonts
 COPY backend backend
 RUN useradd --create-home --uid 10001 sekt && mkdir -p /app/data && chown -R sekt /app/data

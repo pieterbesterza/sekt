@@ -233,7 +233,7 @@ def add_period(start: datetime, period: str) -> datetime:
 
 def subscription_out(s: dict) -> dict:
     out = {k: s.get(k) for k in ("id", "plan", "period", "amount", "currency", "status", "mode", "created_at",
-                                 "last_payment_at", "paid_until", "cancelled_at")}
+                                 "last_payment_at", "paid_until", "cancelled_at", "provider")}
     if s.get("status") == "cancel_pending":  # for the customer it is cancelled; we're still telling PayFast
         out["status"], out["cancelled_at"] = "cancelled", s.get("cancel_requested_at")
     return out
@@ -271,7 +271,11 @@ def cancel(request: Request, u: dict = Depends(current_user)) -> dict:
     if not active:
         raise HTTPException(404, "You don't have an active subscription.")
     for s in active:
-        cancel_at_payfast(s)
+        if s.get("provider") == "play":  # bought in the Android app: Google stops the renewals
+            from .play import cancel_subscription
+            cancel_subscription(s)
+        else:
+            cancel_at_payfast(s)
         audit(u["id"], "billing.cancelled", {"plan": s["plan"], "by": "user"}, client_ip(request))
     out = billing(u)
     out["cancelled"] = True

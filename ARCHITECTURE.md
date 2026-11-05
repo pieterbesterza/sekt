@@ -121,6 +121,8 @@ firebase.json       Hosting config (deploy.sh rewrites it each deploy, with the 
 | `ai/rules.py` | Instant edits without AI: "make it vertical", "30 seconds", "add captions", "warmer", "undo". Free and offline. Tried first. |
 | `ai/planner.py` | The planner interface: request + current plan + footage description → a validated list of operations. Also the system prompt Claude receives. |
 | `ai/anthropic_planner.py` | The Claude API call (on SEKT's key). It records the cost in `usage`. |
+| `ai/agent.py` | **The editing agent**, used for anything `rules.py` can't do. It works in a loop: reads the project, inspects footage (`read_transcript`, `find_moments`, `look_at_footage`), edits a draft (`edit`), looks at real frames of it (`review_draft`, at most 2 per edit) and calls `finish`. Hard limits per edit: 8 turns, 18 images, 170 seconds, $0.60. Each step is written to `agent_status` on the project so the chat can show it. |
+| `ai/guard.py` | Prompt-injection defences. Anything from footage (speech, on-screen text, file names) is treated as an attack: cleaned, fenced, delivered as a tool result, and the agent has no tools beyond this project's draft. The chat handler re-validates everything it returns. |
 | `ai/vision.py` | At upload, one frame per shot goes to Claude Haiku, which describes it, so the AI can find "the shot with the dog". |
 | `ai/types.py` | Shared types for the planners. |
 | `plan/schema.py` | **The edit plan format** (pydantic models): clips, captions, titles, music, colour, aspect ratio. |
@@ -134,10 +136,15 @@ firebase.json       Hosting config (deploy.sh rewrites it each deploy, with the 
 | File | What it does |
 |---|---|
 | `media/analyze.py` | Runs once per upload: proxy video, thumbnails, shot detection, quality, faces, speech, silences, loudness, and beats for music. |
+| `media/people.py` | Who is on screen: faces found with YuNet and recognised with SFace (OpenCV models, baked into the image at `/opt/models`), linked into head tracks and matched into people across clips (P1, P2 …). Feeds `spotlight` (pause on each person + a name tag that follows their head), `follow` on texts and the subject framing. |
+| `media/reference.py` | Style DNA: measures how a reference video is edited (cut rhythm, opening pace, caption position and size, colour, punch-ins, flashes). Only the numbers are kept; the file is deleted straight after. |
 | `media/transcribe.py` | Speech to text with word timings (faster-whisper; the model is built into the Docker image). |
 | `media/ffmpeg.py` | Runs ffmpeg/ffprobe safely: argument lists only (never a shell), with timeouts and cancel. Also detects HDR video (iPhones record HDR) and holds the tone-mapping filter that turns it into normal video; without it HDR clips look grey and flat. |
 | `render/builder.py` | **Turns a plan into an ffmpeg command.** It's a pure function, so it's easy to test. |
 | `render/captions.py` | Captions and on-screen text as an ASS subtitle file that ffmpeg burns in. Includes the text layout engine: measures text with the real font widths, wraps evenly, sizes, keeps texts inside the safe area, stacks them so nothing overlaps, and moves captions out of the way. Text styles (bold, box, highlight, outline, minimal, statement, and the drawn shapes button, panel, sticker, list) and animations (pop, bounce, pulse, slide up, typewriter, fade) are drawn here. |
+| `render/motion.py` | Graphics (`plan/elements.py`) drawn frame by frame with Skia into a transparent qtrle video, which ffmpeg overlays with `alpha=premultiplied`. Pixels must stay premultiplied or glows turn into solid bands. Sized from the frame's short side so previews and exports match. |
+| `render/pipeline.py` | One render without the job system: everything between a plan and the ffmpeg command. `services.render` adds progress and storage; `scripts/verify_tools.py` calls the same code. |
+| `render/stills.py` | A single frame of the draft without rendering the video. This is what `review_draft` shows the agent. |
 | `render/icons.py` | Icons in on-screen text: `:name:` in a text is a Material Icons glyph; emoji are turned into matching icons. |
 | `music.py` | The bundled music library plus music the user uploads. |
 
@@ -180,7 +187,7 @@ firebase.json       Hosting config (deploy.sh rewrites it each deploy, with the 
 | `App.tsx` | **All the routes (URLs → pages)**, the signed-in check and gates (verify email → accept terms → app), the sidebar (`Shell`), the public layout (`Public`), toasts and the cookie notice. To add a page, add a `<Route>` here. |
 | `api.ts` | `api("/api/…")` helper used everywhere. It adds the sign-in token and turns errors into messages. Also handles uploads. |
 | `firebase.ts` | Sign-in (email, Google, password reset) with Firebase Auth. |
-| `config.ts` | Public settings: Firebase web config, brand name and support email, community links (YouTube, Discord, Reddit). |
+| `config.ts` | Public settings: Firebase web config, brand name and support email, community links (YouTube, Instagram, Reddit). |
 | `styles.css` | **All app styles.** The colour and size tokens are at the top (see DESIGN.md). |
 | `consent.ts` | Cookie consent + Google Ads conversion tracking. |
 | `billing.ts`, `limits.ts`, `referral.ts`, `title.ts` | PayFast redirect, plan-limit upsell events, invite-link handling, browser tab titles. |
@@ -207,7 +214,8 @@ firebase.json       Hosting config (deploy.sh rewrites it each deploy, with the 
 ### The editor (`editor/`)
 `Chat.tsx` (the assistant panel), `Player.tsx` (the viewer), `Timeline.tsx` (tracks you can drag), `Transcript.tsx`
 (edit by text), `Bin.tsx` (footage and music), `Styles.tsx` (style cards), `ExportModal.tsx`, `RightsModal.tsx`
-(upload rights confirmation), `ActivityBar.tsx` (upload/render status), `types.ts`.
+(upload rights confirmation), `ActivityBar.tsx` (upload/render status), `Tutorial.tsx` (the first-video guide: it
+watches real project state and moves on by itself; progress is saved through `tutorial.ts`), `types.ts`.
 
 ### The landing page (`landing/`)
 `Hero.tsx` + `cuttingRoom.ts` (the 3D hero: phone photo with real edits playing on it), `backdrop.ts` (the moving
@@ -260,11 +268,27 @@ are deleted after 7 days by a bucket lifecycle rule.
 ### A chat edit ("make it 30 seconds with upbeat music")
 1. `Chat.tsx` posts to `/api/projects/<id>/chat` (`api/editor.py → chat`).
 2. `ai/rules.py` tries it as an instant edit first (free). If that fails, `credits.funding()` checks the user can pay,
-   then `ai/anthropic_planner.py` sends the request, the current plan and the footage index to Claude.
-3. Claude returns operations. `plan/ops.py` validates and applies them to a copy of the plan → a new version is
+   then `ai/agent.py` runs the agent loop on a working draft. Each step lands in `agent_status`; `Chat.tsx` polls
+   `/api/projects/<id>/status` every 1.5 seconds and shows it ("Planning the edit", "Checking the result").
+3. The agent hands back operations. `plan/ops.py` validates and applies them to a copy of the plan → a new version is
    saved in `versions`, and `plan/diff.py` writes "What I changed". Credits are spent only if the video changed.
 4. A **preview** job is queued → worker → `services.handle_preview` → `render/builder.py` builds the ffmpeg command
    → a low-res preview appears in `Player.tsx`.
+
+### A reference video ("copy this video's style")
+`RightsModal.tsx` confirms the rights, then the upload goes through the normal route as a `reference` asset. The
+`reference` job runs on the `analyze` lane (every job kind needs an entry in `jobs.LANES`, or enqueue fails with a 500):
+`media/reference.py` measures the style, `vision.style_notes` describes it, the result is saved as `reference` on the
+project and the file is deleted. Later edits read those numbers; nothing of the video reaches the output.
+
+### Following a subject (`track_subject`)
+`media/analyze.py` samples the clip at `TRACK_FPS` (4 a second), then `camera_path` smooths the hits into at most
+`TRACK_POINTS` (48) crop points. The smoothing is deliberately light (sigma .15): heavier smoothing lags behind a
+speaker who moves and clips their head at the frame edge.
+
+### Caption placement
+`render/captions.py` keeps captions off faces and graphics: `_face_band` finds where faces sit and `_free_y` picks a
+height that clears them and any graphic panel.
 
 ### An export
 Same as a preview, but at full quality with a loudness pass, at the chosen shape (`handle_export`). Free-plan
@@ -350,7 +374,7 @@ Settings come from environment variables (see `config.py`). Production values ar
 | Emails sent | text is inline where they're sent (`api/verify.py`, `api/support.py`, `api/creators.py`), sending in `mailer.py` |
 | Site icon, social preview image | `frontend/public/` + `frontend/index.html` |
 | Security headers / CSP | the `CSP=` line in `deploy/deploy.sh` (not `firebase.json`, which is regenerated) |
-| Community links (YouTube, Discord, Reddit) | `frontend/src/config.ts` |
+| Community links (YouTube, Instagram, Reddit) | `frontend/src/config.ts` |
 
 ---
 
@@ -361,6 +385,9 @@ Settings come from environment variables (see `config.py`). Production values ar
 | `e2e.py` | Full edit runs through the real API on sample footage (`assemble` or `talk`). Needs `SEKT_AUTH=test ./run`. |
 | `contact_sheet.py` | Frame grids of rendered videos, to eyeball results |
 | `screenshots.py` | Screenshots of the local app pages |
+| `agent_live.py` | The real agent on real footage: `demo` (rendered edits), `redteam` (injection attacks), `frames` (injection burned into the picture). With `SEKT_ANTHROPIC_KEY` set it uses the API, stops at `AGENT_BUDGET` dollars and prints the cost per edit |
+| `trend_scan.py` | Style numbers for videos you may download, to compare with the recipes in `plan/trends.py` |
+| `verify_tools.py` | Renders every edit operation through the real pipeline and measures that the video really changed |
 | `cloud_selftest.py` | Checks the production pipeline (Firestore → Storage → Tasks → worker) |
 | `payfast_sandbox_test.py` | End-to-end PayFast sandbox subscription test |
 | `make_demo_music.py` | Generates the three bundled demo tracks |

@@ -10,14 +10,32 @@ const ICONS: Record<string, string> = {
 };
 const ASPECT_LABEL: Record<string, string> = { "9:16": "Vertical", "16:9": "Wide", "4:5": "Portrait", "1:1": "Square" };
 
+export type Trend = { id: string; name: string; blurb: string };
+
 let cache: Style[] | null = null;
+let trendCache: Trend[] = [];
 export function useStyles(): Style[] {
   const [styles, setStyles] = useState<Style[]>(cache ?? []);
   useEffect(() => {
     if (cache) return;
-    api<{ styles: Style[] }>("/api/styles").then((r) => { cache = r.styles; setStyles(r.styles); }).catch(() => {});
+    api<{ styles: Style[]; trends: Trend[] }>("/api/styles").then((r) => { cache = r.styles; trendCache = r.trends ?? []; setStyles(r.styles); }).catch(() => {});
   }, []);
   return styles;
+}
+
+/** Looks measured from today's most-watched videos. They dress the current cut rather than starting over, and are free. */
+export function TrendList({ onPick, disabled }: { onPick: (id: string) => void; disabled?: boolean }) {
+  useStyles();
+  if (!trendCache.length) return null;
+  return (
+    <div className="trend-list" aria-label="Trending looks">
+      {trendCache.map((t) => (
+        <button key={t.id} type="button" className="trend-row" disabled={disabled} onClick={() => onPick(t.id)}>
+          <b>{t.name}</b><span>{t.blurb}</span>
+        </button>
+      ))}
+    </div>
+  );
 }
 
 /** Cards for choosing a style. `value` highlights the current one. */

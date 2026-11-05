@@ -20,7 +20,7 @@ from .store import JOBS, db, now_iso, oldest
 
 log = logging.getLogger(__name__)
 
-LANES = {"analyze": "analyze", "preview": "render", "export": "render"}
+LANES = {"analyze": "analyze", "reference": "analyze", "preview": "render", "export": "render"}
 Handler = Callable[["JobContext"], dict]
 HANDLERS: dict[str, Handler] = {}
 FAIL_HOOKS: dict[str, Callable[[dict, str], None]] = {}

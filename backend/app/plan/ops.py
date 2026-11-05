@@ -6,10 +6,12 @@ from typing import Annotated, Callable, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
-from . import auto
+from . import auto, elements as el
 from .footage import FootageIndex
+from .. import sfx as sfx_lib
 from ..render import icons
-from .schema import CaptionFix, EditPlan, Segment, TextItem, hex_color
+from .schema import (CARD, CaptionFix, CaptionStyle, ClipFx, ColorPreset, EditPlan, Element, Font, Motion, Overlay, Segment,
+                     SfxCue, TextItem, Transition, TransitionType, hex_color)
 
 SegRef = Union[str, int]
 
@@ -142,16 +144,20 @@ class Reframe(Op):
 class CaptionsOp(Op):
     op: Literal["captions"]
     enabled: bool | None = None
-    style: Literal["bold", "clean", "boxed", "karaoke", "minimal", "pop"] | None = None
+    style: CaptionStyle | None = None
     color: str | None = None
     highlight: str | None = None
     size: Literal["s", "m", "l", "xl"] | None = None
     position: Literal["bottom", "middle", "top"] | None = None
     uppercase: bool | None = None
+    font: Font | None = None
+    y: float | None = Field(None, ge=0.05, le=0.95)
+    keywords: list[str] | None = Field(None, max_length=60)
 
 
 Position = Literal["top", "upper", "center", "lower", "bottom"]
-TextStyle = Literal["bold", "box", "highlight", "outline", "minimal", "statement", "button", "panel", "sticker", "list"]
+TextStyle = Literal["bold", "box", "highlight", "outline", "minimal", "statement", "button", "panel", "sticker", "list",
+                    "tag"]
 Animation = Literal["pop", "fade", "slide_up", "typewriter", "bounce", "pulse", "none"]
 TextKind = Literal["title", "lower_third", "end_card", "card"]
 
@@ -167,6 +173,9 @@ class TextLook(Op):
     animation: Animation | None = None
     uppercase: bool | None = None
     icon: str | None = None  # Material Icons name shown before the text; "none" removes it
+    follow: str | None = Field(None, max_length=8)  # a person ("P2"): the text rides above their head; "none" stops
+    font: Font | None = None
+    y: float | None = Field(None, ge=0.03, le=0.97)  # exact height, 0 top .. 1 bottom
 
     @field_validator("color", "accent", "background")
     @classmethod
@@ -194,10 +203,10 @@ class AddText(TextLook):
     kind: TextKind = "title"
     text: str = Field(min_length=1, max_length=160)
     subtitle: str = Field("", max_length=160)
-    at: Literal["start", "end"] | float = "start"
+    at: Literal["start", "end", "whole"] | float = "start"  # whole: pinned for the entire video
     segment: str | int | None = None  # show it while this clip plays (id like "s7" or 1-based position)
-    offset: float = Field(0.0, ge=0, le=30)  # seconds into that clip
-    duration: float = Field(3.0, ge=0.5, le=30)
+    offset: float = Field(0.0, ge=0, le=600)  # seconds into that clip
+    duration: float = Field(3.0, ge=0.5, le=1800)
 
 
 class UpdateText(TextLook):
@@ -205,10 +214,36 @@ class UpdateText(TextLook):
     id: str
     text: str | None = Field(None, min_length=1, max_length=160)
     subtitle: str | None = Field(None, max_length=160)
-    duration: float | None = Field(None, ge=0.5, le=30)
-    at: Literal["start", "end"] | float | None = None
+    duration: float | None = Field(None, ge=0.5, le=1800)
+    at: Literal["start", "end", "whole"] | float | None = None
     segment: str | int | None = None
-    offset: float | None = Field(None, ge=0, le=30)
+    offset: float | None = Field(None, ge=0, le=600)
+
+
+class Freeze(Op):
+    """Pause the picture: one frame stays on screen for a few seconds, the sound pauses with it. At an output time
+    (seconds into the video) or at the end of a clip."""
+    op: Literal["freeze"]
+    at: float | None = Field(None, ge=0)
+    segment: SegRef | None = None
+    seconds: float = Field(1.5, ge=0.3, le=10)
+
+
+class PersonName(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    person: str = Field(min_length=2, max_length=8)  # "P1" from the footage's people list
+    name: str = Field("", max_length=60)
+    subtitle: str = Field("", max_length=80)  # a role or handle under the name
+
+
+class Spotlight(TextLook):
+    """Introduce the people on screen: at each person's first clear moment in the edit, pause on them and put a name
+    tag on them that follows their head. people empty = everyone in the edit (each needs a name for a tag)."""
+    op: Literal["spotlight"]
+    people: list[PersonName] = Field(default_factory=list, max_length=12)
+    pause: float = Field(1.5, ge=0, le=6)  # 0: no pause, the tag rides along while they move
+    tag: bool = True
+    tag_seconds: float = Field(3.0, ge=1, le=10)  # how long a tag stays when there's no pause
 
 
 class TextStyleOp(TextLook):
@@ -225,9 +260,160 @@ class RemoveText(Op):
 
 
 class TransitionOp(Op):
+    """The video's transition, or (with `segment`) just the cut into that clip."""
     op: Literal["transition"]
-    type: Literal["cut", "crossfade", "dip_black", "dip_white", "slide", "wipe", "zoom"]
+    type: TransitionType
     duration: float | None = Field(None, ge=0.1, le=2.0)
+    segment: SegRef | None = None
+
+
+class AddElement(Op):
+    """An animated graphic: a kind from plan/elements.py and its fields in props."""
+    op: Literal["add_element"]
+    kind: str
+    props: dict = Field(default_factory=dict)
+    at: Literal["start", "end", "whole"] | float = "start"
+    segment: SegRef | None = None
+    offset: float = Field(0.0, ge=0, le=600)
+    duration: float | None = Field(None, ge=0.3, le=600)
+    position: Literal["top", "upper", "center", "lower", "bottom"] | None = None
+    x: float | None = Field(None, ge=-0.2, le=1.2)
+    y: float | None = Field(None, ge=-0.2, le=1.2)
+    scale: float | None = Field(None, ge=0.2, le=3)
+    accent: str | None = None
+    color: str | None = None
+    background: str | None = None
+    follow: str | None = Field(None, max_length=8)
+    sound: str | None = Field(None, max_length=24)
+
+    @field_validator("accent", "color", "background")
+    @classmethod
+    def _hex(cls, v: str | None) -> str | None:
+        return hex_color(v)
+
+
+class UpdateElement(AddElement):
+    op: Literal["update_element"]  # type: ignore[assignment]
+    id: str
+    kind: str | None = None  # type: ignore[assignment]
+    at: Literal["start", "end", "whole"] | float | None = None  # type: ignore[assignment]
+    offset: float | None = Field(None, ge=0, le=600)  # type: ignore[assignment]
+
+
+class RemoveElement(Op):
+    op: Literal["remove_element"]
+    id: str | None = None  # None with no kind removes all
+    kind: str | None = None
+
+
+class ClipFxOp(Op):
+    """A clip's own camera move, effects and grade. Targets one clip, a range of output time, or every clip."""
+    op: Literal["clip_fx"]
+    segment: SegRef | None = None
+    segments: list[SegRef] | None = None
+    start: float | None = Field(None, ge=0)
+    end: float | None = None
+    motion: Motion | None = None
+    amount: float | None = Field(None, ge=0.2, le=3)
+    fx: list[ClipFx] | None = Field(None, max_length=6)  # replaces the clip's effects; [] clears them
+    add_fx: list[ClipFx] | None = Field(None, max_length=6)
+    look: ColorPreset | None = None  # "none" clears it
+
+
+class AutoMotion(Op):
+    """Keep the picture moving: slow push-ins and pull-outs across the clips, like the most-watched videos."""
+    op: Literal["auto_motion"]
+    style: Literal["subtle", "strong", "off"] = "subtle"
+
+
+class AddOverlay(Op):
+    """B-roll over the edit: the main sound carries on underneath. start/end are SOURCE seconds of the clip shown."""
+    op: Literal["add_overlay"]
+    asset_id: str
+    start: float = Field(0.0, ge=0)
+    end: float = Field(gt=0)
+    at: float | None = Field(None, ge=0)  # output time it appears
+    segment: SegRef | None = None  # or: while this clip plays
+    offset: float = Field(0.0, ge=0, le=600)
+    layout: Literal["full", "pip_tl", "pip_tr", "pip_bl", "pip_br", "top", "bottom", "left", "right", "card"] = "full"
+    size: float = Field(0.42, ge=0.15, le=0.9)
+    volume: float = Field(0.0, ge=0, le=2)
+    speed: float = Field(1.0, ge=0.25, le=4)
+
+
+class RemoveOverlay(Op):
+    op: Literal["remove_overlay"]
+    id: str | None = None  # None removes all
+
+
+class SfxOp(Op):
+    """A sound effect at a moment: an output time, or tied to a clip, an element or a text so it moves with it."""
+    op: Literal["sfx"]
+    sound: str = Field(max_length=24)
+    at: float | None = Field(None, ge=0)
+    segment: SegRef | None = None
+    element: str | None = None
+    text: str | None = None
+    offset: float = Field(0.0, ge=-5, le=600)
+    volume: float = Field(0.8, ge=0, le=2)
+
+
+class RemoveSfx(Op):
+    op: Literal["remove_sfx"]
+    id: str | None = None  # None removes all
+
+
+class AutoSfx(Op):
+    """Sound design in one go: whooshes on the cuts, pops on the popups."""
+    op: Literal["auto_sfx"]
+    on: Literal["cuts", "popups", "both", "off"] = "both"
+    volume: float = Field(0.5, ge=0, le=2)
+
+
+class AddScene(Op):
+    """A generated clip with no footage: a coloured or gradient background for titles, graphics, chapters, end cards."""
+    op: Literal["add_scene"]
+    seconds: float = Field(3.0, ge=0.5, le=30)
+    bg: str = "#0B0B0C"  # #RRGGBB, or #RRGGBB,#RRGGBB for a moving gradient
+    position: int | None = Field(None, ge=1)  # 1-based; default: the end
+
+    @field_validator("bg")
+    @classmethod
+    def _bg(cls, v: str) -> str:
+        cols = [hex_color(c) for c in v.split(",")]
+        if not 1 <= len(cols) <= 2:
+            raise ValueError("bg is one or two colours")
+        return ",".join(cols)  # type: ignore[arg-type]
+
+
+class FinishLook(Op):
+    """Touches over the whole picture."""
+    op: Literal["finish_look"]
+    grain: float | None = Field(None, ge=0, le=1)
+    vignette: float | None = Field(None, ge=0, le=1)
+    letterbox: float | None = Field(None, ge=0, le=0.3)
+    sharpen: float | None = Field(None, ge=0, le=1)
+
+
+class SpeedRamp(Op):
+    """Ease a clip from one speed to another (fast into slow motion, or the reverse)."""
+    op: Literal["speed_ramp"]
+    segment: SegRef
+    start_speed: float = Field(2.0, ge=0.25, le=4)
+    end_speed: float = Field(0.5, ge=0.25, le=4)
+    steps: int = Field(5, ge=2, le=8)
+
+
+class ApplyTrend(Op):
+    """Dress the edit in a measured trend recipe (plan/trends.py). Works on the current cut."""
+    op: Literal["apply_trend"]
+    id: str
+
+
+class MatchReference(Op):
+    """Dress the edit in the style measured from the project's reference video."""
+    op: Literal["match_reference"]
+    strength: float = Field(1.0, ge=0.2, le=1)
 
 
 class MusicOp(Op):
@@ -314,14 +500,16 @@ AnyOp = Annotated[Union[
     Assemble, SetSegments, SelectBest, Trim, CutRange, KeepRange, CutSource, CutText, RemoveFillers,
     RemoveSilences, Reorder, Move, Swap, Replace, Insert, Duplicate, Delete, Reframe, CaptionsOp, AddText,
     UpdateText, TextStyleOp, RemoveText, TransitionOp, MusicOp, Speed, AudioOp, ColorOp, Stabilize, Length, Hook, Split,
-    FixCaption, WatermarkOp, PunchIn,
+    FixCaption, WatermarkOp, PunchIn, Freeze, Spotlight, AddElement, UpdateElement, RemoveElement, ClipFxOp, AutoMotion,
+    AddOverlay, RemoveOverlay, SfxOp, RemoveSfx, AutoSfx, AddScene, FinishLook, SpeedRamp, ApplyTrend, MatchReference,
 ], Field(discriminator="op")]
 
 OpsAdapter = TypeAdapter(list[AnyOp])
 
 STRUCTURAL = {"assemble", "set_segments", "select_best", "trim", "cut_range", "keep_range", "cut_source",
               "cut_text", "reorder", "move", "swap", "replace", "insert", "duplicate", "delete", "speed", "hook",
-              "split"}
+              "split", "add_scene", "speed_ramp"}
+MAX_TEXTS, MAX_OVERLAYS, MAX_SFX = 120, 30, 80
 
 
 class OpError(ValueError):
@@ -337,12 +525,23 @@ class Context:
 
     def __init__(self, index: FootageIndex, beats_for: Callable[[str], list[float]] | None = None,
                  pick_track: Callable[[str | None], str | None] | None = None,
-                 scope_asset: str | None = None) -> None:
+                 scope_asset: str | None = None, known_track: Callable[[str], bool] | None = None,
+                 reference: dict | None = None) -> None:
         self.index = index
+        self.known_track = known_track or (lambda _t: True)
+        self.reference = reference  # the measured style of the project's reference video
         self.beats_for = beats_for or (lambda _t: [])
         self.pick_track = pick_track or (lambda _m: None)
         self.scope_asset = scope_asset
         self.notes: list[str] = []
+        self._people: dict[tuple[str, str], str] | None = None
+
+    def people(self) -> dict[tuple[str, str], str]:
+        """(asset id, clip person id) -> project person id ("P1" …), matched across clips by face."""
+        if self._people is None:
+            from ..media.people import project_people
+            self._people = project_people(self.index.ordered())
+        return self._people
 
 
 def parse_ops(data: list[dict]) -> list[Op]:
@@ -367,7 +566,8 @@ def apply_ops(plan: EditPlan, ops: list[Op], ctx: Context) -> EditPlan:
             _APPLY[kind](p, op, ctx)
         except KeyError as e:
             raise OpError(str(e).strip("'\"")) from e
-        structural = structural or kind in STRUCTURAL or kind in ("remove_fillers", "remove_silences")
+        structural = structural or kind in STRUCTURAL or kind in ("remove_fillers", "remove_silences", "apply_trend",
+                                                                  "match_reference")
         if kind == "length":
             length_target = op.seconds  # type: ignore[attr-defined]
         if kind == "assemble":
@@ -384,6 +584,7 @@ def apply_ops(plan: EditPlan, ops: list[Op], ctx: Context) -> EditPlan:
             auto.fit_length(p, ctx.index, length_target)
     _clamp_to_sources(p, ctx.index)
     _place_texts(p)
+    _place_layers(p)
     return EditPlan.model_validate(p.model_dump())
 
 
@@ -429,7 +630,7 @@ def _trim(p: EditPlan, op: Trim, ctx: Context) -> None:
 def _output_to_source(p: EditPlan, t: float) -> tuple[int, float]:
     for i, (s, t0) in enumerate(p.timeline()):
         if t0 <= t < t0 + s.duration or i == len(p.segments) - 1:
-            return i, s.start + (t - t0) * s.speed
+            return i, min(s.end, s.start + (t - t0) * s.speed)  # during a freeze-frame: its last frame
     return len(p.segments) - 1, p.segments[-1].end
 
 
@@ -441,8 +642,9 @@ def _split_at_output(p: EditPlan, t: float) -> None:
     if src - s.start < 0.05 or s.end - src < 0.05:
         return
     data = s.model_dump()
-    data.update(id=p.new_id(), start=round(src, 3))
+    data.update(id=p.new_id(), start=round(src, 3))  # a freeze-frame stays at the end, with the second half
     s.end = round(src, 3)
+    s.hold = 0.0
     p.segments.insert(i + 1, Segment(**data))
 
 
@@ -556,14 +758,15 @@ def _captions(p: EditPlan, op: CaptionsOp, ctx: Context) -> None:
         ctx.notes.append("captions are on, but I found no speech to caption")
 
 
-LOOK_FIELDS = ("position", "style", "color", "accent", "background", "size", "animation", "uppercase", "icon")
+LOOK_FIELDS = ("position", "style", "color", "accent", "background", "size", "animation", "uppercase", "icon",
+               "follow", "font", "y")
 
 
 def _set_look(t: TextItem, op: TextLook) -> None:
     for k in LOOK_FIELDS:
         v = getattr(op, k)
         if v is not None:
-            setattr(t, k, None if (k == "icon" and v == "none") else v)
+            setattr(t, k, None if (k in ("icon", "follow") and v == "none") else (v.upper() if k == "follow" else v))
     for words in (t.text, t.subtitle):
         try:
             icons.check(words)
@@ -576,6 +779,8 @@ def _seg_id(p: EditPlan, ref: str | int) -> str:
 
 
 def _add_text(p: EditPlan, op: AddText, ctx: Context) -> None:
+    if len(p.texts) >= MAX_TEXTS:
+        raise OpError(f"a video can hold {MAX_TEXTS} texts; remove some first")
     if op.kind in ("title", "end_card"):
         p.texts = [t for t in p.texts if t.kind != op.kind]  # one title / end card at a time
     anchor = "time" if isinstance(op.at, float) else op.at
@@ -629,7 +834,15 @@ def _remove_text(p: EditPlan, op: RemoveText, ctx: Context) -> None:
 
 
 def _transition(p: EditPlan, op: TransitionOp, ctx: Context) -> None:
+    if op.segment is not None:
+        s = p.seg(op.segment)
+        if p.segments.index(s) == 0:
+            raise OpError("the first clip has nothing to transition from")
+        s.transition_in = Transition(type=op.type, duration=op.duration or 0.4)
+        return
     p.transition.type = op.type
+    for s in p.segments:  # the video-wide choice wins over earlier one-off cuts
+        s.transition_in = None
     if op.duration:
         p.transition.duration = op.duration
 
@@ -642,6 +855,8 @@ def _music(p: EditPlan, op: MusicOp, ctx: Context) -> None:
     if op.track:
         if op.track.startswith("asset:"):
             ctx.index.get(op.track.split(":", 1)[1])
+        elif not ctx.known_track(op.track):
+            raise OpError(f"there is no track {op.track[:40]!r} in the music library")
         p.music.track = op.track
     elif op.mood or not p.music.track:
         picked = ctx.pick_track(op.mood)
@@ -727,8 +942,9 @@ def _split(p: EditPlan, op: Split, ctx: Context) -> None:
             cut = round(s.start + (op.at - t0) * s.speed, 3)
             if cut - s.start < 0.15 or s.end - cut < 0.15:
                 raise OpError("too close to the edge of the clip to split there")
-            second = s.model_copy(update={"id": p.new_id(), "start": cut})
+            second = s.model_copy(update={"id": p.new_id(), "start": cut, "transition_in": None})  # a freeze stays at the end
             s.end = cut
+            s.hold = 0.0
             p.segments.insert(i + 1, second)
             return
     raise OpError(f"there's no clip at {op.at:.1f}s to split")
@@ -741,12 +957,346 @@ def _fix_caption(p: EditPlan, op: FixCaption, ctx: Context) -> None:
     p.captions.corrections = fixes[-500:]
 
 
+def _out_start(p: EditPlan, sid: str) -> float:
+    return next(t0 for s, t0 in p.timeline() if s.id == sid)
+
+
+def _freeze(p: EditPlan, op: Freeze, ctx: Context) -> None:
+    if not p.segments:
+        auto.base_plan(p, ctx.index)
+    if op.segment is not None:
+        p.seg(op.segment).hold = op.seconds
+        return
+    if op.at is None:
+        raise OpError("say where to pause: at (seconds into the video) or segment")
+    _split_at_output(p, op.at)
+    # the clip that now ends at that moment holds its last frame
+    s = min(p.segments, key=lambda x: abs(_out_start(p, x.id) + x.play_duration - op.at))  # type: ignore[operator]
+    s.hold = op.seconds
+
+
+def _spotlight(p: EditPlan, op: Spotlight, ctx: Context) -> None:
+    from ..media.people import best_moment
+
+    if not p.segments:
+        auto.base_plan(p, ctx.index)
+    pmap = ctx.people()
+    if not pmap:
+        raise OpError("I couldn't find anyone's face in this footage, so there's no one to pause on or tag.")
+    wanted = {x.person.upper(): x for x in op.people}
+    # person -> (segment id, source time of their clearest moment): their first proper appearance in the edit (on
+    # screen for 1.5 s or more), else the longest one, so a pause never lands on a split-second glimpse
+    seen: dict[str, list[tuple[str, float, float]]] = {}
+    for s, _t0 in p.timeline():
+        a = ctx.index.assets.get(s.asset_id)
+        for person in (a.people or []) if a else []:
+            pid = pmap.get((s.asset_id, person.id))
+            if not pid or (wanted and pid not in wanted) or person.screen_time < 2.0:
+                continue
+            m = best_moment(person, s.start, s.end)
+            if m is not None:
+                shown = sum(max(0.0, min(tr.end, s.end) - max(tr.start, s.start)) for tr in person.tracks)
+                seen.setdefault(pid, []).append((s.id, m, shown))
+    first: dict[str, tuple[str, float]] = {}
+    for pid, cands in seen.items():
+        good = [c for c in cands if c[2] >= 1.5]
+        sid, m, _ = good[0] if good else max(cands, key=lambda c: c[2])
+        first[pid] = (sid, m)
+    if not first:
+        who = ", ".join(wanted) or "anyone"
+        raise OpError(f"{who} isn't on screen long enough in the current edit to pause on.")
+    if op.tag:
+        unnamed = [pid for pid in first if not (wanted.get(pid) and wanted[pid].name.strip())]
+        if unnamed:
+            raise OpError(f"name tags need a name for {', '.join(sorted(unnamed))}: ask who they are, or pass "
+                          "people=[{person, name}] (only the people you know)")
+    p.texts = [t for t in p.texts if t.follow not in first]  # a new spotlight replaces the old tags
+    order = sorted(first.items(), key=lambda kv: _out_start(p, kv[1][0]) + (kv[1][1] - p.seg(kv[1][0]).start))
+    for pid, (sid, moment) in order:
+        s = p.seg(sid)
+        at = _out_start(p, sid) + (moment - s.start) / s.speed
+        if op.pause > 0:
+            _split_at_output(p, at)
+            s = min(p.segments, key=lambda x: abs(_out_start(p, x.id) + x.play_duration - at))
+            s.hold = op.pause
+        if not op.tag:
+            continue
+        pn = wanted[pid]
+        lead = min(1.0, s.play_duration)  # the tag arrives a moment before the pause
+        t = TextItem(id=p.new_id("t"), kind="lower_third", text=pn.name.strip(), subtitle=pn.subtitle.strip(),
+                     anchor="segment", segment=s.id, offset=round(max(0.0, s.play_duration - lead), 3),
+                     duration=round(lead + op.pause + 1.2 if op.pause > 0 else op.tag_seconds, 3),
+                     style="button", animation="fade", size="m", color="#0B0B0C", background="#FFFFFF", follow=pid)
+        _set_look(t, op)
+        p.texts.append(t)
+
+
 def _watermark(p: EditPlan, op: WatermarkOp, ctx: Context) -> None:
     p.watermark.enabled = op.enabled
     if op.position:
         p.watermark.position = op.position
     if op.size:
         p.watermark.size = op.size
+
+
+# a graphic's natural place and length when the request doesn't say: (y, seconds)
+ELEMENT_DEFAULTS = {"notification": (.13, 3.0), "profile_card": (.16, 3.5), "subscribe": (.66, 3.5), "comment": (.2, 4.0),
+                    "lower_third": (.68, 3.5), "hud_stat": (.14, 5.0), "tier_list": (.5, 10.0), "ranked": (.45, 6.0),
+                    "checklist": (.45, 5.0), "steps": (.45, 6.0), "line_chart": (.42, 4.5), "bar_chart": (.42, 4.5),
+                    "timeline": (.42, 4.5), "title_reveal": (.34, 2.5), "chat_bubble": (.4, 5.0), "poll": (.42, 4.5),
+                    "ticker": (.74, 6.0), "scoreboard": (.12, 4.0), "confetti": (.5, 3.0), "burst": (.5, 2.0)}
+ELEMENT_ACCENT = {"arrow": "#FF3B30", "circle": "#FF3B30", "callout": "#FFD43B", "burst": "#FF3B5C"}
+POS_Y = {"top": .13, "upper": .28, "center": .45, "lower": .62, "bottom": .72}
+
+
+def _place_op(target, op, p: EditPlan) -> None:
+    """Timing shared by adding and updating a graphic."""
+    if op.segment is not None:
+        target.anchor, target.segment = "segment", _seg_id(p, op.segment)
+        if op.offset is not None:
+            target.offset = op.offset
+    elif op.at is not None:
+        target.segment = None
+        target.anchor = op.at if isinstance(op.at, str) else "time"
+        if not isinstance(op.at, str):
+            target.start = float(op.at)
+
+
+def _set_element(e: Element, op) -> None:
+    for k in ("x", "y", "scale", "accent", "color", "background", "sound"):
+        v = getattr(op, k)
+        if v is not None:
+            setattr(e, k, None if (k == "sound" and v == "none") else v)
+    if op.position:
+        e.y = POS_Y[op.position]
+    if op.follow is not None:
+        e.follow = None if op.follow == "none" else op.follow.upper()
+    if e.sound and e.sound not in sfx_lib.load():
+        raise OpError(_no_sound(e.sound))
+    if op.duration is not None:
+        e.duration = op.duration
+
+
+def _no_sound(name: str) -> str:
+    return f"there is no sound {name[:24]!r} (sounds: {', '.join(sfx_lib.load())})"
+
+
+def _add_element(p: EditPlan, op: AddElement, ctx: Context) -> None:
+    if len(p.elements) >= el.MAX_ELEMENTS:
+        raise OpError(f"a video can hold {el.MAX_ELEMENTS} graphics; remove some first")
+    if op.kind not in el.KINDS:
+        raise OpError(f"there is no graphic {op.kind[:30]!r} (kinds: {', '.join(el.KINDS)})")
+    try:
+        props = el.validate_props(op.kind, op.props)
+    except ValueError as e:
+        raise OpError(f"{op.kind}: {str(e)[:300]}") from e
+    y, seconds = ELEMENT_DEFAULTS.get(op.kind, (.45, 3.0))
+    item = Element(id=p.new_id("e"), kind=op.kind, props=props, y=y, duration=seconds,
+                   accent=ELEMENT_ACCENT.get(op.kind, "#22C55E"))
+    if op.kind == "lower_third":
+        item.x = .42
+    if op.kind == "story_bar" and op.at == "start":
+        item.anchor = "whole"
+    else:
+        item.anchor = "start"
+        _place_op(item, op, p)
+    _set_element(item, op)
+    p.elements.append(item)
+
+
+def _find_element(p: EditPlan, eid: str) -> Element:
+    e = next((x for x in p.elements if x.id == eid), None)
+    if not e:
+        raise OpError(f"no graphic {eid} (graphics: {', '.join(x.id for x in p.elements) or 'none'})")
+    return e
+
+
+def _update_element(p: EditPlan, op: UpdateElement, ctx: Context) -> None:
+    e = _find_element(p, op.id)
+    if op.props:
+        try:
+            e.props = el.validate_props(e.kind, {**e.props, **op.props})
+        except ValueError as err:
+            raise OpError(f"{e.kind}: {str(err)[:300]}") from err
+    _place_op(e, op, p)
+    _set_element(e, op)
+
+
+def _remove_element(p: EditPlan, op: RemoveElement, ctx: Context) -> None:
+    p.elements = [e for e in p.elements if not ((op.id is None or e.id == op.id) and (op.kind is None or e.kind == op.kind))]
+    gone = {e.id for e in p.elements}
+    p.sfx = [c for c in p.sfx if c.anchor != "element" or c.ref in gone]
+
+
+def _clip_fx(p: EditPlan, op: ClipFxOp, ctx: Context) -> None:
+    if op.segment is not None:
+        targets = [p.seg(op.segment)]
+    elif op.segments:
+        targets = [p.seg(r) for r in op.segments]
+    elif op.start is not None and op.end is not None:
+        if op.end <= op.start:
+            raise OpError("the range must end after it starts")
+        targets = _segs_in_output(p, op.start, op.end)
+    else:
+        targets = list(p.segments)
+    if not targets:
+        raise OpError("no clips in that range")
+    for s in targets:
+        if op.motion is not None:
+            s.motion = op.motion
+        if op.amount is not None:
+            s.motion_amount = op.amount
+        if op.fx is not None:
+            s.fx = list(op.fx)
+        if op.add_fx:
+            s.fx = list(dict.fromkeys([*s.fx, *op.add_fx]))[:6]
+        if op.look is not None:
+            s.look = None if op.look == "none" else op.look
+
+
+def _auto_motion(p: EditPlan, op: AutoMotion, ctx: Context) -> None:
+    amount = {"subtle": .6, "strong": 1.3}.get(op.style, 1.0)
+    moves = ["push_in", "pull_out", "push_in", "pan_left", "push_in", "pan_right"]
+    for i, s in enumerate(p.segments):
+        if op.style == "off":
+            s.motion = "none"
+        elif s.motion == "none":
+            s.motion, s.motion_amount = moves[i % len(moves)], amount
+
+
+def _add_overlay(p: EditPlan, op: AddOverlay, ctx: Context) -> None:
+    if len(p.overlays) >= MAX_OVERLAYS:
+        raise OpError(f"a video can hold {MAX_OVERLAYS} b-roll layers; remove some first")
+    a = ctx.index.get(op.asset_id)
+    if a.kind not in ("video", "image"):
+        raise OpError("only video clips and photos can go on the b-roll layer")
+    end = min(op.end, a.duration) if a.kind == "video" else op.end
+    if end - op.start < 0.2:
+        raise OpError(f"range {op.start}-{op.end} is outside clip {a.name}")
+    o = Overlay(id=p.new_id("o"), asset_id=op.asset_id, src_start=op.start, src_end=end, start=op.at or 0.0,
+                layout=op.layout, size=op.size, volume=op.volume, speed=op.speed)
+    if op.segment is not None:
+        o.anchor, o.segment, o.offset = "segment", _seg_id(p, op.segment), op.offset
+    p.overlays.append(o)
+
+
+def _remove_overlay(p: EditPlan, op: RemoveOverlay, ctx: Context) -> None:
+    p.overlays = [o for o in p.overlays if op.id is not None and o.id != op.id]
+
+
+def _sfx(p: EditPlan, op: SfxOp, ctx: Context) -> None:
+    if op.sound not in sfx_lib.load():
+        raise OpError(_no_sound(op.sound))
+    if len(p.sfx) >= MAX_SFX:
+        raise OpError(f"a video can hold {MAX_SFX} sound effects; remove some first")
+    c = SfxCue(id=p.new_id("x"), sound=op.sound, start=op.at or 0.0, offset=op.offset, volume=op.volume)
+    if op.segment is not None:
+        c.anchor, c.ref = "segment", _seg_id(p, op.segment)
+    elif op.element:
+        _find_element(p, op.element)
+        c.anchor, c.ref = "element", op.element
+    elif op.text:
+        _find_text(p, op.text)
+        c.anchor, c.ref = "text", op.text
+    elif op.at is None:
+        raise OpError("say when: at (seconds), segment, element or text")
+    p.sfx.append(c)
+
+
+def _remove_sfx(p: EditPlan, op: RemoveSfx, ctx: Context) -> None:
+    p.sfx = [c for c in p.sfx if op.id is not None and c.id != op.id]
+
+
+ARRIVAL_SOUND = {"notification": "notification", "subscribe": "click", "profile_card": "swipe", "price_tag": "cash",
+                 "counter": "tick", "confetti": "success", "line_chart": "riser", "bar_chart": "swipe", "arrow": "swipe",
+                 "circle": "swipe", "title_reveal": "impact", "comment": "pop", "chat_bubble": "pop", "censor": "buzzer"}
+
+
+def _auto_sfx(p: EditPlan, op: AutoSfx, ctx: Context) -> None:
+    if op.on == "off":
+        p.sfx = []
+        return
+    made = 0
+    if op.on in ("cuts", "both"):
+        taken = {c.ref for c in p.sfx if c.anchor == "segment"}
+        # a whoosh on every cut of a fast edit is noise: only cuts between different shots, at least 1.5 s apart
+        last = -9.0
+        for i, (s, t0) in enumerate(p.timeline()):
+            if i == 0 or s.id in taken or t0 - last < 1.5 or s.asset_id == p.segments[i - 1].asset_id:
+                continue
+            p.sfx.append(SfxCue(id=p.new_id("x"), sound="whoosh", anchor="segment", ref=s.id, offset=-.18, volume=op.volume))
+            last = t0
+            made += 1
+    if op.on in ("popups", "both"):
+        have = {c.ref for c in p.sfx if c.anchor in ("element", "text")}
+        for e in p.elements:
+            if e.id not in have and not e.sound and e.kind != "story_bar":
+                p.sfx.append(SfxCue(id=p.new_id("x"), sound=ARRIVAL_SOUND.get(e.kind, "pop"), anchor="element", ref=e.id,
+                                    volume=op.volume))
+                made += 1
+        for t in p.texts:
+            if t.id not in have and t.anchor != "whole":
+                p.sfx.append(SfxCue(id=p.new_id("x"), sound="pop", anchor="text", ref=t.id, volume=op.volume * .8))
+                made += 1
+    p.sfx = p.sfx[:MAX_SFX]
+    if not made:
+        ctx.notes.append("there were no new cuts or popups to add sounds to")
+
+
+def _add_scene(p: EditPlan, op: AddScene, ctx: Context) -> None:
+    s = Segment(id=p.new_id(), asset_id=CARD, start=0.0, end=op.seconds, bg=op.bg, note="generated scene")
+    p.segments.insert(min((op.position or len(p.segments) + 1) - 1, len(p.segments)), s)
+
+
+def _finish_look(p: EditPlan, op: FinishLook, ctx: Context) -> None:
+    for k in ("grain", "vignette", "letterbox", "sharpen"):
+        v = getattr(op, k)
+        if v is not None:
+            setattr(p.finish, k, v)
+
+
+def _speed_ramp(p: EditPlan, op: SpeedRamp, ctx: Context) -> None:
+    s = p.seg(op.segment)
+    if s.src_duration < 0.6:
+        raise OpError("that clip is too short to ramp")
+    n = max(2, min(op.steps, int(s.src_duration / 0.25)))
+    i = p.segments.index(s)
+    pieces = []
+    for k in range(n):
+        a, b = s.start + s.src_duration * k / n, s.start + s.src_duration * (k + 1) / n
+        data = s.model_dump()
+        data.update(id=s.id if k == 0 else p.new_id(), start=round(a, 3), end=round(b, 3),
+                    speed=round(op.start_speed + (op.end_speed - op.start_speed) * k / (n - 1), 3),
+                    hold=s.hold if k == n - 1 else 0.0, transition_in=data["transition_in"] if k == 0 else
+                    {"type": "cut", "duration": 0.4})
+        pieces.append(Segment(**data))
+    p.segments[i:i + 1] = pieces
+
+
+def _apply_trend(p: EditPlan, op: ApplyTrend, ctx: Context) -> None:
+    from . import trends
+
+    recipe = trends.TRENDS.get(op.id)
+    if not recipe:
+        raise OpError(f"there is no trend {op.id[:30]!r} (trends: {', '.join(trends.TRENDS)})")
+    _run_nested(p, trends.recipe_ops(recipe, ctx.index), ctx)
+    ctx.notes.append(f"styled as {recipe.name}")
+
+
+def _match_reference(p: EditPlan, op: MatchReference, ctx: Context) -> None:
+    from . import trends
+
+    if not ctx.reference:
+        raise OpError("this project has no reference video yet: upload one with “Use as style reference”")
+    _run_nested(p, trends.dna_ops(ctx.reference, ctx.index, op.strength), ctx)
+    ctx.notes.append("matched the reference video's style")
+
+
+def _run_nested(p: EditPlan, ops_data: list[dict], ctx: Context) -> None:
+    for o in parse_ops(ops_data):
+        if o.op in STRUCTURAL or o.op == "length":  # type: ignore[attr-defined]
+            auto.base_plan(p, ctx.index)
+        _APPLY[o.op](p, o, ctx)  # type: ignore[attr-defined]
 
 
 _APPLY: dict[str, Callable] = {
@@ -757,7 +1307,12 @@ _APPLY: dict[str, Callable] = {
     "reframe": _reframe, "captions": _captions, "add_text": _add_text, "update_text": _update_text,
     "text_style": _text_style, "remove_text": _remove_text, "transition": _transition, "music": _music, "speed": _speed, "audio": _audio,
     "color": _color, "stabilize": _stabilize, "length": _length, "hook": _hook, "split": _split,
-    "fix_caption": _fix_caption, "watermark": _watermark, "punch_in": _punch_in,
+    "fix_caption": _fix_caption, "watermark": _watermark, "punch_in": _punch_in, "freeze": _freeze,
+    "spotlight": _spotlight, "add_element": _add_element, "update_element": _update_element,
+    "remove_element": _remove_element, "clip_fx": _clip_fx, "auto_motion": _auto_motion, "add_overlay": _add_overlay,
+    "remove_overlay": _remove_overlay, "sfx": _sfx, "remove_sfx": _remove_sfx, "auto_sfx": _auto_sfx,
+    "add_scene": _add_scene, "finish_look": _finish_look, "speed_ramp": _speed_ramp, "apply_trend": _apply_trend,
+    "match_reference": _match_reference,
 }
 
 
@@ -786,8 +1341,48 @@ def _place_texts(p: EditPlan) -> None:
             t.start = 0.0
         elif t.anchor == "end":
             t.start = round(max(0.0, total - t.duration), 3)
+        elif t.anchor == "whole":
+            t.start, t.duration = 0.0, max(0.5, total)
         if total:
             t.duration = round(min(t.duration, max(0.5, total - t.start)), 3)
+
+
+def _place_layers(p: EditPlan) -> None:
+    """Graphics, b-roll and sounds follow what they're tied to, like texts do."""
+    total = p.total_duration()
+    starts = {s.id: t0 for s, t0 in p.timeline()}
+    for e in p.elements:
+        if e.anchor == "segment":
+            if e.segment in starts:
+                e.start = round(starts[e.segment] + e.offset, 3)
+            else:
+                e.anchor, e.segment = "time", None
+        elif e.anchor == "start":
+            e.start = 0.0
+        elif e.anchor == "end":
+            e.start = round(max(0.0, total - e.duration), 3)
+        elif e.anchor == "whole":
+            e.start, e.duration = 0.0, max(0.3, total)
+        if total:
+            e.duration = round(min(e.duration, max(0.3, total - e.start)), 3)
+    for o in p.overlays:
+        if o.anchor == "segment":
+            if o.segment in starts:
+                o.start = round(starts[o.segment] + o.offset, 3)
+            else:
+                o.anchor, o.segment = "time", None
+    p.overlays = [o for o in p.overlays if o.start < total or not total]
+    kept = []
+    texts = {t.id: t.start for t in p.texts}
+    graphics = {e.id: e.start for e in p.elements}
+    for c in p.sfx:
+        base = {"segment": starts, "element": graphics, "text": texts}.get(c.anchor)
+        if base is None:
+            kept.append(c)
+        elif c.ref in base:
+            c.start = round(max(0.0, base[c.ref] + c.offset), 3)
+            kept.append(c)
+    p.sfx = kept
 
 
 # ---------------------------------------------------------------- did an edit change anything you can see?

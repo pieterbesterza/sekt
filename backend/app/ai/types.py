@@ -18,6 +18,9 @@ class PlannerRequest:
     history: list[dict[str, str]] = field(default_factory=list)
     scope_asset: str | None = None
     error: str | None = None  # set on the retry after invalid output
+    env: Any = None  # the agent's tools (ai/agent.py AgentEnv)
+    fence: str = ""  # marker around untrusted data: secret, stable per project so the cached prefix stays valid
+    reference: dict | None = None  # the measured style of the project's reference video
 
 
 @dataclass

@@ -1,15 +1,17 @@
+import { isApp } from "../native";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import { useApp } from "../App";
-import { rand } from "../billing";
+import { rand, usePlay } from "../billing";
 import { trackNewPayments } from "../consent";
 import { Icon } from "../components/Icon";
 import Modal from "../components/Modal";
 
 type Billing = {
   plan: string; plan_until: string | null; can_checkout: boolean; mode: string;
-  subscription: { plan: string; period: string; amount: number; status: string; mode: string; paid_until?: string; cancelled_at?: string } | null;
+  subscription: { plan: string; period: string; amount: number; status: string; mode: string; paid_until?: string; cancelled_at?: string;
+    provider?: string } | null;
   payments: { id: string; plan: string; period: string; amount_gross: number; mode: string; item_name: string; created_at: string }[];
 };
 
@@ -19,6 +21,7 @@ const day = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString("en
 export default function BillingSection() {
   const { reloadMe, toast } = useApp();
   const [b, setB] = useState<Billing | null>(null);
+  const play = usePlay();
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -65,12 +68,13 @@ export default function BillingSection() {
         <p className="muted small">You're on the free beta. Creator and Pro include a monthly allowance of AI edits and much more room.{b.can_checkout ? "" : " They're coming soon."}</p>
       ) : (
         <p className="muted small">
-          {active ? <>Renews automatically ({sub!.period === "month" ? "monthly" : "yearly"}, {rand(sub!.amount)}). </> : <>Cancelled, so you won't be charged again. </>}
+          {active ? <>Renews automatically ({sub!.period === "month" ? "monthly" : "yearly"}, {sub!.provider === "play" ? "through Google Play" : rand(sub!.amount)}). </> : <>Cancelled, so you won't be charged again. </>}
           Paid up until <b>{day(b.plan_until)}</b>.
         </p>
       )}
       <div className="row wrap">
-        <Link className="btn" to="/pricing">{b?.plan === "free" ? "See plans" : "Compare plans"}</Link>
+        {(!isApp || play.enabled) && <Link className="btn" to="/pricing">{b?.plan === "free" ? "See plans" : "Compare plans"}</Link>}
+        {sub?.provider === "play" && <a className="btn ghost" href="https://play.google.com/store/account/subscriptions?package=sekt.ai" target="_blank" rel="noopener noreferrer">Manage in Google Play</a>}
         {active && <button className="btn ghost danger" onClick={() => setConfirm(true)}>Cancel subscription</button>}
       </div>
       {!!b?.payments.length && (
@@ -81,7 +85,7 @@ export default function BillingSection() {
           ))}</tbody>
         </table>
       )}
-      <p className="tiny faint">Payments are processed by PayFast. We never see your card number.</p>
+      {!isApp && <p className="tiny faint">Payments are processed by PayFast. We never see your card number.</p>}
       {confirm && (
         <Modal onClose={() => setConfirm(false)}>
           <h2>Cancel your subscription?</h2>

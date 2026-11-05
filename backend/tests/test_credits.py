@@ -48,6 +48,7 @@ class FakeAI:
 def fake_ai(monkeypatch):
     import app.api.editor as editor
     monkeypatch.setattr(editor, "AnthropicPlanner", FakeAI)
+    monkeypatch.setattr(editor, "AgentPlanner", FakeAI)
     FakeAI.calls = 0
     FakeAI.result = {"ops": [{"op": "assemble", "target_seconds": 10}], "reply": "Done"}
 

@@ -37,5 +37,5 @@ export const BRAND = {
 export const COMMUNITY = {
   youtube: "https://www.youtube.com/@sekt-it",
   reddit: "https://www.reddit.com/r/sektvideo/",
-  discord: "",
+  instagram: "https://www.instagram.com/sekt_ai/",
 };

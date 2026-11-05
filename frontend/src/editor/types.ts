@@ -5,10 +5,11 @@ export type Asset = {
 };
 export type Version = {
   number: number; parent: number; prompt: string; summary: string[]; duration: number; segments: number;
-  aspect: string; preview: string | null; created_at: string;
+  aspect: string; preview: string | null; poster?: string | null; created_at: string;
 };
 export type Seg = {
   id: string; asset_id: string; clip: string; start: number; end: number; speed: number; muted: boolean; volume?: number; note: string;
+  hold?: number; // freeze-frame seconds at the end
   out_start: number; duration: number; thumb: string;
 };
 export type Msg = { id: string; role: string; text: string; data: any; created_at: string };
@@ -20,5 +21,6 @@ export type ProjectState = {
   assets: Asset[]; versions: Version[]; current_version: number; plan: any; timeline: Seg[]; total_duration: number;
   messages: Msg[]; jobs: Job[]; exports: any[]; presets: { id: string; label: string; aspect: string; short: number }[];
   music: { id: string; title: string; moods: string[]; bpm: number; url: string }[];
+  reference?: boolean; // a style reference has been measured for this project
   limits: { max_upload_mb: number; max_asset_minutes: number; raw_minutes_per_day: number; original_retention_days: number };
 };

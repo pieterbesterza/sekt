@@ -1,5 +1,6 @@
+import { isApp, pickClips, type Uploadable } from "../native";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
-import { abs } from "../api";
+import { abs, NO_POSTER } from "../api";
 import { Icon } from "../components/Icon";
 import type { Asset, Job, ProjectState } from "./types";
 
@@ -11,7 +12,7 @@ export type PlayerApi = {
 type Props = {
   st: ProjectState; previewJob?: Job; scopeAsset: Asset | null; busy: boolean;
   apiRef: MutableRefObject<PlayerApi | null>; onTime: (t: number) => void;
-  onFiles: (f: FileList) => void; onRender: (n: number) => void; onEdit: (ops: object[], label: string) => void;
+  onFiles: (f: FileList | Uploadable[]) => void; onRender: (n: number) => void; onEdit: (ops: object[], label: string) => void;
 };
 
 const ASPECTS: [string, string][] = [["9:16", "9:16"], ["1:1", "1:1"], ["4:5", "4:5"], ["16:9", "16:9"]];
@@ -56,12 +57,15 @@ export default function Player({ st, previewJob, scopeAsset, busy, apiRef, onTim
   useEffect(() => setMode("after"), [st.current_version]);
 
   let src: string | null = null;
+  let poster: string | undefined; // a still until it plays: phones otherwise show a grey placeholder
   let label = "";
   if (scopeAsset?.proxy) {
     src = abs(scopeAsset.proxy);
+    poster = scopeAsset.thumb ? abs(scopeAsset.thumb) : undefined;
     label = `Clip: ${scopeAsset.filename}`;
   } else if (shown?.preview) {
     src = abs(shown.preview);
+    poster = shown.poster ? abs(shown.poster) : undefined;
     label = "";
   }
   const rendering = !!previewJob && (!cur?.preview || previewJob.payload?.version === st.current_version);
@@ -155,7 +159,7 @@ export default function Player({ st, previewJob, scopeAsset, busy, apiRef, onTim
 
   return (
     <div className="ed-view" ref={viewRef}>
-      <div className="viewer-stage">
+      <div className="viewer-stage" data-tour="preview">
         {src && parent && !scopeAsset && (
           <div className="seg-toggle compare" role="group" aria-label="Compare with the previous version">
             <button className={mode === "before" ? "on" : ""} onClick={() => setMode("before")} disabled={!parent.preview} title={parent.preview ? `v${parent.number}, before the last change` : "The previous version isn't rendered"}>Before</button>
@@ -166,7 +170,7 @@ export default function Player({ st, previewJob, scopeAsset, busy, apiRef, onTim
           <div className="viewer-fit" ref={fitRef}>
             {box[0] > 0 && (
               <div className="viewer-frame" style={{ width: Math.floor(fw), height: Math.floor(fh) }}>
-                <video key={src} ref={videoRef} src={src} playsInline preload="auto"
+                <video key={src} ref={videoRef} src={src} poster={poster ?? NO_POSTER} playsInline preload="auto" className="video-reveal"
                   onClick={toggle}
                   onPlay={() => setPlaying(true)}
                   onPause={() => { if (!shuttleRate.current) setPlaying(false); }}
@@ -189,7 +193,12 @@ export default function Player({ st, previewJob, scopeAsset, busy, apiRef, onTim
           </div>
         ) : empty ? (
           <div className="viewer-empty">
-            <div className="drop" onClick={() => fileRef.current?.click()}>
+            <div className="drop" onClick={async () => {
+              if (isApp) { // Android's photo picker; the clips upload natively and keep going in the background
+                try { const c = await pickClips(); if (c.length) onFiles(c); return; } catch { /* the browser's picker */ }
+              }
+              fileRef.current?.click();
+            }}>
               <Icon name="upload" size={30} />
               <h2>Drop your raw footage here</h2>
               <div className="muted small" style={{ marginTop: 6 }}>Phone videos, vlogs, talking heads, events, photos. MP4, MOV, MKV or WebM, up to {st.limits.max_upload_mb} MB each. Add music in the Music tab.</div>
@@ -204,10 +213,17 @@ export default function Player({ st, previewJob, scopeAsset, busy, apiRef, onTim
             <button className="btn primary sm" onClick={() => onRender(cur.number)}>Render preview</button>
           </div></div>
         ) : (
-          <div className="viewer-empty"><div className="col" style={{ alignItems: "center", maxWidth: 340 }}>
-            {cur ? <span className="spinner" /> : <Icon name="sparkles" size={28} />}
-            <div>{cur ? "Rendering your preview…" : "Pick a style or describe your video in the chat. The preview appears here."}</div>
-          </div></div>
+          <div className="viewer-empty">{!(rendering && previewJob) && ( // while rendering, the playhead and the status card say it
+            <div className="col" style={{ alignItems: "center", maxWidth: 340 }}>
+              {cur ? <span className="spinner" /> : <Icon name="sparkles" size={28} />}
+              <div>{cur ? "Rendering your preview…" : "Pick a style or describe your video in the chat. The preview appears here."}</div>
+            </div>
+          )}</div>
+        )}
+        {rendering && previewJob && previewJob.status !== "queued" && ( // the playhead renders its way across
+          <div className="render-scan" aria-hidden="true" style={{ ["--p" as any]: `${Math.max(2, previewJob.progress * 100)}%` }}>
+            <i className="render-veil" /><i className="render-head" />
+          </div>
         )}
         {rendering && previewJob && (
           <div className="viewer-status" role="status">

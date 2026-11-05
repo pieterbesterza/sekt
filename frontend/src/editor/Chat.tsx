@@ -1,8 +1,10 @@
+import { isApp } from "../native";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApp } from "../App";
 import { Icon } from "../components/Icon";
-import { StyleGrid } from "./Styles";
+import { api } from "../api";
+import { StyleGrid, TrendList } from "./Styles";
 import Transcript from "./Transcript";
 import type { Job, Msg, ProjectState } from "./types";
 
@@ -21,7 +23,7 @@ function loadHistory(): string[] {
 }
 
 type Props = {
-  messages: Msg[]; thinking: boolean; onSend: (m: string) => void; onStyle: (id: string) => void; st: ProjectState; scope: string | null;
+  messages: Msg[]; thinking: boolean; onSend: (m: string) => void; onStyle: (id: string) => void; onTrend: (id: string) => void; st: ProjectState; scope: string | null;
   setScope: (s: string | null) => void; onActivate: (n: number) => void; jobs: Job[];
   playhead: number; onSeek: (t: number) => void; onEdit: (ops: object[], label: string) => void;
   brand: { color: string | null; logo: string | null } | null; inputRef: React.RefObject<HTMLTextAreaElement>;
@@ -29,7 +31,7 @@ type Props = {
 
 /** The assistant: describe the video, get a version. The conversation stays readable (no bubbles for the AI, the
  *  list of changes folded away), and the box at the bottom always shows what a request costs. */
-export default function Chat({ messages, thinking, onSend, onStyle, st, scope, setScope, onActivate, jobs, playhead, onSeek, onEdit, brand, inputRef }: Props) {
+export default function Chat({ messages, thinking, onSend, onStyle, onTrend, st, scope, setScope, onActivate, jobs, playhead, onSeek, onEdit, brand, inputRef }: Props) {
   const { me, models } = useApp();
   const [text, setText] = useState("");
   const [tab, setTab] = useState<"ai" | "text">("ai");
@@ -112,7 +114,9 @@ export default function Chat({ messages, thinking, onSend, onStyle, st, scope, s
         <div className="chat-log scroll" ref={logRef} aria-live="polite">
           {showStyles && st.current_version > 0 && (
             <div className="chat-styles">
-              <div className="tiny faint" style={{ marginBottom: 8 }}>Start over in a style. Your current version stays in the history.</div>
+              <div className="tiny faint" style={{ marginBottom: 8 }}>Trending looks, applied to this cut. Free, and you can undo.</div>
+              <TrendList onPick={(id) => { setShowStyles(false); onTrend(id); }} disabled={thinking || ready.length === 0} />
+              <div className="tiny faint" style={{ margin: "14px 0 8px" }}>Or start over in a style. Your current version stays in the history.</div>
               <StyleGrid value={st.project.style} onPick={(id) => { setShowStyles(false); onStyle(id); }} disabled={thinking || ready.length === 0} />
             </div>
           )}
@@ -131,7 +135,7 @@ export default function Chat({ messages, thinking, onSend, onStyle, st, scope, s
           )}
           {messages.map((m) => <Bubble key={m.id} m={m} onPick={submit} onActivate={onActivate} current={st.current_version}
             onRetry={retryOf[m.id] && !thinking ? () => onSend(retryOf[m.id]) : undefined} />)}
-          {thinking && <Thinking clips={ready.length} />}
+          {thinking && <Thinking clips={ready.length} project={st.project.id} />}
           {analyzeJobs.length > 0 && (
             <div className="msg assistant">
               <span className="mark"><span className="spinner" style={{ width: 11, height: 11 }} /></span>
@@ -161,7 +165,7 @@ export default function Chat({ messages, thinking, onSend, onStyle, st, scope, s
               {chips.slice(0, 5).map((c) => <button key={c} className="chip click" onClick={() => submit(c)}>{c}</button>)}
             </div>
           )}
-          <div className="composer">
+          <div className="composer" data-tour="ask">
             {scoped && (
               <div style={{ padding: "8px 10px 0" }}>
                 <span className="scope-pill"><span className="ellipsis">Only {scoped.filename}</span><button onClick={() => setScope(null)} aria-label="Edit the whole video"><Icon name="x" size={12} /></button></span>
@@ -179,7 +183,7 @@ export default function Chat({ messages, thinking, onSend, onStyle, st, scope, s
                 } else if (e.key === "Escape") (e.target as HTMLTextAreaElement).blur();
               }} />
             <div className="composer-bar">
-              <span className="cost grow">{credits === undefined ? "Enter to send · Shift+Enter for a new line" : `${price} credit${price > 1 ? "s" : ""} per AI edit · ${credits} left · simple edits are free`}</span>
+              <span className="cost grow">{credits === undefined ? (isApp ? "" : "Enter to send · Shift+Enter for a new line") : `${price} credit${price > 1 ? "s" : ""} per AI edit · ${credits} left · simple edits are free`}</span>
               <button className="btn primary icon send" onClick={() => submit()} disabled={thinking || !text.trim()} title="Send (Enter)" aria-label="Send"><Icon name="send" size={15} /></button>
             </div>
           </div>
@@ -189,13 +193,18 @@ export default function Chat({ messages, thinking, onSend, onStyle, st, scope, s
   );
 }
 
-function Thinking({ clips }: { clips: number }) {
+function Thinking({ clips, project }: { clips: number; project: string }) {
   const [i, setI] = useState(0);
+  const [live, setLive] = useState<string | null>(null); // what the agent is really doing, once it has said
   useEffect(() => {
-    const t = window.setInterval(() => setI((n) => Math.min(n + 1, STEPS.length - 1)), 4000);
-    return () => window.clearInterval(t);
-  }, []);
-  const step = i === 1 && clips ? `Looking through ${clips} clip${clips === 1 ? "" : "s"}` : STEPS[i];
+    const t = window.setInterval(() => setI((n) => Math.min(n + 1, 1)), 4000);
+    const p = window.setInterval(() => {
+      api<{ agent_status?: { text: string } | null }>(`/api/projects/${project}/status`)
+        .then((r) => { if (r.agent_status?.text) setLive(r.agent_status.text); }).catch(() => {});
+    }, 1500);
+    return () => { window.clearInterval(t); window.clearInterval(p); };
+  }, [project]);
+  const step = live ?? (i === 1 && clips ? `Looking through ${clips} clip${clips === 1 ? "" : "s"}` : STEPS[i]);
   return (
     <div className="msg assistant">
       <span className="mark"><span className="spinner" style={{ width: 11, height: 11 }} /></span>

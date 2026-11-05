@@ -3,6 +3,7 @@
  * the person has an account) and claimed once they're signed in, verified and past the terms.
  */
 import { api } from "./api";
+import { PUBLIC_ORIGIN } from "./native";
 
 const KEY = "sekt-ref";
 const DAYS = 30;
@@ -55,5 +56,5 @@ export async function claimReferral(): Promise<number> {
 }
 
 export function inviteLink(code: string): string {
-  return `${window.location.origin}/?ref=${code}`;
+  return `${PUBLIC_ORIGIN}/?ref=${code}`;
 }

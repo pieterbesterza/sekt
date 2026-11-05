@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from app.plan.ops import Context, apply_ops, parse_ops
@@ -148,7 +149,7 @@ def test_captions_dodge_title_card(index):
     caps = [line for line in ass.splitlines() if line.startswith("Dialogue: 0,")]
     early = [c for c in caps if c.split(",")[1] < "0:00:03.00"]
     late = [c for c in caps if c.split(",")[1] >= "0:00:03.00"]
-    assert early and all("\\pos(540,1536)" in c for c in early)  # moved below the title, above the platform UI
+    assert early and all("\\pos(540,1430)" in c for c in early)  # the nearest free spot below the title
     assert late and not any("\\pos(" in c for c in late)  # back home once the title is gone
 
 
@@ -188,7 +189,7 @@ def test_every_style_builds_a_valid_edit(index):
 
 
 def test_new_colour_looks_render(index):
-    for look, needle in (("teal_orange", "colorbalance=rs=-0.10"), ("vintage", "curves=preset=vintage"),
+    for look, needle in (("teal_orange", "colorbalance=rs=-0.09"), ("vintage", "curves=r="),
                          ("vibrant", "vibrance=intensity")):
         p = plan3()
         p.color.preset = look
@@ -212,7 +213,7 @@ def test_watermark_overlays_the_brand_logo(index):
     p.watermark.enabled, p.watermark.position = True, "bl"
     cmd = build(p, index, sources(index), RenderSpec(logo_path=Path("/brand/logo.png")), Path("/o.mp4"))
     graph = cmd.args[cmd.args.index("-filter_complex") + 1]
-    assert "colorchannelmixer=aa=0.85[logo]" in graph and "[vpre][logo]overlay=" in graph
+    assert "colorchannelmixer=aa=0.85[logo]" in graph and "[vj][logo]overlay=" in graph
     assert cmd.args[cmd.args.index("/brand/logo.png") - 2:cmd.args.index("/brand/logo.png")] == ["1", "-i"]
     # no logo in the brand kit: the plan's watermark is ignored rather than failing
     graph = build(p, index, sources(index), RenderSpec(), Path("/o.mp4")).args
@@ -352,3 +353,27 @@ def test_talking_clips_are_levelled_before_the_duck(index):
     graph = g[g.index("-filter_complex") + 1]
     assert graph.count("volume=11.0dB") == 1
     assert "release=1000" in graph
+
+
+def test_camera_keeps_up_with_a_fast_lean_and_covers_the_whole_clip():
+    from app.media.analyze import TRACK_POINTS, camera_path
+
+    # a head sweeping across the frame and back, like a speaker leaning: a 9:16 crop of 16:9 is only .32 wide
+    hits = [(t / 4, .45 + .3 * max(0, 1 - abs(t / 4 - 1.5))) for t in range(120)]
+    path = camera_path(hits, 30)
+    assert len(path) <= TRACK_POINTS and path[-1][0] >= 30
+    ts, xs = zip(*path)
+    assert all(abs(float(np.interp(t, ts, xs)) - x) < .1 for t, x in hits)
+
+
+def test_captions_step_below_a_graphic_not_onto_the_face():
+    from app.render.captions import _free_y
+
+    H = 1920
+    header, graph, face = (200, 360), (860, 1520), (340, 860)
+    cap_h = 190
+    y = _free_y(1420, [header, graph, face], cap_h, H, True)
+    assert graph[1] <= y - cap_h / 4 and y + cap_h / 4 <= H * .86  # one line under the graph
+    y = _free_y(1420, [header, (860, 1680), face], cap_h, H, True)  # no room anywhere: low, never on the face
+    assert y > face[1]
+    assert _free_y(1420, [(1300, 1500)], cap_h, H, True) == 1205  # nearest free spot when there's plenty of room

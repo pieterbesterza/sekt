@@ -1,8 +1,23 @@
 [
   {
-    "origin": ["https://sektvideo.com", "https://www.sektvideo.com", "https://sekt-ai.web.app", "https://sekt-ai.firebaseapp.com"],
-    "method": ["PUT", "GET", "HEAD"],
-    "responseHeader": ["Content-Type", "Content-Range", "Range", "x-goog-content-length-range"],
+    "origin": [
+      "https://sektvideo.com",
+      "https://www.sektvideo.com",
+      "https://sekt-ai.web.app",
+      "https://sekt-ai.firebaseapp.com",
+      "https://app.sektvideo.com"
+    ],
+    "method": [
+      "PUT",
+      "GET",
+      "HEAD"
+    ],
+    "responseHeader": [
+      "Content-Type",
+      "Content-Range",
+      "Range",
+      "x-goog-content-length-range"
+    ],
     "maxAgeSeconds": 3600
   }
 ]

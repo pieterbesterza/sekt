@@ -113,9 +113,32 @@ def detect_faces(path: Path, duration: float) -> list[tuple[float, float, float,
     return out
 
 
-def track_subject(path: Path, start: float, duration: float, fps: float = 2.0) -> list[tuple[float, float]]:
-    """Where the main face is horizontally (0..1) through one clip range: (seconds from `start`, x), smoothed and
-    with the pan speed limited so the virtual camera moves like an operator, not a jitter. Empty if no face."""
+TRACK_FPS = 4.0
+TRACK_POINTS = 48  # the crop's position is one nested ffmpeg expression, so the path has to stay short
+
+
+def camera_path(hits: list[tuple[float, float]], length: float) -> list[tuple[float, float]]:
+    """A smooth virtual camera through face sightings (seconds, x 0..1). The whole clip is known up front, so the
+    smoothing looks both ways: the camera moves with the head, not after it, and a fast lean stays in a narrow crop."""
+    ts = np.array([t for t, _ in hits])
+    xs = np.array([x for _, x in hits])
+    xs = np.array([float(np.median(xs[max(0, i - 2):i + 3])) for i in range(len(xs))])  # drop one-frame misdetections
+    step = 1 / TRACK_FPS
+    grid = np.arange(0.0, max(length, step) + step, step)
+    kernel = np.exp(-.5 * (np.arange(-3, 4) * step / .15) ** 2)
+    path = np.convolve(np.pad(np.interp(grid, ts, xs), 3, mode="edge"), kernel / kernel.sum(), mode="valid")
+    keep = [0, len(grid) - 1]  # the fewest straight lines that stay on the path, covering the whole clip
+    while len(keep) < TRACK_POINTS:
+        line = np.interp(grid, grid[keep], path[keep])
+        worst = int(np.argmax(np.abs(line - path)))
+        if abs(line[worst] - path[worst]) < .008:
+            break
+        keep = sorted({*keep, worst})
+    return [(round(float(grid[i]), 3), round(float(path[i]), 4)) for i in keep]
+
+
+def track_subject(path: Path, start: float, duration: float, fps: float = TRACK_FPS) -> list[tuple[float, float]]:
+    """Where the main face is horizontally (0..1) through one clip range: (seconds from `start`, x). Empty if no face."""
     import cv2
 
     cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
@@ -135,17 +158,7 @@ def track_subject(path: Path, start: float, duration: float, fps: float = 2.0) -
             hits.append(((i + 0.5) / fps, (x + w / 2) / W))
     if len(hits) < max(2, n // 3):  # a face in under a third of the frames: not worth following
         return []
-    xs = np.array([x for _, x in hits])
-    ts = [t for t, _ in hits]
-    xs = np.array([float(np.median(xs[max(0, i - 1):i + 2])) for i in range(len(xs))])  # drop one-frame misdetections
-    out = [(0.0, float(xs[0]))]
-    max_step = 0.35  # at most a third of the frame per second
-    for t, x in zip(ts, xs):
-        pt, px = out[-1]
-        dt = max(1e-3, t - pt)
-        step = max(-max_step * dt, min(max_step * dt, x - px))
-        out.append((round(float(t), 3), round(float(px + 0.6 * step), 4)))  # ease towards the face
-    return out[:24]
+    return camera_path(hits, duration)
 
 
 def audio_envelope(path: Path, duration: float, wav_out: Path | None = None) -> tuple[np.ndarray, int]:
@@ -253,6 +266,34 @@ def make_proxy(src: Path, dst: Path, duration: float, on_progress: Callable[[flo
               duration=duration, on_progress=on_progress, should_cancel=should_cancel)
 
 
+def best_still(src: Path, dst: Path, duration: float, width: int = 480) -> None:
+    """The clearest of a few frames (well lit, with detail) as the still for a clip, preview or export, so a video
+    that opens in the dark or on a fade doesn't get a black thumbnail."""
+    import cv2
+
+    times = sorted({round(min(max(0.0, duration - 0.1), t), 2) for t in
+                    (duration * 0.12, duration * 0.3, duration * 0.5, duration * 0.7, min(1.0, duration / 3))})
+    best, score = None, -1.0
+    for i, t in enumerate(times):
+        cand = dst.with_name(f"{dst.stem}.cand{i}.jpg")
+        try:
+            thumbnail(src, cand, t, width)
+            img = cv2.imread(str(cand), cv2.IMREAD_GRAYSCALE)
+            if img is None:
+                continue
+            mean, std = float(img.mean()), float(img.std())
+            s = std * (1.0 - abs(mean - 120) / 160)  # detail, preferring mid exposure over near-black or blown out
+            if s > score:
+                best, score = cand, s
+        except Exception:  # noqa: BLE001 - try the next moment
+            continue
+    for f in dst.parent.glob(f"{dst.stem}.cand*.jpg"):
+        if f == best:
+            f.replace(dst)
+        else:
+            f.unlink(missing_ok=True)
+
+
 def thumbnail(src: Path, dst: Path, t: float, width: int = 480) -> None:
     ff.run([settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-ss", f"{max(0, t):.2f}",
             "-i", str(src), "-frames:v", "1", "-vf", f"scale={width}:-2", "-q:v", "4", str(dst)], timeout=60)
@@ -333,7 +374,7 @@ def analyze(asset_id: str, name: str, position: int, src: Path, workdir: Path, p
     timings["proxy"] = time.monotonic() - t
     check()
     t = time.monotonic()
-    thumbnail(proxy, workdir / "thumb.jpg", min(pr.duration * 0.3, max(0.0, pr.duration - 0.1)))
+    best_still(proxy, workdir / "thumb.jpg", pr.duration)
     timings["thumbs"] = time.monotonic() - t
 
     # 2. visual signals
@@ -348,6 +389,17 @@ def analyze(asset_id: str, name: str, position: int, src: Path, workdir: Path, p
     t = time.monotonic()
     faces = detect_faces(proxy, pr.duration)
     timings["faces"] = time.monotonic() - t
+    check()
+    progress(0.5, "Recognising people")
+    t = time.monotonic()
+    from .people import detect_people
+    try:
+        idx.people = detect_people(proxy, pr.duration, should_cancel)
+    except ff.Canceled:
+        raise
+    except Exception:  # noqa: BLE001 - who's who is a bonus; the clip is usable without it
+        log.exception("people detection failed")
+    timings["people"] = time.monotonic() - t
     check()
 
     # 3. audio + speech

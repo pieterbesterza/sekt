@@ -1,3 +1,4 @@
+import { isApp, pickClips, type Uploadable } from "../native";
 import { useEffect, useRef, useState } from "react";
 import { abs, api, fmtDur, fmtTime } from "../api";
 import { Icon } from "../components/Icon";
@@ -8,7 +9,7 @@ export type MediaTab = "footage" | "music";
 type Props = {
   st: ProjectState; jobs: Job[]; uploads: Uploading[]; scope: string | null; setScope: (s: string | null) => void;
   tab: MediaTab; setTab: (t: MediaTab) => void; busy: boolean;
-  onFiles: (f: FileList | File[], intent: "footage" | "music") => void; onDelete: (id: string) => void;
+  onFiles: (f: FileList | Uploadable[], intent: "footage" | "music" | "reference") => void; onDelete: (id: string) => void;
   onRetry: (key: string) => void; onDismiss: (key: string) => void; onEdit: (ops: object[], label: string) => void;
 };
 
@@ -22,7 +23,7 @@ export default function Bin(p: Props) {
   const { st, tab, setTab } = p;
   const footage = st.assets.filter((a) => a.kind !== "audio");
   const tracks = st.assets.filter((a) => a.kind === "audio");
-  const upF = p.uploads.filter((u) => u.intent === "footage");
+  const upF = p.uploads.filter((u) => u.intent !== "music");
   const upM = p.uploads.filter((u) => u.intent === "music");
   return (
     <aside className="bin ed-media" aria-label="Media">
@@ -46,14 +47,25 @@ function Picker({ accept, intent, onFiles, label, hint, compact }: {
 }) {
   const ref = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
+  // in the app, footage comes through Android's photo picker and uploads natively (it survives leaving the app)
+  const open = async () => {
+    if (isApp && intent === "footage") {
+      try {
+        const clips = await pickClips();
+        if (clips.length) onFiles(clips, intent);
+        return;
+      } catch { /* fall back to the browser's picker */ }
+    }
+    ref.current?.click();
+  };
   return (
     <>
       <input ref={ref} type="file" multiple hidden accept={accept} onChange={(e) => { if (e.target.files?.length) onFiles(e.target.files, intent); e.target.value = ""; }} />
       {compact ? (
-        <button className="btn sm" style={{ width: "100%" }} onClick={() => ref.current?.click()}><Icon name="upload" size={14} /> {label}</button>
+        <button className="btn sm" style={{ width: "100%" }} onClick={open}><Icon name="upload" size={14} /> {label}</button>
       ) : (
-        <div className={`bin-drop ${over ? "over" : ""}`} role="button" tabIndex={0} onClick={() => ref.current?.click()}
-          onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && ref.current?.click()}
+        <div className={`bin-drop ${over ? "over" : ""}`} role="button" tabIndex={0} onClick={open}
+          onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && open()}
           onDragEnter={() => setOver(true)} onDragLeave={() => setOver(false)}
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => { e.preventDefault(); e.stopPropagation(); setOver(false); if (e.dataTransfer.files?.length) onFiles(e.dataTransfer.files, intent); }}>
@@ -101,8 +113,25 @@ function Footage(p: Props & { footage: Asset[] }) {
         <Clip key={a.id} a={a} job={p.jobs.find((j) => j.kind === "analyze" && j.payload?.asset_id === a.id)} selected={p.scope === a.id}
           used={used.has(a.id)} onClick={() => p.setScope(p.scope === a.id ? null : a.id)} onDelete={() => p.onDelete(a.id)} />
       ))}
-      <Picker accept={VIDEO_ACCEPT} intent="footage" onFiles={p.onFiles} compact={p.footage.length > 0}
-        label={p.footage.length ? "Add footage" : "Add your clips"} hint="Video or photos, many at once" />
+      <div data-tour="clips">
+        <Picker accept={VIDEO_ACCEPT} intent="footage" onFiles={p.onFiles} compact={p.footage.length > 0}
+          label={p.footage.length ? "Add footage" : "Add your clips"} hint="Video or photos, many at once" />
+      </div>
+      <Reference onFiles={p.onFiles} has={!!p.st.reference} />
+    </div>
+  );
+}
+
+/** A video to learn from: SEKT measures how it's edited, then deletes it. It never joins the footage. */
+function Reference({ onFiles, has }: { onFiles: Props["onFiles"]; has: boolean }) {
+  const ref = useRef<HTMLInputElement>(null);
+  return (
+    <div className="bin-ref">
+      <input ref={ref} type="file" hidden accept="video/*" onChange={(e) => { if (e.target.files?.length) onFiles(e.target.files, "reference"); e.target.value = ""; }} />
+      <button className="btn sm ghost" style={{ width: "100%" }} onClick={() => ref.current?.click()}>
+        <Icon name="eye" size={14} /> {has ? "Copy a different video's style" : "Copy a video's style"}
+      </button>
+      {has && <div className="tiny faint">Style saved. Say “match the reference” in the chat.</div>}
     </div>
   );
 }

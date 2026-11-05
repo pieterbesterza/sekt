@@ -17,7 +17,7 @@ API_URL=https://sekt-api-$NUM.$R.run.app
 PAYFAST_MODE=${PAYFAST_MODE:-live}  # sandbox | live (live needs the payfast-* secrets)
 BILLING=${BILLING:-1}  # 1: everyone can buy plans and credit packs; 0: only admins and testers
 OWN_AUTH_DOMAIN=${OWN_AUTH_DOMAIN:-1}  # Google sign-in runs on sektvideo.com (redirect URIs added 2026-10-27)
-ORIGINS="https://sektvideo.com,https://www.sektvideo.com,https://sekt-ai.web.app,https://sekt-ai.firebaseapp.com"
+ORIGINS="https://sektvideo.com,https://www.sektvideo.com,https://sekt-ai.web.app,https://sekt-ai.firebaseapp.com,https://app.sektvideo.com"  # last: the Android app (Capacitor WebView origin)
 
 if [[ "${1:-}" != "--no-build" ]]; then
   # every file the backend ships with must be in the upload (a missing data file once broke sign-in)
@@ -72,10 +72,17 @@ if gcloud secrets describe $PF-passphrase --project $P >/dev/null 2>&1; then
   API_SECRETS="$API_SECRETS,SEKT_PAYFAST_MERCHANT_ID=$PF-merchant-id:latest,SEKT_PAYFAST_MERCHANT_KEY=$PF-merchant-key:latest,SEKT_PAYFAST_PASSPHRASE=$PF-passphrase:latest"
 fi
 
+# Google Play Billing (api/play.py): the key in the Pub/Sub push URL for renewals/refunds; purchases in the app open
+# with PLAY_BILLING=1 once the products exist in Play Console (testers can always buy)
+if gcloud secrets describe sekt-play-rtdn-key --project $P >/dev/null 2>&1; then
+  API_SECRETS="$API_SECRETS,SEKT_PLAY_RTDN_KEY=sekt-play-rtdn-key:latest"
+fi
+PLAY_BILLING=${PLAY_BILLING:-0}
+
 # API: public, light, scales to zero
 gcloud run deploy sekt-api "${COMMON[@]}" --set-secrets "$API_SECRETS" --allow-unauthenticated \
   --cpu 1 --memory 2Gi --concurrency 20 --timeout 300 --cpu-boost \
-  --set-env-vars "^|^SEKT_ROLE=api|SEKT_SERVICE_ACCOUNT=$SA|SEKT_WORKER_URL=$WORKER_URL|SEKT_BUCKET=$BUCKET|SEKT_ORIGINS=$ORIGINS|SEKT_PUBLIC_API=$API_URL|SEKT_PAYFAST=$PAYFAST_MODE|SEKT_AI_DAILY_BUDGET=$AI_DAILY_BUDGET|SEKT_FREE_AI_DAILY_BUDGET=$FREE_AI_DAILY_BUDGET|SEKT_BILLING=$BILLING" \
+  --set-env-vars "^|^SEKT_ROLE=api|SEKT_SERVICE_ACCOUNT=$SA|SEKT_WORKER_URL=$WORKER_URL|SEKT_BUCKET=$BUCKET|SEKT_ORIGINS=$ORIGINS|SEKT_PUBLIC_API=$API_URL|SEKT_PAYFAST=$PAYFAST_MODE|SEKT_AI_DAILY_BUDGET=$AI_DAILY_BUDGET|SEKT_FREE_AI_DAILY_BUDGET=$FREE_AI_DAILY_BUDGET|SEKT_BILLING=$BILLING|SEKT_PLAY_BILLING=$PLAY_BILLING" \
   --quiet
 
 # Website
@@ -95,6 +102,7 @@ cat > firebase.json <<EOF
   "storage": {"rules": "deploy/storage.rules"},
   "hosting": {
     "public": "frontend/dist",
+    "ignore": ["firebase.json", "**/node_modules/**"],
     "cleanUrls": true,
     "trailingSlash": false,
     "rewrites": [{"source": "**", "destination": "/index.html"}],

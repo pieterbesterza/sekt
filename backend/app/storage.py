@@ -33,6 +33,7 @@ class Storage(Protocol):
     def list_sizes(self, prefix: str) -> list[tuple[str, int]]: ...
     def signed_get(self, key: str, ttl: int, download_name: str | None = None, content_type: str | None = None) -> str: ...
     def signed_put(self, key: str, content_type: str, ttl: int = 3600, max_bytes: int = 0) -> str: ...
+    def resumable_session(self, key: str, content_type: str, size: int, origin: str | None) -> str | None: ...
 
 
 class LocalStorage:
@@ -104,6 +105,9 @@ class LocalStorage:
     def signed_put(self, key: str, content_type: str, ttl: int = 3600, max_bytes: int = 0) -> str:
         raise NotImplementedError
 
+    def resumable_session(self, key: str, content_type: str, size: int, origin: str | None) -> str | None:
+        return None  # local uploads are one PUT to the API
+
 
 class GCSStorage(LocalStorage):
     """Paths go through the FUSE mount; listing, deletes and signed URLs go through the GCS API."""
@@ -173,6 +177,13 @@ class GCSStorage(LocalStorage):
         return self.bucket.blob(key).generate_signed_url(
             version="v4", expiration=dt.timedelta(seconds=ttl), method="PUT", content_type=content_type,
             headers=headers, **self._signing_kwargs())
+
+    def resumable_session(self, key: str, content_type: str, size: int, origin: str | None) -> str | None:
+        """A resumable upload session: the client sends the file in chunks and, after a dropped connection (a phone
+        locking, Wi-Fi to mobile data), asks how much arrived and carries on. Cloud Storage holds the session to the
+        declared size, so nothing bigger can land. The origin is needed for browser CORS on the chunk requests."""
+        return self.bucket.blob(key).create_resumable_upload_session(
+            content_type=content_type, size=size, origin=origin, timeout=30)
 
 
 storage: Storage = (GCSStorage(settings.bucket, Path(settings.media_mount)) if settings.backend == "gcp"

@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import { useApp } from "../App";
-import { startTopup, type Pack } from "../billing";
+import { startTopup, usePlay, type Pack } from "../billing";
+import { isApp } from "../native";
 import { Icon } from "../components/Icon";
 import BillingSection from "../pages/BillingSection";
 import { useTitle } from "../title";
@@ -57,26 +58,33 @@ export function WalletChip({ compact = false }: { compact?: boolean }) {
   );
 }
 
-export function PackButtons({ packs, canBuy, label = "credits" }: { packs: Pack[]; canBuy: boolean; label?: string }) {
+export function PackButtons({ packs, canBuy, label = "credits", prices = {}, onBought }: {
+  packs: Pack[]; canBuy: boolean; label?: string; prices?: Record<string, string>; onBought?: () => void;
+}) {
   const { toast } = useApp();
   const [busy, setBusy] = useState("");
   const buy = async (id: string) => {
     setBusy(id);
     try {
-      await startTopup(id);
+      await startTopup(id); // website: leaves for PayFast; app: Google Play, returns when the credits are in
+      if (isApp) {
+        toast(`${packs.find((p) => p.id === id)?.credits ?? ""} credits added. Thank you!`, "ok");
+        onBought?.();
+      }
     } catch (e: any) {
-      toast(e.message, "error");
-      setBusy("");
+      if (!/cancel/i.test(e?.message || "")) toast(e.message, "error");
+    } finally {
+      if (isApp) setBusy("");
     }
   };
   const best = packs.length > 1 ? packs.reduce((a, b) => (b.usd / b.credits < a.usd / a.credits ? b : a)) : null;
   return (
     <div className="pack-row">
       {packs.map((p) => (
-        <button key={p.id} className={`pack ${best?.id === p.id ? "best" : ""}`} disabled={!canBuy || !!busy} onClick={() => buy(p.id)} title={canBuy ? `Charged as R${p.zar}` : "Coming soon"}>
+        <button key={p.id} className={`pack ${best?.id === p.id ? "best" : ""}`} disabled={!canBuy || !!busy} onClick={() => buy(p.id)} title={canBuy ? (isApp ? "Through Google Play" : `Charged as R${p.zar}`) : "Coming soon"}>
           {best?.id === p.id && <span className="pack-tag">Best value</span>}
           <b>{p.credits}</b><span>{label}</span>
-          <em>{busy === p.id ? <span className="spinner" /> : canBuy ? `$${p.usd}` : "Soon"}</em>
+          <em>{busy === p.id ? <span className="spinner" /> : canBuy ? (prices[`credits_${p.id}`] ?? `$${p.usd}`) : "Soon"}</em>
           <small>{(p.usd / p.credits * 100).toFixed(1)}¢ each</small>
         </button>
       ))}
@@ -88,6 +96,7 @@ export default function WalletPage() {
   useTitle("Wallet");
   const { me, reloadMe, toast } = useApp();
   const [w, setW] = useState<WalletData | null>(null);
+  const play = usePlay(() => { reloadMe(); api<WalletData>("/api/wallet").then(setW).catch(() => {}); });
 
   useEffect(() => {
     const load = () => api<WalletData>("/api/wallet").then(setW).catch((e) => toast(e.message, "error"));
@@ -114,7 +123,7 @@ export default function WalletPage() {
   ] : [];
   return (
     <>
-      <div className="topbar"><div className="grow"><h1>Wallet</h1><div className="muted">Your AI credits, credit packs and plan.</div></div></div>
+      {!isApp && <div className="topbar"><div className="grow"><h1>Wallet</h1><div className="muted">Your AI credits, credit packs and plan.</div></div></div>}
 
       <section className={`glass wallet-hero ${tone}`}>
         <div className="wallet-gauge">
@@ -152,7 +161,8 @@ export default function WalletPage() {
         <section className="glass pad col" style={{ gap: 12 }}>
           <div className="row"><Icon name="plus" /><h2 className="grow">Top up</h2></div>
           <p className="muted small">One-off credit packs on any plan. They're added as soon as PayFast confirms the payment, and they never expire.</p>
-          {w ? <PackButtons packs={w.packs} canBuy={w.can_checkout} /> : <span className="spinner" />}
+          {w ? <PackButtons packs={w.packs} canBuy={isApp ? play.enabled : w.can_checkout} prices={play.prices}
+            onBought={() => { reloadMe(); api<WalletData>("/api/wallet").then(setW).catch(() => {}); }} /> : <span className="spinner" />}
           <span className="tiny faint">Prices in US dollars, charged in rand through PayFast. We never see your card number.</span>
           {me?.plan === "free" && <Link className="btn wallet-upgrade" to="/pricing"><Icon name="sparkles" size={15} /> Get 150 credits every month with Creator</Link>}
         </section>

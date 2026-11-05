@@ -39,6 +39,24 @@ class Shot(BaseModel):
         return self.end - self.start
 
 
+class FaceTrack(BaseModel):
+    """One unbroken stretch of a person on screen: [t, cx, cy, w, h] samples (source seconds, 0..1 of the frame)."""
+    start: float
+    end: float
+    pts: list[list[float]] = Field(default_factory=list)
+
+
+class Person(BaseModel):
+    """Someone seen in a clip (media/people.py). `emb` is the face fingerprint used to match them across clips."""
+    id: str
+    tracks: list[FaceTrack] = Field(default_factory=list)
+    emb: list[float] = Field(default_factory=list)
+
+    @property
+    def screen_time(self) -> float:
+        return sum(t.end - t.start for t in self.tracks)
+
+
 class AssetIndex(BaseModel):
     asset_id: str
     name: str
@@ -61,6 +79,7 @@ class AssetIndex(BaseModel):
     bpm: float = 0.0
     flags: list[str] = Field(default_factory=list)
     description: str = ""
+    people: list[Person] | None = None  # None: not looked for yet (clips analysed before people detection)
 
     @property
     def aspect(self) -> float:

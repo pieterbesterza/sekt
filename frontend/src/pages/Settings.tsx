@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { abs, api, downloadJson, fmtBytes } from "../api";
 import { useApp, type Me } from "../App";
+import { useNavigate } from "react-router-dom";
+import { startTutorial } from "../tutorial";
 import { Icon } from "../components/Icon";
 import Modal from "../components/Modal";
 import StorageModal from "../components/StorageModal";
 import BillingSection from "./BillingSection";
 import { cookieChoice, setCookieChoice } from "../consent";
+import { isApp } from "../native";
 import { Link } from "react-router-dom";
 import { logOut } from "../firebase";
 
@@ -19,7 +22,20 @@ const SIGNUP_NOTE: Record<string, string> = {
 };
 
 export default function Settings() {
-  const { me, setMe, models, toast } = useApp();
+  const { me, setMe, models, toast, reloadMe } = useApp();
+  const nav = useNavigate();
+  const [guiding, setGuiding] = useState(false);
+  const openGuide = async () => {
+    setGuiding(true);
+    try {
+      const to = await startTutorial();
+      await reloadMe();
+      nav(to);
+    } catch (e: any) {
+      toast(e.message, "error");
+      setGuiding(false);
+    }
+  };
   const [usage, setUsage] = useState<Usage | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [storageOpen, setStorageOpen] = useState(false);
@@ -52,7 +68,7 @@ export default function Settings() {
 
   return (
     <>
-      <div className="topbar"><div className="grow"><h1>Settings</h1><div className="muted">Your profile, plan, AI editing and data.</div></div></div>
+      {!isApp && <div className="topbar"><div className="grow"><h1>Settings</h1><div className="muted">Your profile, plan, AI editing and data.</div></div></div>}
       <div className="settings-grid">
         <Profile />
 
@@ -85,7 +101,13 @@ export default function Settings() {
 
         <BrandKit />
 
-        <CookieSettings />
+        {!isApp && <CookieSettings />}
+
+        <section className="glass pad col" style={{ gap: 12 }}>
+          <div className="row"><Icon name="help" /><h2 className="grow">First-video guide</h2></div>
+          <div className="small muted">Walks you through adding clips, asking for an edit and exporting, on a new project.</div>
+          <div><button className="btn" disabled={guiding} onClick={openGuide}><Icon name="play" size={15} /> Start the guide</button></div>
+        </section>
 
         <section className="glass pad col" style={{ gap: 12 }}>
           <div className="row"><Icon name="database" /><h2 className="grow">Your data</h2></div>
@@ -96,6 +118,15 @@ export default function Settings() {
             <button className="btn danger" onClick={() => setDeleting(true)}><Icon name="trash" size={15} /> Delete my account</button>
           </div>
         </section>
+
+        {isApp && ( // the website has these in its sidebar and footer
+          <section className="glass pad col app-links" style={{ gap: 2 }}>
+            <Link className="list-row" to="/support"><Icon name="help" /><span className="grow">Help and support</span><Icon name="chevdown" size={16} className="chev" /></Link>
+            <Link className="list-row" to="/legal/terms"><Icon name="text" /><span className="grow">Terms of service</span><Icon name="chevdown" size={16} className="chev" /></Link>
+            <Link className="list-row" to="/legal/privacy"><Icon name="eye" /><span className="grow">Privacy policy</span><Icon name="chevdown" size={16} className="chev" /></Link>
+            <button className="list-row" onClick={() => logOut()}><Icon name="logout" /><span className="grow">Sign out</span><span className="small faint ellipsis">{me.email}</span></button>
+          </section>
+        )}
       </div>
       {storageOpen && <StorageModal onClose={() => setStorageOpen(false)} onChange={() => api<Usage>("/api/usage").then(setUsage).catch(() => {})} />}
       {deleting && (

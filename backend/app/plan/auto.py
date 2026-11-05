@@ -245,7 +245,7 @@ def remove_spans(plan: EditPlan, asset_id: str, spans: list[tuple[float, float]]
             continue
         for i, (ps, pe) in enumerate(pieces):
             data = seg.model_dump()
-            data.update(start=round(ps, 3), end=round(pe, 3))
+            data.update(start=round(ps, 3), end=round(pe, 3), hold=seg.hold if i == len(pieces) - 1 else 0.0)
             data["id"] = seg.id if i == 0 else plan.new_id()
             if reason:
                 data["note"] = (seg.note + "; " if seg.note else "") + reason

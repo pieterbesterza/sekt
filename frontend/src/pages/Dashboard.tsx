@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { abs, api, fmtBytes, fmtDur, timeAgo } from "../api";
+import { abs, api, fmtBytes, fmtDur, timeAgo, NO_POSTER } from "../api";
 import { useApp } from "../App";
+import { saveTutorial, startTutorial } from "../tutorial";
 import { Icon } from "../components/Icon";
 import { DashboardUpsell } from "../components/Upsell";
 import { StyleGrid, useStyles } from "../editor/Styles";
 import { useConfirm } from "../components/Confirm";
 import Modal from "../components/Modal";
 import StorageModal from "../components/StorageModal";
+import { SaveVideo, SendVideo } from "../components/SaveVideo";
+import { NewVideoFab } from "../components/AppShell";
+import { PUBLIC_ORIGIN, RESUME_EVENT, isApp } from "../native";
 
 type Card = {
   id: string; name: string; thumb: string | null; clips: number; ready: number; analyzing: number; versions: number;
@@ -27,7 +31,7 @@ type Dash = {
 };
 
 export default function Dashboard({ view }: { view: "home" | "exports" }) {
-  const { me, toast } = useApp();
+  const { me, toast, reloadMe } = useApp();
   const nav = useNavigate();
   const [d, setD] = useState<Dash | null>(null);
   const [creating, setCreating] = useState(false);
@@ -48,17 +52,41 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
     document.title = view === "exports" ? "Exports · SEKT" : "Dashboard · SEKT";
   }, [view]);
 
-  const load = useCallback(() => api<Dash>("/api/dashboard").then(setD).catch((e) => toast(e.message, "error")), [toast]);
+  // offline, the 4-second refresh fails quietly (the offline bar says it) instead of stacking up error messages
+  const load = useCallback(() => api<Dash>("/api/dashboard").then(setD).catch((e) => navigator.onLine && toast(e.message, "error")), [toast]);
   useEffect(() => {
     load();
     const t = setInterval(load, 4000);
-    return () => clearInterval(t);
+    window.addEventListener(RESUME_EVENT, load);
+    return () => { clearInterval(t); window.removeEventListener(RESUME_EVENT, load); };
   }, [load]);
 
   const create = async () => {
     try {
       const p = await api<Card>("/api/projects", { body: { name: name.trim() || "Untitled project", style } });
       nav(`/p/${p.id}`);
+    } catch (e: any) {
+      toast(e.message, "error");
+    }
+  };
+
+  const [starting, setStarting] = useState(false);
+  const beginGuide = async () => {
+    setStarting(true);
+    try {
+      const to = await startTutorial();
+      await reloadMe();
+      nav(to);
+    } catch (e: any) {
+      toast(e.message, "error");
+      setStarting(false);
+    }
+  };
+  const skipGuide = async () => {
+    try {
+      await saveTutorial("skipped");
+      await reloadMe();
+      toast("You can open the guide any time from Settings.");
     } catch (e: any) {
       toast(e.message, "error");
     }
@@ -89,17 +117,19 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
 
   return (
     <>
-      <div className="topbar">
+      {!(isApp && view === "exports") && <div className="topbar">
         <div className="grow">
           <h1>{view === "exports" ? "Your exports" : <>{greet}{me?.name ? `, ${me.name}` : ""}</>}</h1>
           <div className="muted" style={{ marginTop: 2 }}>
             {view === "exports" ? "Every finished video, ready to upload to YouTube, TikTok or Instagram." : "Turn raw footage into finished videos by describing what you want."}
           </div>
         </div>
-        <button className="btn primary" onClick={() => setCreating(true)}><Icon name="plus" /> New project</button>
-      </div>
+        {!isApp && <button className="btn primary" onClick={() => setCreating(true)}><Icon name="plus" /> New project</button>}
+      </div>}
+      {isApp && view === "home" && <NewVideoFab onEmpty={() => setCreating(true)} />}
 
-      {view === "home" && <DashboardUpsell />}
+      {/* someone who hasn't made anything yet gets the guide, not a sales pitch */}
+      {view === "home" && !isApp && d && !(d.projects.length === 0 && !me?.settings?.tutorial) && me?.settings?.tutorial !== "active" && <DashboardUpsell />}
 
       {d && !d.system.ffmpeg && (
         <div className="err" style={{ marginBottom: 16 }}>
@@ -107,9 +137,22 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
         </div>
       )}
 
-      {view === "home" && d && (d.projects.length === 0 || d.stats.exports === 0) && (
+      {view === "home" && d && d.projects.length === 0 && !me?.settings?.tutorial && (
+        <div className="first-video">
+          <div className="grow">
+            <h2>Let's make your first video</h2>
+            <p>I'll guide you through it on your own clips. It takes about two minutes.</p>
+          </div>
+          <div className="row wrap">
+            <button className="btn primary" disabled={starting} onClick={beginGuide}>{starting ? <span className="spinner" style={{ width: 13, height: 13 }} /> : <Icon name="play" size={15} />} Start</button>
+            <button className="btn ghost" onClick={skipGuide}>I'll explore on my own</button>
+          </div>
+        </div>
+      )}
+
+      {view === "home" && d && (d.projects.length > 0 || !!me?.settings?.tutorial) && d.stats.exports === 0 && (
         <div className="glass pad onboarding">
-          <h2>Get your first video in three steps</h2>
+          <div className="row"><h2 className="grow">Get your first video in three steps</h2><button className="btn sm" disabled={starting} onClick={beginGuide}><Icon name="help" size={14} /> Guide me</button></div>
           <div className="steps3">
             <Step done={d.projects.length > 0} n={1} title="Create a project & upload" body="Drop in your raw clips. SEKT watches them and finds the good bits." onClick={() => setCreating(true)} />
             <Step done={d.stats.exports > 0} n={2} title="Say what you want" body="“Make it vertical”, “add captions”, “make it 30 seconds”. Changes show up instantly." />
@@ -118,9 +161,9 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
         </div>
       )}
 
-      {view === "home" && (
+      {view === "home" && !isApp && ( // the app keeps Home to projects; storage lives in Settings
         <div className="stats">
-          <Stat icon="layers" label="Projects" value={s ? String(s.projects) : "–"} sub={s ? `${s.clips} clips uploaded` : ""} glow="rgba(139,92,246,.35)" />
+          <Stat icon="layers" label="Projects" value={s ? String(s.projects) : "–"} sub={s ? `${s.clips} ${s.clips === 1 ? "clip" : "clips"} uploaded` : ""} glow="rgba(139,92,246,.35)" />
           <Stat icon="clock" label="Raw footage" value={s ? `${s.raw_minutes}m` : "–"} sub="analysed and indexed" glow="rgba(34,211,238,.3)" />
           <Stat icon="film" label="Videos exported" value={s ? String(s.exports) : "–"} sub={s ? `${s.exported_minutes} min of finished video` : ""} glow="rgba(244,114,182,.3)" />
           <div className="glass stat" style={{ ["--glow" as any]: "rgba(52,211,153,.25)" }}>
@@ -149,11 +192,12 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
             )}
             {q && !projects.length && <div className="small faint" style={{ marginBottom: 12 }}>No projects match “{q}”.</div>}
             <div className="projects">
-              <div className="glass new-card" onClick={() => setCreating(true)}>
+              {!isApp && <div className="glass new-card" onClick={() => setCreating(true)}>
                 <div className="col" style={{ alignItems: "center" }}><Icon name="plus" size={26} /><div style={{ fontWeight: 600 }}>New project</div><div className="small faint">Upload clips and describe your edit</div></div>
-              </div>
-              {projects.map((p) => (
-                <div key={p.id} className="glass pcard" onClick={() => nav(`/p/${p.id}`)}>
+              </div>}
+              {!d && isApp && [0, 1, 2].map((i) => <div key={i} className="glass pcard skeleton" aria-hidden="true"><div className="thumb" /><div className="body"><i /><i /></div></div>)}
+              {projects.map((p, i) => (
+                <div key={p.id} className="glass pcard" style={{ ["--i" as any]: Math.min(i, 8) }} onClick={() => nav(`/p/${p.id}`)}>
                   <div className="thumb">
                     {p.thumb ? <img src={abs(p.thumb)} alt="" loading="lazy" /> : <Icon name="film" size={30} />}
                     <span className="badge">
@@ -271,7 +315,8 @@ export function ExportRow({ e, onWatch, onShare }: { e: ExportItem; onWatch: (e:
         <>
           <button className="btn sm icon" title="Watch" onClick={() => onWatch(e)}><Icon name="play" size={14} /></button>
           {onShare && <button className={`btn sm icon ${e.share_token ? "violet-on" : ""}`} title={e.share_token ? "Shared: manage the link" : "Share a link for review"} onClick={() => onShare(e)}><Icon name="share" size={14} /></button>}
-          <a className="btn sm icon primary" title="Download MP4" href={abs(e.file)}><Icon name="download" size={15} /></a>
+          <SendVideo className="btn sm icon" url={abs(e.file)} name={e.project_name} version={e.version} />
+          <SaveVideo className="btn sm icon primary" title="Download MP4" url={abs(e.file)} name={e.project_name} version={e.version}><Icon name="download" size={15} /></SaveVideo>
         </>
       )}
     </div>
@@ -284,10 +329,11 @@ export function WatchModal({ e, onClose }: { e: ExportItem; onClose: () => void 
     <Modal onClose={onClose} wide={!vertical}>
       <div className="row" style={{ marginBottom: 12 }}>
         <div className="grow"><h2>{e.project_name} · v{e.version}</h2><div className="small muted">{e.preset_label} · {e.width}×{e.height} · {fmtDur(e.duration)} · rendered in {fmtDur(e.render_seconds)}</div></div>
-        {e.file && <a className="btn primary sm" href={abs(e.file)}><Icon name="download" size={15} /> Download</a>}
+        {e.file && <SendVideo className="btn sm icon" url={abs(e.file)} name={e.project_name} version={e.version} />}
+        {e.file && <SaveVideo className="btn primary sm" url={abs(e.file)} name={e.project_name} version={e.version}><Icon name="download" size={15} /> {isApp ? "Save" : "Download"}</SaveVideo>}
         <button className="btn sm icon ghost" onClick={onClose}><Icon name="x" /></button>
       </div>
-      <video src={abs(e.watch)} controls autoPlay playsInline style={{ width: "100%", maxHeight: "72vh", borderRadius: 12, background: "#000" }} />
+      <video src={abs(e.watch)} poster={e.thumb ? abs(e.thumb) : NO_POSTER} preload="metadata" controls autoPlay playsInline style={{ width: "100%", maxHeight: "72vh", borderRadius: 12, background: "#000" }} />
     </Modal>
   );
 }
@@ -298,7 +344,7 @@ export function ShareModal({ e, onClose }: { e: ExportItem; onClose: () => void 
   const [token, setToken] = useState<string | null>(e.share_token ?? null);
   const [expires, setExpires] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const url = token ? `${location.origin}/w/${token}` : "";
+  const url = token ? `${PUBLIC_ORIGIN}/w/${token}` : "";
   const make = async () => {
     setBusy(true);
     try {
