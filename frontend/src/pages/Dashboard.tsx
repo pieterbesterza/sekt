@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { abs, api, fmtBytes, fmtDur, timeAgo, NO_POSTER } from "../api";
 import { useApp } from "../App";
 import { saveTutorial, startTutorial } from "../tutorial";
@@ -150,17 +150,6 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
         </div>
       )}
 
-      {view === "home" && d && (d.projects.length > 0 || !!me?.settings?.tutorial) && d.stats.exports === 0 && (
-        <div className="glass pad onboarding">
-          <div className="row"><h2 className="grow">Get your first video in three steps</h2><button className="btn sm" disabled={starting} onClick={beginGuide}><Icon name="help" size={14} /> Guide me</button></div>
-          <div className="steps3">
-            <Step done={d.projects.length > 0} n={1} title="Create a project & upload" body="Drop in your raw clips. SEKT watches them and finds the good bits." onClick={() => setCreating(true)} />
-            <Step done={d.stats.exports > 0} n={2} title="Say what you want" body="“Make it vertical”, “add captions”, “make it 30 seconds”. Changes show up instantly." />
-            <Step done={d.stats.exports > 0} n={3} title="Export" body="“Export for TikTok”, YouTube, Shorts or Reels, ready to upload." />
-          </div>
-        </div>
-      )}
-
       {view === "home" && !isApp && ( // the app keeps Home to projects; storage lives in Settings
         <div className="stats">
           <Stat icon="layers" label="Projects" value={s ? String(s.projects) : "–"} sub={s ? `${s.clips} ${s.clips === 1 ? "clip" : "clips"} uploaded` : ""} glow="rgba(139,92,246,.35)" />
@@ -274,18 +263,6 @@ export default function Dashboard({ view }: { view: "home" | "exports" }) {
       {dialog}
     </>
   );
-}
-
-function Step({ done, n, title, body, to, onClick }: { done: boolean; n: number; title: string; body: string; to?: string; onClick?: () => void }) {
-  const inner = (
-    <>
-      <span className={`step-n ${done ? "done" : ""}`}>{done ? <Icon name="check" size={14} /> : n}</span>
-      <div><div style={{ fontWeight: 650 }}>{title}</div><div className="small muted">{body}</div></div>
-    </>
-  );
-  if (to && !done) return <Link className="step-item" to={to}>{inner}</Link>;
-  if (onClick && !done) return <button className="step-item" onClick={onClick}>{inner}</button>;
-  return <div className={`step-item ${done ? "is-done" : ""}`}>{inner}</div>;
 }
 
 function Stat({ icon, label, value, sub, glow }: { icon: string; label: string; value: string; sub: string; glow: string }) {
