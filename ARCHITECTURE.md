@@ -137,6 +137,7 @@ firebase.json       Hosting config (deploy.sh rewrites it each deploy, with the 
 |---|---|
 | `media/analyze.py` | Runs once per upload: proxy video, thumbnails, shot detection, quality, faces, speech, silences, loudness, and beats for music. |
 | `media/people.py` | Who is on screen: faces found with YuNet and recognised with SFace (OpenCV models, baked into the image at `/opt/models`), linked into head tracks and matched into people across clips (P1, P2 …). Feeds `spotlight` (pause on each person + a name tag that follows their head), `follow` on texts and the subject framing. |
+| `media/fetch.py` | Gets one public video from a link for a style reference: allow-listed sites, https only, yt-dlp limited to those sites' extractors, no cookies, none of our secrets in its environment, byte and time limits. Every failure becomes a readable message. |
 | `media/reference.py` | Style DNA: measures how a reference video is edited (cut rhythm, opening pace, caption position and size, colour, punch-ins, flashes). Only the numbers are kept; the file is deleted straight after. |
 | `media/transcribe.py` | Speech to text with word timings (faster-whisper; the model is built into the Docker image). |
 | `media/ffmpeg.py` | Runs ffmpeg/ffprobe safely: argument lists only (never a shell), with timeouts and cancel. Also detects HDR video (iPhones record HDR) and holds the tone-mapping filter that turns it into normal video; without it HDR clips look grey and flat. |
@@ -276,6 +277,13 @@ are deleted after 7 days by a bucket lifecycle rule.
    → a low-res preview appears in `Player.tsx`.
 
 ### A reference video ("copy this video's style")
+From a link: `POST /api/projects/{pid}/reference-link` checks the rights box and the site (`fetch.clean_link`) and queues
+a `reference` job with no asset. The worker downloads to a temp folder (720p at most), then runs the same study, and the
+temp folder takes the video with it. A failed reference of either kind posts its reason in the chat, because it has no
+clip in the media panel to show it on. yt-dlp and deno are pinned in `requirements.txt`; sites change, so a link that
+stops working usually needs a newer yt-dlp and a redeploy. Upload is always the fallback.
+
+From a file:
 `RightsModal.tsx` confirms the rights, then the upload goes through the normal route as a `reference` asset. The
 `reference` job runs on the `analyze` lane (every job kind needs an entry in `jobs.LANES`, or enqueue fails with a 500):
 `media/reference.py` measures the style, `vision.style_notes` describes it, the result is saved as `reference` on the

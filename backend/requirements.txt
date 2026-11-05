@@ -15,3 +15,5 @@ google-cloud-tasks==2.26.0
 cryptography==50.0.2
 httpx>=0.27
 skia-python==144.1
+yt-dlp[default]==2026.10.26
+deno==2.9.8

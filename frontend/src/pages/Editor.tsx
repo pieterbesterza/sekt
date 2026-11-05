@@ -219,6 +219,18 @@ export default function Editor() {
     for (const a of st.assets) if (autoUse.current.has(a.id) && a.status === "failed") autoUse.current.delete(a.id);
   }, [st, editing, thinking, edit, toast]);
 
+  // the verdict on a style reference arrives in the chat, which is another tab on phones
+  const studying = jobs.some((j) => j.kind === "reference");
+  const wasStudying = useRef(false);
+  useEffect(() => {
+    if (wasStudying.current && !studying) setMTab("chat");
+    wasStudying.current = studying;
+  }, [studying]);
+  const studyLink = async (url: string) => {
+    const r = await api<{ job: Job }>(`/api/projects/${id}/reference-link`, { body: { url, rights_confirmed: true } });
+    setJobs((j) => [...j, r.job]);
+  };
+
   const [pendingFiles, setPendingFiles] = useState<Pending[] | null>(null);
   /** Every way in (drop anywhere, the viewer, either media tab) ends here. Without an explicit intent, files are
    *  sorted by type: songs go to Music, everything else to Footage. */
@@ -457,7 +469,7 @@ export default function Editor() {
         ))}
       </nav>
 
-      <Bin st={st} jobs={jobs} uploads={uploads} scope={scope} setScope={setScope} tab={mediaTab} setTab={setMediaTab} busy={editing || thinking}
+      <Bin onLink={studyLink} st={st} jobs={jobs} uploads={uploads} scope={scope} setScope={setScope} tab={mediaTab} setTab={setMediaTab} busy={editing || thinking}
         onFiles={addFiles} onRetry={retryUpload} onDismiss={dismissUpload} onEdit={edit}
         onDelete={async (aid) => {
           const a = st.assets.find((x) => x.id === aid);

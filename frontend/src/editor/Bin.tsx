@@ -1,5 +1,5 @@
 import { isApp, pickClips, type Uploadable } from "../native";
-import { useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { abs, api, fmtDur, fmtTime } from "../api";
 import { Icon } from "../components/Icon";
 import type { Uploading } from "../pages/Editor";
@@ -11,6 +11,7 @@ type Props = {
   tab: MediaTab; setTab: (t: MediaTab) => void; busy: boolean;
   onFiles: (f: FileList | Uploadable[], intent: "footage" | "music" | "reference") => void; onDelete: (id: string) => void;
   onRetry: (key: string) => void; onDismiss: (key: string) => void; onEdit: (ops: object[], label: string) => void;
+  onLink: (url: string) => Promise<void>;
 };
 
 const FLAG_CLASS: Record<string, string> = { speech: "accent", blurry: "amber", shaky: "amber", dark: "amber", "no audio": "" };
@@ -117,22 +118,89 @@ function Footage(p: Props & { footage: Asset[] }) {
         <Picker accept={VIDEO_ACCEPT} intent="footage" onFiles={p.onFiles} compact={p.footage.length > 0}
           label={p.footage.length ? "Add footage" : "Add your clips"} hint="Video or photos, many at once" />
       </div>
-      <Reference onFiles={p.onFiles} has={!!p.st.reference} />
+      <Reference onFiles={p.onFiles} onLink={p.onLink} has={!!p.st.reference} job={p.jobs.find((j) => j.kind === "reference")} />
     </div>
   );
 }
 
-/** A video to learn from: SEKT measures how it's edited, then deletes it. It never joins the footage. */
-function Reference({ onFiles, has }: { onFiles: Props["onFiles"]; has: boolean }) {
-  const ref = useRef<HTMLInputElement>(null);
-  return (
-    <div className="bin-ref">
-      <input ref={ref} type="file" hidden accept="video/*" onChange={(e) => { if (e.target.files?.length) onFiles(e.target.files, "reference"); e.target.value = ""; }} />
-      <button className="btn sm ghost" style={{ width: "100%" }} onClick={() => ref.current?.click()}>
-        <Icon name="eye" size={14} /> {has ? "Copy a different video's style" : "Copy a video's style"}
-      </button>
-      {has && <div className="tiny faint">Style saved. Say “match the reference” in the chat.</div>}
+/** A video to learn from, as a file or a link: SEKT measures how it's edited, then deletes it. It never joins the
+ *  footage. Opens in place, not as a floating menu: this list scrolls, and would clip one. */
+function Reference({ onFiles, onLink, has, job }: { onFiles: Props["onFiles"]; onLink: Props["onLink"]; has: boolean; job?: Job }) {
+  const file = useRef<HTMLInputElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [paste, setPaste] = useState(false);
+  const close = () => { setOpen(false); setPaste(false); };
+  useEffect(() => { if (open) panel.current?.scrollIntoView({ block: "nearest" }); }, [open, paste]);
+  if (job) return (
+    <div className="ref-study" role="status">
+      <div className="row" style={{ gap: 8 }}><span className="spinner" style={{ width: 13, height: 13 }} /><b className="small">Copying the style</b></div>
+      <div className="tiny faint">{job.message}</div>
+      <div className={`progress ${job.status === "queued" ? "indeterminate" : ""}`}><i style={{ width: `${job.progress * 100}%` }} /></div>
     </div>
+  );
+  return (
+    <div className="ref" onKeyDown={(e) => { if (e.key === "Escape" && open) { close(); toggle.current?.focus(); } }}>
+      <input ref={file} type="file" hidden accept="video/*" onChange={(e) => { if (e.target.files?.length) onFiles(e.target.files, "reference"); e.target.value = ""; close(); }} />
+      <button ref={toggle} className="ref-btn" aria-expanded={open} aria-controls="ref-panel" onClick={() => (open ? close() : setOpen(true))}>
+        <span className="ref-ico"><Icon name="eye" size={17} /></span>
+        <span className="ref-txt">
+          <b>{has ? "Copy a different video's style" : "Copy a video's style"}</b>
+          <small>{has ? "Style saved. Say “match the reference” in the chat." : "Edit your clips the way another video is edited"}</small>
+        </span>
+        <Icon name="chevronDown" size={16} className="ref-chev" />
+      </button>
+      {open && (
+        <div ref={panel} id="ref-panel" className="ref-panel">
+          {paste ? <LinkForm onLink={onLink} onBack={() => setPaste(false)} onDone={close} /> : <>
+            <button className="ref-opt" onClick={() => file.current?.click()}>
+              <Icon name="upload" size={16} /><span><b>Upload a video</b><small>From this device</small></span>
+            </button>
+            <button className="ref-opt" onClick={() => setPaste(true)}>
+              <Icon name="link" size={16} /><span><b>Paste a link</b><small>Instagram, YouTube, TikTok, Facebook, X</small></span>
+            </button>
+          </>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function LinkForm({ onLink, onBack, onDone }: { onLink: Props["onLink"]; onBack: () => void; onDone: () => void }) {
+  const [url, setUrl] = useState("");
+  const [allowed, setAllowed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy || !url.trim() || !allowed) return;
+    setBusy(true);
+    setError("");
+    try {
+      await onLink(url.trim());
+      onDone();
+    } catch (err: any) {
+      setError(err.message || "That link didn't work. Please try again.");
+      setBusy(false);
+    }
+  };
+  return (
+    <form className="ref-form" onSubmit={submit}>
+      <label className="tiny muted" htmlFor="ref-url">Link to the video</label>
+      <input id="ref-url" className="ref-input" type="text" inputMode="url" autoComplete="off" autoCapitalize="off" spellCheck={false} autoFocus
+        placeholder="https://www.instagram.com/reel/…" value={url} aria-invalid={!!error} aria-describedby={error ? "ref-url-err" : undefined}
+        onChange={(e) => { setUrl(e.target.value); setError(""); }} />
+      {error && <div id="ref-url-err" className="err" role="alert">{error}</div>}
+      <label className="check"><input type="checkbox" checked={allowed} onChange={(e) => setAllowed(e.target.checked)} /> <span className="small">I'm allowed to have SEKT study this video.</span></label>
+      <div className="tiny faint">SEKT measures how it's edited, keeps those notes and deletes the video. Public videos only.</div>
+      <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
+        <button type="button" className="btn sm ghost" onClick={onBack} disabled={busy}>Back</button>
+        <button type="submit" className="btn sm primary" disabled={busy || !url.trim() || !allowed}>
+          {busy && <span className="spinner" style={{ width: 12, height: 12 }} />} Study this video
+        </button>
+      </div>
+    </form>
   );
 }
 

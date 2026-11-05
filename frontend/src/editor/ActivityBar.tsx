@@ -9,6 +9,7 @@ export default function ActivityBar({ uploads, jobs }: { uploads: Uploading[]; j
   const active = uploads.filter((u) => !u.error);
   const failed = uploads.filter((u) => u.error);
   const analyzing = jobs.filter((j) => j.kind === "analyze");
+  const studying = jobs.find((j) => j.kind === "reference");
   const preview = jobs.find((j) => j.kind === "preview");
   const exporting = jobs.filter((j) => j.kind === "export");
 
@@ -35,6 +36,10 @@ export default function ActivityBar({ uploads, jobs }: { uploads: Uploading[]; j
     icon = "eye";
     text = `Processing ${analyzing.length} file${analyzing.length > 1 ? "s" : ""}`;
     pct = running.length ? running.reduce((s, j) => s + j.progress, 0) / running.length : null;
+  } else if (studying) {
+    icon = "eye";
+    text = "Copying a video's style";
+    pct = studying.status === "running" ? studying.progress : null;
   } else if (preview) {
     icon = "film";
     text = preview.status === "queued" ? "Waiting for the renderer" : "Rendering preview";

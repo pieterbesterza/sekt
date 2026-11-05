@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from .. import jobs, music, services
 from ..config import TERMS_VERSION, settings
+from ..media import fetch
 from ..media import ffmpeg as ff
 from ..plan.schema import EditPlan
 from ..plan.styles import STYLES
@@ -272,6 +273,31 @@ def upload_complete(aid: str, u: dict = Depends(current_user)) -> dict:
                        kind="reference" if a.get("role") == "reference" else "analyze",
                        message="Waiting to analyse")
     return {"asset": asset_out(a), "job": job_out(job)}
+
+
+class ReferenceLink(BaseModel):
+    url: str = Field(min_length=4, max_length=2000)
+    rights_confirmed: bool
+
+
+@router.post("/projects/{pid}/reference-link")
+def reference_link(pid: str, body: ReferenceLink, request: Request, u: dict = Depends(current_user)) -> dict:
+    """Study a video from a link instead of an upload. The worker fetches it, so this only checks and queues."""
+    limiter.hit(f"reflink:{u['id']}", 30, 86400)
+    own_project(u, pid)
+    if not body.rights_confirmed:
+        raise HTTPException(400, "Please confirm you're allowed to have SEKT study this video.")
+    try:
+        url, site = fetch.clean_link(body.url)
+    except fetch.LinkError as e:
+        raise HTTPException(400, str(e)) from None
+    if any(j["kind"] == "reference" for j in active_jobs(project_id=pid)):
+        raise HTTPException(409, "SEKT is already studying a video here. Give it a moment.")
+    lim = limits_for(u)
+    job = jobs.enqueue(uid=u["id"], project_id=pid, kind="reference", message=f"Getting the video from {site}", payload={
+        "link": url, "site": site, "max_seconds": lim.max_asset_seconds, "max_bytes": lim.max_upload_bytes,
+        "rights": {"confirmed": True, "at": now_iso(), "ip": client_ip(request), "terms_version": TERMS_VERSION}})
+    return {"job": job_out(job)}
 
 
 @router.delete("/assets/{aid}")

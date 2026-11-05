@@ -73,6 +73,7 @@ export default function Chat({ messages, thinking, onSend, onStyle, onTrend, st,
   const scoped = scope ? st.assets.find((a) => a.id === scope) : null;
   const audioIds = new Set(st.assets.filter((a) => a.kind === "audio").map((a) => a.id));
   const analyzeJobs = jobs.filter((j) => j.kind === "analyze" && !audioIds.has(j.payload?.asset_id));
+  const studyJob = jobs.find((j) => j.kind === "reference");
   const credits = me?.credits?.total;
   const chosen = (me as any)?.settings?.model as string | undefined;
   const price = models.find((m) => m.id === chosen)?.credits ?? 1;
@@ -147,6 +148,18 @@ export default function Chat({ messages, thinking, onSend, onStyle, onTrend, st,
                     <div className={`progress ${j.status === "queued" ? "indeterminate" : ""}`}><i style={{ width: `${j.progress * 100}%` }} /></div>
                   </div>
                 ))}
+              </div>
+            </div>
+          )}
+          {studyJob && (
+            <div className="msg assistant">
+              <span className="mark"><span className="spinner" style={{ width: 11, height: 11 }} /></span>
+              <div>
+                <div className="small">Copying that video's style…</div>
+                <div style={{ marginTop: 6 }}>
+                  <div className="tiny faint">{studyJob.message}</div>
+                  <div className={`progress ${studyJob.status === "queued" ? "indeterminate" : ""}`}><i style={{ width: `${studyJob.progress * 100}%` }} /></div>
+                </div>
               </div>
             </div>
           )}

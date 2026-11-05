@@ -20,7 +20,7 @@ from .plan.schema import CARD
 from .render import builder, pipeline
 from .render.captions import FONTS_DIR
 from .plans import plan_for
-from .store import ASSETS, EXPORTS, MESSAGES, PROJECTS, USAGE, USERS, VERSIONS, db, new_id, now_iso
+from .store import ASSETS, EXPORTS, JOBS, MESSAGES, PROJECTS, USAGE, USERS, VERSIONS, db, new_id, now_iso
 from .storage import asset_prefix, project_prefix, storage
 
 log = logging.getLogger(__name__)
@@ -235,28 +235,57 @@ jobs.FAIL_HOOKS["analyze"] = _analyze_failed
 def handle_reference(ctx: jobs.JobContext) -> dict:
     """Measure how a reference video is edited, keep the numbers and a short description, delete the video. The file
     is only ever a ruler: nothing of it can reach the user's export, and nobody's video stays on our disks."""
-    from .media.reference import analyze_style
-
+    if ctx.payload.get("link"):
+        return _reference_from_link(ctx)
     aid = ctx.payload["asset_id"]
     a = db().get(ASSETS, aid)
     if not a or a["uid"] != ctx.uid:
         raise RuntimeError("reference gone")
-    src = storage.local_path(a["original_key"])
     try:
-        ctx.progress(0.1, "Studying the reference video", force=True)
-        dna = analyze_style(src).public()
-        ctx.progress(0.7, "Looking at its popups and captions")
-        with tempfile.TemporaryDirectory(prefix="sekt-ref-") as td:
-            notes, usage = vision.style_notes(src, dna["duration"], Path(td))
-        if usage:
-            db().put(USAGE, new_id(), {"uid": ctx.uid, "project_id": a["project_id"], "day": now_iso()[:10],
-                                       "created_at": now_iso(), "pool": "vision", **usage})
-        dna["notes"] = notes
-        db().update(PROJECTS, a["project_id"], {"reference": dna, "updated_at": now_iso()})
-        db().put(MESSAGES, new_id(), {"uid": ctx.uid, "project_id": a["project_id"], "role": "assistant", "created_at": now_iso(),
-                                      "text": reference_summary(dna), "data": {"kind": "info", "suggestions": ["Match the reference style"]}})
+        return _study_reference(ctx, storage.local_path(a["original_key"]))
     finally:
         _drop_reference(a)
+
+
+def _reference_from_link(ctx: jobs.JobContext) -> dict:
+    """The same study, on a video fetched from a link. It only ever lives in this temp folder."""
+    from .media import fetch
+
+    p = ctx.payload
+    with tempfile.TemporaryDirectory(prefix="sekt-link-") as td:
+        ctx.progress(0.03, f"Getting the video from {p['site']}", force=True)
+        try:
+            src = fetch.download(p["link"], p["site"], Path(td), max_seconds=p["max_seconds"],
+                                 max_bytes=min(p["max_bytes"], fetch.MAX_BYTES), canceled=ctx.canceled)
+            pr = ff.probe(src)
+        except InterruptedError:
+            raise jobs.JobCanceled() from None
+        except fetch.LinkError as e:
+            raise RuntimeError(str(e)) from None
+        except ff.FFmpegError:
+            raise RuntimeError(f"That link didn't give me a video I can read. {fetch.UPLOAD_INSTEAD}") from None
+        if pr.kind != "video" or pr.duration < 0.3:
+            raise RuntimeError(f"There's no video at that link, only a photo or sound. {fetch.UPLOAD_INSTEAD}")
+        if pr.duration > p["max_seconds"]:
+            raise RuntimeError(f"That video is longer than {p['max_seconds'] / 60:.0f} minutes, so I can't study it.")
+        return _study_reference(ctx, src)
+
+
+def _study_reference(ctx: jobs.JobContext, src: Path) -> dict:
+    from .media.reference import analyze_style
+
+    ctx.progress(0.1 if not ctx.payload.get("link") else 0.4, "Studying the reference video", force=True)
+    dna = analyze_style(src).public()
+    ctx.progress(0.7, "Looking at its popups and captions")
+    with tempfile.TemporaryDirectory(prefix="sekt-ref-") as td:
+        notes, usage = vision.style_notes(src, dna["duration"], Path(td))
+    if usage:
+        db().put(USAGE, new_id(), {"uid": ctx.uid, "project_id": ctx.project_id, "day": now_iso()[:10],
+                                   "created_at": now_iso(), "pool": "vision", **usage})
+    dna["notes"] = notes
+    db().update(PROJECTS, ctx.project_id, {"reference": dna, "updated_at": now_iso()})
+    db().put(MESSAGES, new_id(), {"uid": ctx.uid, "project_id": ctx.project_id, "role": "assistant", "created_at": now_iso(),
+                                  "text": reference_summary(dna), "data": {"kind": "info", "suggestions": ["Match the reference style"]}})
     return {"cuts_per_min": dna["cuts_per_min"]}
 
 
@@ -280,6 +309,12 @@ def _reference_failed(job: dict, err: str) -> None:
     a = db().get(ASSETS, job["payload"].get("asset_id", ""))
     if a:
         _drop_reference(a)
+    if err != "canceled":  # nothing else tells them: a reference has no clip in the media panel to show the failure
+        reason = (db().get(JOBS, job["id"]) or {}).get("error") or "Something went wrong."
+        link_reason = job["payload"].get("link") and not reason.startswith("Something went wrong")
+        db().put(MESSAGES, new_id(), {"uid": job["uid"], "project_id": job["project_id"], "role": "assistant",
+                                      "created_at": now_iso(), "text": reason if link_reason else f"I couldn't study that video. {reason}",
+                                      "data": {"kind": "info"}})
 
 
 jobs.FAIL_HOOKS["reference"] = _reference_failed
