@@ -281,7 +281,9 @@ From a link: `POST /api/projects/{pid}/reference-link` checks the rights box and
 a `reference` job with no asset. The worker downloads to a temp folder (720p at most), then runs the same study, and the
 temp folder takes the video with it. A failed reference of either kind posts its reason in the chat, because it has no
 clip in the media panel to show it on. yt-dlp and deno are pinned in `requirements.txt`; sites change, so a link that
-stops working usually needs a newer yt-dlp and a redeploy. Upload is always the fallback.
+stops working usually needs a newer yt-dlp and a redeploy. Upload is always the fallback. Checked from Cloud Run on
+2026-11-05: Instagram, Facebook and X download; YouTube ("confirm you're not a bot") and TikTok refuse our servers, so
+the menu lists only the first three and those two get a plain "blocking downloads" reply. We don't work around the blocks.
 
 From a file:
 `RightsModal.tsx` confirms the rights, then the upload goes through the normal route as a `reference` asset. The

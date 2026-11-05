@@ -26,7 +26,7 @@ log = logging.getLogger(__name__)
 SITES = {"youtube.com": "YouTube", "youtu.be": "YouTube", "tiktok.com": "TikTok", "instagram.com": "Instagram",
          "facebook.com": "Facebook", "fb.watch": "Facebook", "x.com": "X", "twitter.com": "X"}
 EXTRACTORS = "youtube.*,tiktok.*,vm.tiktok,instagram.*,facebook.*,twitter.*"
-SUPPORTED = "Instagram, YouTube, TikTok, Facebook or X"
+SUPPORTED = "Instagram, Facebook or X"  # YouTube and TikTok refuse our servers, so we only promise these
 TIME_LIMIT = 300  # seconds for the whole download
 MAX_BYTES = 1024**3  # 720p is plenty to measure an edit; this also has to fit in the worker's memory-backed /tmp
 UPLOAD_INSTEAD = "Save the video to your device and choose Upload instead."
@@ -83,6 +83,8 @@ def _explain(log_text: str, site: str, max_seconds: float) -> str:
     t = log_text.lower()
     if "does not pass filter" in t or "live event" in t or "is live" in t:
         return f"That video is live or longer than {max_seconds / 60:.0f} minutes, so I can't study it."
+    if "not a bot" in t or "impersonat" in t:  # the site refused our server, whatever the video is
+        return f"{site} is blocking downloads from our servers, so I can't open this link. {UPLOAD_INSTEAD}"
     if any(w in t for w in ("private", "login", "log in", "sign in", "rate-limit", "rate limit", "cookies",
                                 "age-restricted", "age restricted", "confirm your age")):
         return f"{site} wouldn't let me open that video. It may be private or restricted. {UPLOAD_INSTEAD}"

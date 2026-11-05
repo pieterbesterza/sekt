@@ -158,7 +158,7 @@ function Reference({ onFiles, onLink, has, job }: { onFiles: Props["onFiles"]; o
               <Icon name="upload" size={16} /><span><b>Upload a video</b><small>From this device</small></span>
             </button>
             <button className="ref-opt" onClick={() => setPaste(true)}>
-              <Icon name="link" size={16} /><span><b>Paste a link</b><small>Instagram, YouTube, TikTok, Facebook, X</small></span>
+              <Icon name="link" size={16} /><span><b>Paste a link</b><small>Instagram, Facebook, X</small></span>
             </button>
           </>}
         </div>

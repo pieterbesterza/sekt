@@ -91,7 +91,8 @@ def test_cancel_stops_the_download(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("log,said", [
     ("[download] Foo does not pass filter (duration<=?600), skipping", "longer than 10 minutes"),
-    ("ERROR: Sign in to confirm you're not a bot", "wouldn't let me"),
+    ("ERROR: Sign in to confirm you're not a bot", "blocking downloads"),
+    ("WARNING: [TikTok] The extractor is attempting impersonation\nERROR: Unexpected response", "blocking downloads"),
     ("ERROR: This video is private", "wouldn't let me"),
     ("ERROR: This video is unavailable", "couldn't find a video"),
     ("ERROR: something new and strange on this page", "couldn't get that video"),
