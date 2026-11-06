@@ -193,7 +193,7 @@ class TextLook(Op):
 
 # a new text's look when the request doesn't say: modern short-form defaults
 KIND_LOOK = {"title": {"style": "bold", "animation": "pop", "size": "l"},
-             "card": {"style": "bold", "animation": "pop"},
+             "card": {"style": "box", "animation": "pop"},  # a popup is a small rounded box
              "lower_third": {"style": "box", "animation": "slide_up", "size": "s"},
              "end_card": {"style": "statement", "animation": "pop", "size": "l"}}
 

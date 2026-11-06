@@ -6,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.plan.ops import Context, apply_ops, no_visible_change, parse_ops
-from app.plan.schema import EditPlan, Segment
+from app.plan.schema import EditPlan, Segment, TextItem
 from app.store import VERSIONS, db
 from tests.test_credits import FakeAI, client, fake_ai, me, project, user  # noqa: F401 - shared fixtures
 
@@ -25,7 +25,7 @@ def silent_plan(index) -> EditPlan:
 def test_new_texts_get_the_short_form_look_and_follow_their_clip(index):
     p = silent_plan(index)
     card, end = p.texts
-    assert (card.style, card.animation, card.anchor) == ("bold", "pop", "segment")
+    assert (card.style, card.animation, card.anchor) == ("box", "pop", "segment")
     assert card.start == pytest.approx(4.5)  # clip 2 starts at 4 s, + 0.5
     p2 = apply_ops(p, parse_ops([{"op": "move", "segment": 2, "to_position": 1}]), Context(index))
     assert p2.texts[0].start == pytest.approx(0.5)  # the popup moved with its clip
@@ -150,3 +150,12 @@ def test_cta_styles_lay_out_inside_the_frame_without_overlap(index):
     button = next(x for x in placed if any("T_" in e and "free" in e for e in x.events))
     text_event = next(e for e in button.events if ",T_" in e)
     assert r"\N" not in text_event.split("}", 1)[1]  # a button stays on one line
+
+
+def test_popups_are_small_rounded_boxes():
+    from app.render.captions import layout_texts
+    p = EditPlan(texts=[TextItem(id="t1", kind="card", text="12 years teaching", style="box", duration=3)])
+    placed = layout_texts(p, 1080, 1920)[0]
+    assert any(r"\p1" in e for e in placed.events), "the box is drawn as a shape, so its corners can be round"
+    assert placed.band[1] - placed.band[0] < 1920 * .1, "short popups stay on one line"
+    assert placed.band[0] >= 1920 * .08, "popups stay below the badge"

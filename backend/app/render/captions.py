@@ -430,13 +430,14 @@ def text_font(weight: str) -> str:
 
 KIND_SIZE = {"title": 0.100, "end_card": 0.098, "card": 0.084, "lower_third": 0.050}  # of the short side
 SIZE_MUL = {"s": 0.75, "m": 1.0, "l": 1.2, "xl": 1.45}
-STYLE_MUL = {"statement": 1.12, "button": 0.8, "panel": 0.8, "sticker": 0.78, "list": 0.7, "tag": 0.72}
+STYLE_MUL = {"statement": 1.12, "box": 0.7, "highlight": 0.7, "button": 0.8, "panel": 0.8, "sticker": 0.78, "list": 0.7, "tag": 0.72}
 DEFAULT_POS = {"title": "upper", "card": "center", "end_card": "center", "lower_third": "lower"}
 # centre of the text block, as a share of the frame height. Vertical keeps the bottom ~20% free for platform buttons.
 POS_V = {"top": 0.14, "upper": 0.29, "center": 0.47, "lower": 0.63, "bottom": 0.72}
 POS_H = {"top": 0.14, "upper": 0.30, "center": 0.50, "lower": 0.70, "bottom": 0.83}
-SAFE_V, SAFE_H = (0.07, 0.80), (0.06, 0.93)
-SHAPES = {"button", "panel", "sticker", "list", "tag"}
+SAFE_V, SAFE_H = (0.08, 0.80), (0.06, 0.93)  # the vertical top clears the "Made with SEKT" badge
+SHAPES = {"box", "highlight", "button", "panel", "sticker", "list", "tag"}
+PILLS = {"box", "highlight", "button"}  # one line is a full pill; two lines soften into a rounded card
 ICON_W = 1.0  # an icon is one em wide (the icon font's advance)
 LINE_H = 1.22
 
@@ -643,12 +644,12 @@ def _base_look(t: TextItem, fs: float, short: int) -> dict:
                     primary=_ink_on(fill, t.color if t.color != "#FFFFFF" else "#0B0B0C"), fill=fill, fill_alpha=0)
     if t.style == "box":
         fill = fill or "#0B0B0C"
-        return dict(weight="ExtraBold", border=3, outline=fs * 0.28, outline_col=ass_color(fill, 0x14),
-                    back=ass_color(fill, 0x14), shadow=0, primary=t.color, fill=fill)
+        return dict(weight="ExtraBold", border=1, outline=0, outline_col=ass_color(fill), back=ass_color(fill), shadow=0,
+                    primary=_ink_on(fill, t.color), fill=fill, fill_alpha=0x14)
     if t.style == "highlight":
         fill = fill or t.accent
-        return dict(weight="ExtraBold", border=3, outline=fs * 0.28, outline_col=ass_color(fill),
-                    back=ass_color(fill), shadow=0, primary=_ink_on(fill, t.color), fill=fill)
+        return dict(weight="ExtraBold", border=1, outline=0, outline_col=ass_color(fill), back=ass_color(fill), shadow=0,
+                    primary=_ink_on(fill, t.color), fill=fill, fill_alpha=0)
     if t.style in ("button", "sticker"):
         fill = fill or t.accent
         return dict(weight="ExtraBold" if t.style == "button" else "Black", border=1, outline=0,
@@ -688,7 +689,8 @@ def _layout_one(t: TextItem, width: int, height: int, total: float) -> tuple[flo
     if end - start < 0.2:
         return None
     short, vertical = min(width, height), height > width
-    fs = short * KIND_SIZE[t.kind] * SIZE_MUL[t.size] * STYLE_MUL.get(t.style, 1.0)
+    boxed_name = t.kind == "lower_third" and t.style in ("box", "highlight")  # already small: boxes only shrink popups
+    fs = short * KIND_SIZE[t.kind] * SIZE_MUL[t.size] * (1.0 if boxed_name else STYLE_MUL.get(t.style, 1.0))
     text = t.text.upper() if t.uppercase else t.text
     if t.style != "list":
         text = " ".join(text.replace("|", " ").split())
@@ -707,8 +709,8 @@ def _layout_one(t: TextItem, width: int, height: int, total: float) -> tuple[flo
         look = _text_look(t, fs, short)
         pad_x = fs * (0.9 if t.style == "button" else 0.65) if shaped else 0
         room = usable - 2 * pad_x - 2 * (look["outline"] if look["border"] == 3 else look["outline"] + look["shadow"])
-        # a header hugs its words (libass draws at ascent + descent, so measured widths run a fifth wide)
-        hug = 1 / ASS_EM if t.style == "tag" else 1.0
+        # headers and popups hug their words (libass draws at ascent + descent, so measured widths run a fifth wide)
+        hug = 1 / ASS_EM if t.style in ("tag", "box", "highlight") else 1.0
         measure = functools.partial(lambda txt, f, wt: text_width(txt, wt, f) * hug, f=fs, wt=look["weight"])
         lines = [ln for it in items for ln in wrap_words(it, room, measure)]
         widest = max(measure(w[0]) for it in items for w in it)
@@ -732,7 +734,7 @@ def _layout_one(t: TextItem, width: int, height: int, total: float) -> tuple[flo
         block = shape_h
         full = shape_h + (0 if inside or not sub_lines else sub_h + fs * 0.35)
     else:
-        pad = fs * 0.28 if t.style in ("box", "highlight") else fs * 0.08
+        pad = fs * 0.08
         block = text_h + 2 * pad
         full = block + ((sub_h + fs * 0.35) if sub_lines else 0)
         shape_w = shape_h = 0.0
@@ -809,7 +811,7 @@ def _events_for(t: TextItem, start: float, end: float, band: tuple[float, float]
                          (ass_color("#0B0B0C"), look["outline_col"]) if t.style == "outline" else None)
     if shaped:
         w, h = L["shape_w"], L["shape_h"]
-        radius = min(h / 2, fs * 0.9) if t.style == "button" else fs * (0.3 if t.style == "tag" else 0.45)  # a pill; two lines: a soft card
+        radius = min(h / 2, fs * 0.9) if t.style in PILLS else fs * (0.3 if t.style == "tag" else 0.45)
         path = rounded_rect(w, h, radius)
         styles.append(_style_line(shape_name, font, 20, ass_color(look["fill"]), ass_color(look["fill"]),
                                   ass_color("#000000"), False, 1, 0, 0, 5, 0, 0, 0))
