@@ -27,11 +27,12 @@ type Props = {
   setScope: (s: string | null) => void; onActivate: (n: number) => void; jobs: Job[];
   playhead: number; onSeek: (t: number) => void; onEdit: (ops: object[], label: string) => void;
   brand: { color: string | null; logo: string | null } | null; inputRef: React.RefObject<HTMLTextAreaElement>;
+  onChooseStyle: () => void;
 };
 
 /** The assistant: describe the video, get a version. The conversation stays readable (no bubbles for the AI, the
  *  list of changes folded away), and the box at the bottom always shows what a request costs. */
-export default function Chat({ messages, thinking, onSend, onStyle, onTrend, st, scope, setScope, onActivate, jobs, playhead, onSeek, onEdit, brand, inputRef }: Props) {
+export default function Chat({ messages, thinking, onSend, onStyle, onTrend, st, scope, setScope, onActivate, jobs, playhead, onSeek, onEdit, brand, inputRef, onChooseStyle }: Props) {
   const { me, models } = useApp();
   const [text, setText] = useState("");
   const [tab, setTab] = useState<"ai" | "text">("ai");
@@ -134,7 +135,7 @@ export default function Chat({ messages, thinking, onSend, onStyle, onTrend, st,
               </div>
             </div>
           )}
-          {messages.map((m) => <Bubble key={m.id} m={m} onPick={submit} onActivate={onActivate} current={st.current_version}
+          {messages.map((m) => <Bubble key={m.id} m={m} onChooseStyle={st.reference_style ? onChooseStyle : undefined} onPick={submit} onActivate={onActivate} current={st.current_version}
             onRetry={retryOf[m.id] && !thinking ? () => onSend(retryOf[m.id]) : undefined} />)}
           {thinking && <Thinking clips={ready.length} project={st.project.id} />}
           {analyzeJobs.length > 0 && (
@@ -226,7 +227,7 @@ function Thinking({ clips, project }: { clips: number; project: string }) {
   );
 }
 
-function Bubble({ m, onPick, onActivate, current, onRetry }: { m: Msg; onPick: (s: string) => void; onActivate: (n: number) => void; current: number; onRetry?: () => void }) {
+function Bubble({ m, onChooseStyle, onPick, onActivate, current, onRetry }: { m: Msg; onChooseStyle?: () => void; onPick: (s: string) => void; onActivate: (n: number) => void; current: number; onRetry?: () => void }) {
   const d = m.data || {};
   if (m.role === "user") return <div className="msg user">{m.text}</div>;
   const isError = d.kind === "error";
@@ -261,6 +262,9 @@ function Bubble({ m, onPick, onActivate, current, onRetry }: { m: Msg; onPick: (
         )}
         {isError && onRetry && (
           <div className="row" style={{ marginTop: 8 }}><button className="btn xs" onClick={onRetry}><Icon name="redo" size={12} /> Try again</button></div>
+        )}
+        {d.kind === "reference" && onChooseStyle && (
+          <div className="row" style={{ marginTop: 8 }}><button className="btn xs" onClick={onChooseStyle}>Choose what to copy</button></div>
         )}
         {d.kind === "needs_credits" && (
           <div className="row" style={{ marginTop: 8, gap: 6 }}>

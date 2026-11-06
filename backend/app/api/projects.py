@@ -15,6 +15,7 @@ from ..media import fetch
 from ..media import ffmpeg as ff
 from ..plan.schema import EditPlan
 from ..plan.styles import STYLES
+from ..plan.trends import style_view
 from ..plans import limits_for
 from ..security import client_ip, current_user, limiter
 from ..store import ASSETS, EXPORTS, MESSAGES, PROJECTS, db, new_id, newest, now_iso
@@ -123,6 +124,7 @@ def get_project(pid: str, u: dict = Depends(current_user)) -> dict:
         "music": [{"id": t["id"], "title": t["title"], "moods": t.get("moods", []), "bpm": t.get("bpm"),
                    "url": f"/api/music/{t['id']}"} for t in music.load()],
         "reference": bool(p.get("reference")),
+        "reference_style": style_view(p["reference"]) if p.get("reference") else None,
         "limits": {"max_upload_mb": lim.max_upload_bytes // 1024**2,
                    "max_asset_minutes": lim.max_asset_seconds / 60,
                    "raw_minutes_per_day": lim.raw_minutes_per_day,
@@ -298,6 +300,24 @@ def reference_link(pid: str, body: ReferenceLink, request: Request, u: dict = De
         "link": url, "site": site, "max_seconds": lim.max_asset_seconds, "max_bytes": lim.max_upload_bytes,
         "rights": {"confirmed": True, "at": now_iso(), "ip": client_ip(request), "terms_version": TERMS_VERSION}})
     return {"job": job_out(job)}
+
+
+class ReferencePicks(BaseModel):
+    picked: list[str] = Field(min_length=1, max_length=20)
+
+
+@router.post("/projects/{pid}/reference/picks")
+def reference_picks(pid: str, body: ReferencePicks, u: dict = Depends(current_user)) -> dict:
+    """Which parts of the studied video to copy. Every later “match the reference” keeps to these."""
+    p = own_project(u, pid)
+    dna = p.get("reference")
+    if not dna:
+        raise HTTPException(409, "Study a video first.")
+    known = {f["id"] for f in style_view(dna)["features"]}
+    if not set(body.picked) <= known:
+        raise HTTPException(400, "Those choices don't match this video. Please reopen the list.")
+    db().update(PROJECTS, pid, {"reference": {**dna, "picked": sorted(set(body.picked))}, "updated_at": now_iso()})
+    return {"ok": True}
 
 
 @router.delete("/assets/{aid}")

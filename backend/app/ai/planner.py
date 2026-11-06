@@ -141,6 +141,9 @@ STYLE:
 - apply_trend {id*}  dress the current cut in a measured trend: explainer, challenge, story_doc, ranked, editorial, podcast,
     bold_hook, cinematic. look_up "trend:<id>" first: the recipe sets the look, the playbook says what else to add.
 - match_reference {strength}  dress the edit in the style measured from the project's reference video (see plan.reference).
+    When reference.picked is set, the user chose what to copy: the op already keeps to it, so add nothing else from the
+    reference. Each item in reference.elements is a graphic they want: make your own version of it with the graphics
+    tools, placed where it helps this video, and never reuse the reference's words.
 PEOPLE (footage.people lists who is on screen: P1, P2 … the same person keeps the same id in every clip; each
   segment's "people" says who is in it):
 - spotlight {people:[{person*:"P1", name, subtitle}], pause (seconds, 0-6, default 1.5; 0 = no pause), tag (default

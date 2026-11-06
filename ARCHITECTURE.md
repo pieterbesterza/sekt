@@ -291,6 +291,14 @@ From a file:
 `media/reference.py` measures the style, `vision.style_notes` describes it, the result is saved as `reference` on the
 project and the file is deleted. Later edits read those numbers; nothing of the video reaches the output.
 
+Choosing what to copy: `trends._style_parts` is the one list of what a measured style can do, each part with its ops.
+`style_view` turns it, plus the graphics `style_notes` saw (`elements`), into the popup (`editor/StylePicker.tsx`), which
+opens by itself once per study. `POST /api/projects/{pid}/reference/picks` saves `reference.picked`; from then on
+`dna_ops` runs only the picked parts and `picked_reference` hides unpicked graphics and the notes from the AI, so the
+limit doesn't rest on the prompt. Graphics have no ops: the AI builds its own version of each. The message sent after
+saving is fixed text, so nothing read off someone else's video ever arrives as words from the user. `seen_captions`
+lets the frame look overrule the text detector, which fires on sparkle and busy backgrounds.
+
 ### Following a subject (`track_subject`)
 `media/analyze.py` samples the clip at `TRACK_FPS` (4 a second), then `camera_path` smooths the hits into at most
 `TRACK_POINTS` (48) crop points. The smoothing is deliberately light (sigma .15): heavier smoothing lags behind a

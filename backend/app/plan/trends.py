@@ -105,32 +105,72 @@ def public_trends() -> list[dict]:
     return [{"id": t.id, "name": t.name, "blurb": t.blurb} for t in TRENDS.values()]
 
 
-def dna_ops(dna: dict, index: FootageIndex, strength: float = 1.0) -> list[dict]:
-    """Turn a measured style (media/reference.py) into edit operations for the user's own footage."""
-    ops: list[dict] = []
-    speech = any(a.is_speech for a in index.assets.values())
+COLOR_NAMES = {"vibrant": "Vibrant colour", "bw": "Black and white", "warm": "Warm colour", "cool": "Cool colour",
+               "punchy": "Punchy contrast", "natural": "Natural colour"}
+
+
+def _style_parts(dna: dict, strength: float = 1.0) -> list[dict]:
+    """What a measured style (media/reference.py) can do to the user's footage, one choosable part each. The popup's
+    list and the edit both come from here, so what's offered is exactly what gets applied."""
+    parts: list[dict] = []
     rate = dna.get("caption_changes_per_s") or 0
     y = dna.get("caption_y")
-    if speech and y is not None and (dna.get("text_cover") or 0) >= .15:
+    # the text detector can fire on sparkle and busy backgrounds; a look at the frames has the last word
+    if y is not None and (dna.get("text_cover") or 0) >= .15 and dna.get("seen_captions") is not False:
         style = "subtle" if rate >= 2.5 and (dna.get("caption_h") or 0) < .05 else "bold" if rate >= 1 else "clean"
         if (dna.get("text_boxed") or 0) > .5:
             style = "boxed"
-        cap: dict = {"op": "captions", "enabled": True, "style": style, "uppercase": style == "bold",
-                     "y": max(.1, min(.9, y))}
+        where = "low in the frame" if y > .62 else "high up" if y < .3 else "mid-frame"
+        parts.append({"id": "captions", "label": f"{style.capitalize()} captions", "speech": True,
+                      "detail": f"{'Word by word' if rate >= 2 else 'In short phrases'}, {where}",
+                      "ops": [{"op": "captions", "enabled": True, "style": style, "uppercase": style == "bold",
+                               "y": max(.1, min(.9, y))}]})
         if dna.get("caption_accent"):
-            cap["highlight"] = dna["caption_accent"]
-        ops.append(cap)
+            parts.append({"id": "caption_color", "label": "Caption highlight colour", "speech": True,
+                          "detail": "Key words stand out in this colour", "swatch": dna["caption_accent"],
+                          "ops": [{"op": "captions", "highlight": dna["caption_accent"]}]})
     cuts = dna.get("cuts_per_min") or 0
-    if speech and cuts >= 12:
-        ops += [{"op": "remove_silences", "min_pause": .3 if cuts >= 25 else .45}, {"op": "remove_fillers"},
-                {"op": "punch_in", "enabled": True, "amount": round(1 + .2 * strength, 2)}]
+    if cuts >= 12:
+        parts.append({"id": "pace", "label": "Fast cuts" if cuts >= 25 else "Quick cuts", "speech": True,
+                      "detail": f"It runs at {cuts:.0f} cuts a minute. Trims pauses and filler words, and punches in on cuts",
+                      "ops": [{"op": "remove_silences", "min_pause": .3 if cuts >= 25 else .45}, {"op": "remove_fillers"},
+                              {"op": "punch_in", "enabled": True, "amount": round(1 + .2 * strength, 2)}]})
     moves = dna.get("zoom_moves") or 0
     if moves >= max(3, (dna.get("cuts") or 0) * .2):
-        ops.append({"op": "auto_motion", "style": "strong" if strength > .6 and moves >= 8 else "subtle"})
+        parts.append({"id": "motion", "label": "Camera moves", "detail": "Pushes in and pulls out on your shots",
+                      "ops": [{"op": "auto_motion", "style": "strong" if strength > .6 and moves >= 8 else "subtle"}]})
     sat, warmth, contrast = dna.get("saturation") or 0, dna.get("warmth") or 0, dna.get("contrast") or 0
     preset = "vibrant" if sat > .42 else "bw" if sat < .03 else "warm" if warmth > .35 else "cool" if warmth < -.3 \
         else "punchy" if contrast > .55 else "natural"
-    ops.append({"op": "color", "preset": preset})
+    parts.append({"id": "color", "label": COLOR_NAMES[preset], "detail": "Grades your clips to match its look",
+                  "ops": [{"op": "color", "preset": preset}]})
     if dna.get("flashes"):
-        ops.append({"op": "transition", "type": "flash", "duration": .15})
-    return ops
+        parts.append({"id": "flash", "label": "Flash transitions", "detail": "Quick flashes between shots",
+                      "ops": [{"op": "transition", "type": "flash", "duration": .15}]})
+    return parts
+
+
+def dna_ops(dna: dict, index: FootageIndex, strength: float = 1.0) -> list[dict]:
+    """Turn a measured style into edit operations for the user's own footage, keeping to the parts they picked."""
+    speech = any(a.is_speech for a in index.assets.values())
+    picked = dna.get("picked")
+    return [op for part in _style_parts(dna, strength)
+            if (picked is None or part["id"] in picked) and (speech or not part.get("speech")) for op in part["ops"]]
+
+
+def style_view(dna: dict) -> dict:
+    """The popup's content. Graphics come from looking at the video: the AI builds those, so they carry no ops."""
+    features = [{k: v for k, v in part.items() if k != "ops"} | {"kind": "edit"} for part in _style_parts(dna)]
+    features += [{"id": f"g{i}", "label": e["label"], "detail": e["detail"], "kind": "graphic"}
+                 for i, e in enumerate(dna.get("elements") or [])]
+    notes = dna.get("notes")
+    return {"summary": notes if isinstance(notes, str) else "", "features": features, "picked": dna.get("picked"),
+            "studied_at": dna.get("studied_at")}
+
+
+def picked_reference(dna: dict | None) -> dict | None:
+    """The reference as the AI should see it: anything the user left out isn't there to be copied by accident."""
+    if not dna or dna.get("picked") is None:
+        return dna
+    elements = [e for i, e in enumerate(dna.get("elements") or []) if f"g{i}" in dna["picked"]]
+    return {**dna, "notes": "", "elements": elements}

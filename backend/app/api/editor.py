@@ -24,7 +24,7 @@ from ..plan.ops import (Context, NoVisibleChange, OpError, apply_ops, captions_a
                         parse_ops)
 from ..plan.schema import EditPlan
 from ..plan.styles import STYLES, public_styles, style_ops
-from ..plan.trends import TRENDS, public_trends
+from ..plan.trends import TRENDS, picked_reference, public_trends
 from ..security import client_ip, current_user, limiter
 from ..store import EXPORTS, MESSAGES, PROJECTS, VERSIONS, db, new_id, now_iso
 from ..storage import storage
@@ -246,7 +246,7 @@ def chat(pid: str, body: ChatIn, request: Request, u: dict = Depends(current_use
     history = [{"role": m["role"], "text": m["text"][:300]} for m in history_msgs]
     holder: dict = {}
     trusted = _trusted_text(u, pid, body.message)
-    reference = p.get("reference")
+    reference = picked_reference(p.get("reference"))
 
     def make_ctx() -> Context:
         return Context(index, beats_for=lambda t: services.beats_for(pid, t), pick_track=music.pick, scope_asset=scope,

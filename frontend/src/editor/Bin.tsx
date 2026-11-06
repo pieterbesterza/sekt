@@ -11,7 +11,7 @@ type Props = {
   tab: MediaTab; setTab: (t: MediaTab) => void; busy: boolean;
   onFiles: (f: FileList | Uploadable[], intent: "footage" | "music" | "reference") => void; onDelete: (id: string) => void;
   onRetry: (key: string) => void; onDismiss: (key: string) => void; onEdit: (ops: object[], label: string) => void;
-  onLink: (url: string) => Promise<void>;
+  onLink: (url: string) => Promise<void>; onChooseStyle: () => void;
 };
 
 const FLAG_CLASS: Record<string, string> = { speech: "accent", blurry: "amber", shaky: "amber", dark: "amber", "no audio": "" };
@@ -118,14 +118,14 @@ function Footage(p: Props & { footage: Asset[] }) {
         <Picker accept={VIDEO_ACCEPT} intent="footage" onFiles={p.onFiles} compact={p.footage.length > 0}
           label={p.footage.length ? "Add footage" : "Add your clips"} hint="Video or photos, many at once" />
       </div>
-      <Reference onFiles={p.onFiles} onLink={p.onLink} has={!!p.st.reference} job={p.jobs.find((j) => j.kind === "reference")} />
+      <Reference onFiles={p.onFiles} onLink={p.onLink} onChoose={p.onChooseStyle} has={!!p.st.reference} job={p.jobs.find((j) => j.kind === "reference")} />
     </div>
   );
 }
 
 /** A video to learn from, as a file or a link: SEKT measures how it's edited, then deletes it. It never joins the
  *  footage. Opens in place, not as a floating menu: this list scrolls, and would clip one. */
-function Reference({ onFiles, onLink, has, job }: { onFiles: Props["onFiles"]; onLink: Props["onLink"]; has: boolean; job?: Job }) {
+function Reference({ onFiles, onLink, onChoose, has, job }: { onFiles: Props["onFiles"]; onLink: Props["onLink"]; onChoose: () => void; has: boolean; job?: Job }) {
   const file = useRef<HTMLInputElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -147,13 +147,18 @@ function Reference({ onFiles, onLink, has, job }: { onFiles: Props["onFiles"]; o
         <span className="ref-ico"><Icon name="eye" size={17} /></span>
         <span className="ref-txt">
           <b>{has ? "Copy a different video's style" : "Copy a video's style"}</b>
-          <small>{has ? "Style saved. Say “match the reference” in the chat." : "Edit your clips the way another video is edited"}</small>
+          <small>{has ? "Style saved. Choose what to copy." : "Edit your clips the way another video is edited"}</small>
         </span>
         <Icon name="chevronDown" size={16} className="ref-chev" />
       </button>
       {open && (
         <div ref={panel} id="ref-panel" className="ref-panel">
           {paste ? <LinkForm onLink={onLink} onBack={() => setPaste(false)} onDone={close} /> : <>
+            {has && (
+              <button className="ref-opt" onClick={() => { close(); onChoose(); }}>
+                <Icon name="check" size={16} /><span><b>Choose what to copy</b><small>From the video you studied</small></span>
+              </button>
+            )}
             <button className="ref-opt" onClick={() => file.current?.click()}>
               <Icon name="upload" size={16} /><span><b>Upload a video</b><small>From this device</small></span>
             </button>

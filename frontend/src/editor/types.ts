@@ -22,5 +22,9 @@ export type ProjectState = {
   messages: Msg[]; jobs: Job[]; exports: any[]; presets: { id: string; label: string; aspect: string; short: number }[];
   music: { id: string; title: string; moods: string[]; bpm: number; url: string }[];
   reference?: boolean; // a style reference has been measured for this project
+  reference_style?: StyleView | null;
   limits: { max_upload_mb: number; max_asset_minutes: number; raw_minutes_per_day: number; original_retention_days: number };
 };
+
+export type StyleFeature = { id: string; label: string; detail: string; kind: "edit" | "graphic"; speech?: boolean; swatch?: string };
+export type StyleView = { summary: string; features: StyleFeature[]; picked: string[] | null; studied_at: string | null };

@@ -14,6 +14,7 @@ import Chat from "../editor/Chat";
 import ExportModal from "../editor/ExportModal";
 import Player, { type PlayerApi } from "../editor/Player";
 import RightsModal from "../editor/RightsModal";
+import StylePicker from "../editor/StylePicker";
 import Timeline from "../editor/Timeline";
 import type { Job, Msg, ProjectState } from "../editor/types";
 import { HANDOFF_EVENT, takeHandoff } from "../handoff";
@@ -226,6 +227,27 @@ export default function Editor() {
     if (wasStudying.current && !studying) setMTab("chat");
     wasStudying.current = studying;
   }, [studying]);
+  // a finished study asks once what to copy, whether it ended just now or while they were away
+  const [choosing, setChoosing] = useState(false);
+  const styleView = st?.reference_style;
+  const styleKey = styleView && !styleView.picked ? `sekt-ref-seen-${id}-${styleView.studied_at ?? "old"}` : "";
+  useEffect(() => {
+    if (!styleKey) return;
+    try {
+      if (localStorage.getItem(styleKey)) return;
+      localStorage.setItem(styleKey, "1");
+    } catch { /* private window: it asks once per visit */ }
+    setChoosing(true);
+  }, [styleKey]);
+  const saveStyle = async (picked: string[], run: boolean) => {
+    await api(`/api/projects/${id}/reference/picks`, { body: { picked } });
+    await load();
+    setChoosing(false);
+    setMTab("chat");
+    // fixed words: nothing the AI read off someone else's video goes into a message from the user
+    if (run) send("Match the reference video, using only the parts I picked.");
+    else toast("Saved. Add a clip, then say “match the reference”.", "ok");
+  };
   const studyLink = async (url: string) => {
     const r = await api<{ job: Job }>(`/api/projects/${id}/reference-link`, { body: { url, rights_confirmed: true } });
     setJobs((j) => [...j, r.job]);
@@ -457,7 +479,7 @@ export default function Editor() {
       </header>
 
       <Chat messages={messages} thinking={thinking} onSend={send} onStyle={applyStyle} onTrend={applyTrend} st={st} scope={scope} setScope={setScope}
-        onActivate={activate} jobs={jobs} playhead={playhead} onSeek={seek} onEdit={edit} brand={brand} inputRef={chatInput} />
+        onActivate={activate} jobs={jobs} playhead={playhead} onSeek={seek} onEdit={edit} brand={brand} inputRef={chatInput} onChooseStyle={() => setChoosing(true)} />
 
       <Player st={st} previewJob={previewJob} apiRef={player} onTime={setPlayhead} busy={editing || thinking}
         scopeAsset={scope ? st.assets.find((a) => a.id === scope) ?? null : null} onFiles={(f) => addFiles(f, "footage")} onEdit={edit}
@@ -469,7 +491,7 @@ export default function Editor() {
         ))}
       </nav>
 
-      <Bin onLink={studyLink} st={st} jobs={jobs} uploads={uploads} scope={scope} setScope={setScope} tab={mediaTab} setTab={setMediaTab} busy={editing || thinking}
+      <Bin onLink={studyLink} onChooseStyle={() => setChoosing(true)} st={st} jobs={jobs} uploads={uploads} scope={scope} setScope={setScope} tab={mediaTab} setTab={setMediaTab} busy={editing || thinking}
         onFiles={addFiles} onRetry={retryUpload} onDismiss={dismissUpload} onEdit={edit}
         onDelete={async (aid) => {
           const a = st.assets.find((x) => x.id === aid);
@@ -495,6 +517,7 @@ export default function Editor() {
         reference={pendingFiles.every((p) => p.intent === "reference")} limits={st.limits}
         onCancel={() => setPendingFiles(null)} onConfirm={() => startUploads(pendingFiles)} />}
       {dragging && <div className="drop-overlay"><div><Icon name="upload" size={30} /><b>Drop to upload</b><span className="small muted">Videos and photos go to Footage, songs to Music</span></div></div>}
+      {choosing && styleView && <StylePicker view={styleView} st={st} busy={thinking || editing} onSave={saveStyle} onClose={() => setChoosing(false)} />}
       {showKeys && <KeysModal onClose={() => setShowKeys(false)} />}
       {dialog}
       {showExport && <ExportModal st={st} jobs={exportJobs} onClose={() => setShowExport(false)} onChange={load} />}

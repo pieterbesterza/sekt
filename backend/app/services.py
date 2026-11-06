@@ -278,24 +278,25 @@ def _study_reference(ctx: jobs.JobContext, src: Path) -> dict:
     dna = analyze_style(src).public()
     ctx.progress(0.7, "Looking at its popups and captions")
     with tempfile.TemporaryDirectory(prefix="sekt-ref-") as td:
-        notes, usage = vision.style_notes(src, dna["duration"], Path(td))
+        seen, usage = vision.style_notes(src, dna["duration"], Path(td))
     if usage:
         db().put(USAGE, new_id(), {"uid": ctx.uid, "project_id": ctx.project_id, "day": now_iso()[:10],
                                    "created_at": now_iso(), "pool": "vision", **usage})
-    dna["notes"] = notes
+    dna.update(seen, studied_at=now_iso())  # a new study starts with nothing picked, so the popup opens for it
     db().update(PROJECTS, ctx.project_id, {"reference": dna, "updated_at": now_iso()})
     db().put(MESSAGES, new_id(), {"uid": ctx.uid, "project_id": ctx.project_id, "role": "assistant", "created_at": now_iso(),
-                                  "text": reference_summary(dna), "data": {"kind": "info", "suggestions": ["Match the reference style"]}})
+                                  "text": reference_summary(dna), "data": {"kind": "reference"}})
     return {"cuts_per_min": dna["cuts_per_min"]}
 
 
 def reference_summary(dna: dict) -> str:
     pace = f"{dna['cuts_per_min']:.0f} cuts a minute, about {dna['median_shot']:.1f}s a shot"
-    caps = "almost no captions" if dna.get("caption_y") is None else (
+    caps = "almost no captions" if dna.get("caption_y") is None or dna.get("seen_captions") is False else (
         f"captions {'low in the frame' if dna['caption_y'] > .62 else 'high up' if dna['caption_y'] < .3 else 'mid-frame'}, "
         f"{'word by word' if dna['caption_changes_per_s'] >= 2 else 'in phrases'}")
-    return (f"I've studied that video: {pace}, {caps}, {dna['zoom_moves']} camera move(s). I keep the style and not the video "
-            "itself. Say “match the reference” and I'll edit your footage that way.")
+    moves = f"{dna['zoom_moves']} camera move{'' if dna['zoom_moves'] == 1 else 's'}"
+    look = dna["notes"] if isinstance(dna.get("notes"), str) else ""
+    return f"I've studied that video: {pace}, {caps}, {moves}. {look}".strip()
 
 
 def _drop_reference(a: dict) -> None:

@@ -1,13 +1,17 @@
 """Copying a style from a link: what gets through the fence, the limits, and what people hear when it fails."""
 from __future__ import annotations
 
+import json
 import shutil
 import sys
 
 import pytest
 
 from app import jobs, services
+from app.ai import vision
 from app.media import fetch
+from app.plan.footage import AssetIndex, FootageIndex, Word
+from app.plan.trends import dna_ops, picked_reference, style_view
 from app.store import ASSETS, MESSAGES, PROJECTS, db
 from test_access import as_user, client, tiny_video  # noqa: F401
 
@@ -140,15 +144,15 @@ def test_a_link_is_studied_and_nothing_is_kept(client, monkeypatch, tmp_path):  
         return shutil.copy(clip, folder / "video.mp4") and folder / "video.mp4"
 
     monkeypatch.setattr(fetch, "download", download)
-    monkeypatch.setattr(services.vision, "style_notes", lambda *a: (["fast"], None))
+    monkeypatch.setattr(services.vision, "style_notes", lambda *a: ({"notes": "Fast and pink.", "elements": [{"label": "Pink badges", "detail": "Pop up on key words"}]}, None))
     job = post_link(client, h, pid).json()["job"]
     assert job["kind"] == "reference" and job["message"] == "Getting the video from Instagram"
     run_queued(job)
     assert seen["url"] == "https://www.instagram.com/reel/abc/" and not seen["folder"].exists()
-    assert db().get(PROJECTS, pid)["reference"]["notes"] == ["fast"]
+    assert db().get(PROJECTS, pid)["reference"]["notes"] == "Fast and pink."
     assert db().query(ASSETS, project_id=pid) == []
     said = db().query(MESSAGES, project_id=pid)
-    assert len(said) == 1 and said[0]["data"]["suggestions"] == ["Match the reference style"]
+    assert len(said) == 1 and said[0]["data"]["kind"] == "reference" and "Fast and pink." in said[0]["text"]
 
 
 @pytest.mark.parametrize("problem,said", [
@@ -178,3 +182,98 @@ def test_a_photo_post_or_an_overlong_video_is_refused(client, monkeypatch, tmp_p
     db().update(jobs.JOBS, job["id"], {"payload": {**job["payload"], "max_seconds": 1}})
     run_queued(job)
     assert "longer than" in db().query(MESSAGES, project_id=pid)[0]["text"]
+
+
+# ---- choosing what to copy
+
+STYLE = {"cuts_per_min": 38, "cuts": 30, "zoom_moves": 12, "caption_y": .5, "text_cover": .5, "caption_changes_per_s": 1.5,
+         "caption_accent": "#D8197E", "saturation": .5, "flashes": 2, "notes": "Fast and pink.",
+         "elements": [{"label": "Pink badges", "detail": "Pop up on key words"}, {"label": "Title bars", "detail": "Dark pills"}]}
+
+
+def talking():
+    words = [Word(w="w", s=i, e=i + .5) for i in range(20)]
+    return FootageIndex(assets={"t": AssetIndex(asset_id="t", name="t.mp4", duration=30, speech_ratio=.8, words=words)})
+
+
+def test_the_popup_offers_what_the_edit_can_do():
+    view = style_view(STYLE)
+    ids = [f["id"] for f in view["features"]]
+    assert ids == ["captions", "caption_color", "pace", "motion", "color", "flash", "g0", "g1"]
+    assert view["summary"] == "Fast and pink." and view["picked"] is None
+    assert all("ops" not in f for f in view["features"])
+    assert next(f for f in view["features"] if f["id"] == "caption_color")["swatch"] == "#D8197E"
+
+
+def test_the_look_overrules_a_false_caption_reading():
+    assert "captions" not in [f["id"] for f in style_view({**STYLE, "seen_captions": False})["features"]]
+
+
+def test_an_old_study_still_opens():
+    assert [f["id"] for f in style_view({"notes": [], "saturation": .3})["features"]] == ["color"]
+
+
+def test_nothing_picked_yet_means_everything():
+    kinds = {o["op"] for o in dna_ops(STYLE, talking())}
+    assert {"captions", "punch_in", "auto_motion", "color", "transition"} <= kinds
+
+
+def test_only_the_picked_parts_reach_the_edit():
+    kinds = [o["op"] for o in dna_ops({**STYLE, "picked": ["color", "g0"]}, talking())]
+    assert kinds == ["color"]
+
+
+def test_the_highlight_colour_alone_does_not_switch_captions_on():
+    ops = dna_ops({**STYLE, "picked": ["caption_color"]}, talking())
+    assert ops == [{"op": "captions", "highlight": "#D8197E"}]
+
+
+def test_silent_footage_skips_the_parts_that_need_speech():
+    silent = FootageIndex(assets={"t": AssetIndex(asset_id="t", name="t.mp4", duration=30)})
+    assert {o["op"] for o in dna_ops(STYLE, silent)} == {"auto_motion", "color", "transition"}
+
+
+def test_the_ai_only_sees_the_graphics_that_were_picked():
+    seen = picked_reference({**STYLE, "picked": ["g1", "color"]})
+    assert seen["elements"] == [{"label": "Title bars", "detail": "Dark pills"}] and seen["notes"] == ""
+    assert picked_reference(STYLE) is STYLE and picked_reference(None) is None
+
+
+def test_saving_picks(client):  # noqa: F811
+    alice, bob = as_user(client, "alice"), as_user(client, "bob")
+    pid = new_project(client, alice)
+    url = f"/api/projects/{pid}/reference/picks"
+    assert client.post(url, json={"picked": ["color"]}, headers=alice).status_code == 409
+    db().update(PROJECTS, pid, {"reference": STYLE})
+    assert client.get(f"/api/projects/{pid}", headers=alice).json()["reference_style"]["picked"] is None
+    assert client.post(url, json={"picked": []}, headers=alice).status_code == 422
+    assert client.post(url, json={"picked": ["color", "nonsense"]}, headers=alice).status_code == 400
+    assert client.post(url, json={"picked": ["g1", "color"]}, headers=alice).status_code == 200
+    assert client.get(f"/api/projects/{pid}", headers=alice).json()["reference_style"]["picked"] == ["color", "g1"]
+    assert client.post(url, json={"picked": ["color"]}, headers=bob).status_code == 404
+
+
+class FakeReply:
+    def __init__(self, text):
+        self.content = [type("B", (), {"type": "text", "text": text})()]
+        self.stop_reason = "end_turn"
+        self.usage = type("U", (), {"input_tokens": 10, "output_tokens": 5})()
+
+
+def fake_look(monkeypatch, text):
+    client = type("C", (), {"messages": type("M", (), {"create": staticmethod(lambda **k: FakeReply(text))})()})()
+    monkeypatch.setattr(vision.anthropic, "Anthropic", lambda **k: client)
+    monkeypatch.setattr(vision, "_frame", lambda src, t, f: f.write_bytes(b"jpg") or True)
+
+
+def test_the_look_returns_a_summary_and_at_most_five_graphics(monkeypatch, tmp_path):
+    many = [{"label": f"Thing {i}", "detail": "Pops up"} for i in range(8)] + [{"label": "", "detail": "x"}]
+    fake_look(monkeypatch, json.dumps({"summary": "Fast and pink.", "elements": many}))
+    seen, usage = vision.style_notes(tmp_path / "v.mp4", 10, tmp_path, api_key="k")
+    assert seen["notes"] == "Fast and pink." and len(seen["elements"]) == 5 and usage["input_tokens"] == 10
+
+
+def test_an_unreadable_look_leaves_the_measurements_standing(monkeypatch, tmp_path):
+    fake_look(monkeypatch, "not json")
+    seen, _ = vision.style_notes(tmp_path / "v.mp4", 10, tmp_path, api_key="k")
+    assert seen == {"notes": "", "elements": []}  # no opinion on captions, so the measurement stands
