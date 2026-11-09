@@ -70,6 +70,12 @@
 .lp-prompt textarea { display: block; width: 100%; resize: none; overflow: hidden; border: 0; background: transparent; color: var(--text); padding: 0 0 18px; outline: none;
   font: 800 clamp(26px, 3.8vw, 60px)/1.1 var(--font); letter-spacing: -0.035em; border-bottom: 6px solid var(--accent); }
 .lp-prompt textarea:focus-visible { outline: none; border-bottom-color: var(--accent-strong); }
+.lp-drop { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 20px; margin-top: 28px; padding: 20px 22px; border-radius: 12px;
+  border: 1.5px dashed var(--line-strong); background: var(--surface); transition: border-color 0.2s, background 0.2s, transform 0.2s var(--ease-out); }
+.lp-drop.on { border-color: var(--accent); border-style: solid; background: color-mix(in srgb, var(--accent) 9%, var(--surface)); transform: translateY(-2px); }
+.lp-drop .lp-btn { flex: none; }
+.lp-drop-note { color: var(--muted); font-size: 16px; max-width: 32ch; }
+.lp-drop.on .lp-drop-note { color: var(--text); }
 .lp-try-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 520px); gap: clamp(32px, 6vw, 96px); margin-top: 36px; align-items: start; }
 .lp-msg { display: flex; gap: 14px; max-width: 600px; padding: 24px; border-radius: 10px; background: var(--surface); }
 .lp-mark { flex: none; width: 30px; height: 30px; border-radius: 6px; display: grid; place-items: center; background: var(--accent); color: var(--accent-ink); }

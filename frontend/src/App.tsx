@@ -21,6 +21,8 @@ import { VerifyEmail, Welcome } from "./pages/Onboarding";
 import { claimReferral } from "./referral";
 import { UPDATE_EVENT, checkForUpdate, initApp, initCrashReports, initPush, installUpdate, isApp } from "./native";
 import { AppShell, SharedClips } from "./components/AppShell";
+import { AUTH_EVENT, resumeStart } from "./start";
+const AuthModal = lazy(() => import("./components/AuthModal"));
 
 // pages most people (and the whole Android app) never open load on demand, so starting up stays quick
 const Admin = lazy(() => import("./pages/Admin"));
@@ -101,14 +103,23 @@ export default function App() {
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === "error" ? 6500 : 3500);
   }, []);
 
+  const navigate = useNavigate();
   const gateNow = !signedIn || !me ? "out" : (me.require_verified && !me.email_verified) ? "verify" : !me.consent_ok ? "consent" : "in";
+  // "Try before you sign up": the landing page lets a visitor pick clips + a prompt, then fires AUTH_EVENT. Signed
+  // out, we pop the sign-up modal; already in, we resume straight away. Either way resumeStart turns the stashed
+  // clips into their first project once the account is fully set up.
+  const [authOpen, setAuthOpen] = useState(false);
+  useEffect(() => {
+    const onReq = () => { if (gateNow === "in") resumeStart(navigate, toast); else setAuthOpen(true); };
+    window.addEventListener(AUTH_EVENT, onReq);
+    return () => window.removeEventListener(AUTH_EVENT, onReq);
+  }, [gateNow, toast]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (gateNow === "in") resumeStart(navigate, toast); }, [gateNow]); // eslint-disable-line react-hooks/exhaustive-deps
   // an invite link this browser came in through: claimed once the account is fully set up
   useEffect(() => {
     if (gateNow !== "in") return;
     claimReferral().then((n) => { if (n) { toast(`Welcome! Your friend's invite added ${n} free AI edits.`, "ok"); reloadMe(); } });
   }, [gateNow, toast, reloadMe]);
-  // a page that sent someone to sign up (the creator program) gets them back once the account is set up
-  const navigate = useNavigate();
   // Android: hardware back button (registered once; reads the current page at press time)
   useEffect(() => {
     initApp(() => navigate(-1), () => ["/", "/login"].includes(window.location.pathname), (path) => navigate(path));
@@ -163,6 +174,11 @@ export default function App() {
       <OfflineBar />
       {isApp && <UpdateOffer />}
       <StorageNotice />
+      {authOpen && gate === "out" && (
+        <Suspense fallback={null}>
+          <AuthModal note="Your clips are ready. Create a free account to make your video — it's free to start." onClose={() => setAuthOpen(false)} />
+        </Suspense>
+      )}
       {gate === "in" && <LimitUpsell />}
       {gate === "in" && isApp && <SharedClips />}
       <div className="toast-wrap" role="status" aria-live="polite">

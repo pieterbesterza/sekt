@@ -27,12 +27,12 @@ type Props = {
   setScope: (s: string | null) => void; onActivate: (n: number) => void; jobs: Job[];
   playhead: number; onSeek: (t: number) => void; onEdit: (ops: object[], label: string) => void;
   brand: { color: string | null; logo: string | null } | null; inputRef: React.RefObject<HTMLTextAreaElement>;
-  onChooseStyle: () => void;
+  onChooseStyle: () => void; initialDraft?: string;
 };
 
 /** The assistant: describe the video, get a version. The conversation stays readable (no bubbles for the AI, the
  *  list of changes folded away), and the box at the bottom always shows what a request costs. */
-export default function Chat({ messages, thinking, onSend, onStyle, onTrend, st, scope, setScope, onActivate, jobs, playhead, onSeek, onEdit, brand, inputRef, onChooseStyle }: Props) {
+export default function Chat({ messages, thinking, onSend, onStyle, onTrend, st, scope, setScope, onActivate, jobs, playhead, onSeek, onEdit, brand, inputRef, onChooseStyle, initialDraft }: Props) {
   const { me, models } = useApp();
   const [text, setText] = useState("");
   const [tab, setTab] = useState<"ai" | "text">("ai");
@@ -40,6 +40,14 @@ export default function Chat({ messages, thinking, onSend, onStyle, onTrend, st,
   const history = useRef<string[]>(loadHistory());
   const hpos = useRef(-1);
   const logRef = useRef<HTMLDivElement>(null);
+  // the prompt the visitor typed on the landing page before signing up: seed the box once, don't clobber typing
+  const seeded = useRef(false);
+  useEffect(() => {
+    if (seeded.current || !initialDraft) return;
+    seeded.current = true;
+    setText((t) => t || initialDraft);
+    inputRef.current?.focus();
+  }, [initialDraft, inputRef]);
 
   useEffect(() => {
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight, behavior: "smooth" });

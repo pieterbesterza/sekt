@@ -18,6 +18,7 @@ import StylePicker from "../editor/StylePicker";
 import Timeline from "../editor/Timeline";
 import type { Job, Msg, ProjectState } from "../editor/types";
 import { HANDOFF_EVENT, takeHandoff } from "../handoff";
+import { takeDraft } from "../start";
 import { RESUME_EVENT, askNotifications, isApp, tap, type Uploadable } from "../native";
 
 export type Uploading = { key: string; name: string; progress: number; intent: "footage" | "music" | "reference"; error?: string };
@@ -254,6 +255,7 @@ export default function Editor() {
   };
 
   const [pendingFiles, setPendingFiles] = useState<Pending[] | null>(null);
+  const [draft0, setDraft0] = useState(""); // a prompt carried over from the landing page's "try before you sign up"
   /** Every way in (drop anywhere, the viewer, either media tab) ends here. Without an explicit intent, files are
    *  sorted by type: songs go to Music, everything else to Footage. */
   const addFiles = (list: FileList | Uploadable[], intent?: "footage" | "music" | "reference") => {
@@ -315,6 +317,8 @@ export default function Editor() {
     const take = () => {
       const waiting = takeHandoff(id);
       if (waiting?.length) addFiles(waiting);
+      const draft = takeDraft(id);
+      if (draft) setDraft0(draft); // a prompt the visitor typed on the landing page, before they signed up
     };
     take();
     window.addEventListener(HANDOFF_EVENT, take);
@@ -479,7 +483,7 @@ export default function Editor() {
       </header>
 
       <Chat messages={messages} thinking={thinking} onSend={send} onStyle={applyStyle} onTrend={applyTrend} st={st} scope={scope} setScope={setScope}
-        onActivate={activate} jobs={jobs} playhead={playhead} onSeek={seek} onEdit={edit} brand={brand} inputRef={chatInput} onChooseStyle={() => setChoosing(true)} />
+        onActivate={activate} jobs={jobs} playhead={playhead} onSeek={seek} onEdit={edit} brand={brand} inputRef={chatInput} onChooseStyle={() => setChoosing(true)} initialDraft={draft0} />
 
       <Player st={st} previewJob={previewJob} apiRef={player} onTime={setPlayhead} busy={editing || thinking}
         scopeAsset={scope ? st.assets.find((a) => a.id === scope) ?? null : null} onFiles={(f) => addFiles(f, "footage")} onEdit={edit}

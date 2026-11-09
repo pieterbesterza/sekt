@@ -9,7 +9,11 @@ import { readRequest } from "../landing/plan";
 import { startBackdrop } from "../landing/backdrop";
 import { useTitle } from "../title";
 import { USE_CASES } from "../landing/useCases";
+import { AUTH_EVENT, stashStart } from "../start";
 import "../landing/landing.css";
+
+const VIDEO_RE = /\.(mp4|mov|webm|m4v|avi|mkv|m2ts|3gp)$/i;
+const isVideo = (f: File) => f.type.startsWith("video/") || VIDEO_RE.test(f.name);
 
 const EXAMPLE = "30-second vertical, best moments, upbeat music";
 
@@ -51,10 +55,26 @@ export function TryIt({ initial = EXAMPLE }: { initial?: string }) {
   const [text, setText] = useState(initial);
   const plan = useMemo(() => readRequest(text), [text]);
   const input = useRef<HTMLTextAreaElement>(null);
+  const file = useRef<HTMLInputElement>(null);
+  const [drag, setDrag] = useState(false);
   // the prompt wraps instead of truncating; grow the box to its text
   useEffect(() => { const el = input.current; if (el) { el.style.height = "auto"; el.style.height = `${el.scrollHeight}px`; } }, [text]);
+
+  // the visitor picks clips with no account: we stash them (durably) with their prompt and open sign-up. Once the
+  // account is set up, their first project opens with these clips uploading and this prompt ready (see start.ts).
+  const take = async (list: FileList | null) => {
+    setDrag(false);
+    const clips = Array.from(list ?? []).filter(isVideo);
+    if (!clips.length) return;
+    await stashStart(clips, text.trim());
+    window.dispatchEvent(new CustomEvent(AUTH_EVENT));
+  };
+
   return (
-    <section id="try" className="lp-try" aria-labelledby="try-h">
+    <section id="try" className="lp-try" aria-labelledby="try-h"
+      onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDrag(true); } }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDrag(false); }}
+      onDrop={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); take(e.dataTransfer.files); } }}>
       <h2 id="try-h" className="lp-sr">Try a prompt</h2>
       <label className="lp-prompt" data-ui data-reveal>
         <span className="lp-sr">Describe your video</span>
@@ -62,6 +82,14 @@ export function TryIt({ initial = EXAMPLE }: { initial?: string }) {
           onChange={(e) => setText(e.target.value.replace(/\n/g, " "))}
           onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }} />
       </label>
+      <div className={`lp-drop ${drag ? "on" : ""}`} data-ui data-reveal>
+        <input ref={file} type="file" accept="video/*" multiple hidden
+          onChange={(e) => { take(e.target.files); e.target.value = ""; }} />
+        <button type="button" className="lp-btn primary" onClick={() => file.current?.click()}>
+          <Icon name="upload" size={18} /> Upload your clips
+        </button>
+        <span className="lp-drop-note">{drag ? "Drop your clips to start" : "Drag clips here, or browse. No account needed to start — we'll make this video."}</span>
+      </div>
       <div className="lp-try-body">
         <div className="lp-answer" data-ui data-reveal aria-live="polite">
           <div className="lp-msg">
