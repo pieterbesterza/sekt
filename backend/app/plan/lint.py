@@ -43,6 +43,48 @@ def _covers_face(plan: EditPlan, index: FootageIndex, start: float, seconds: flo
     return None
 
 
+def _story_checks(plan: EditPlan, index: FootageIndex, timeline: list, total: float) -> list[str]:
+    """What the cut does to the story: thoughts cut off, the same shot twice, speech nobody can read, dead stretches,
+    a length that was asked for and missed."""
+    out: list[str] = []
+    spoken = 0.0
+    for i, (s, t0) in enumerate(timeline):
+        a = index.assets.get(s.asset_id)
+        if not a:
+            continue
+        if a.words and not s.muted:
+            spoken += sum(min(w.e, s.end) - max(w.s, s.start) for w in a.words_in(s.start, s.end)) / s.speed
+            sent = next((x for x in a.sentences if x.s + .25 < s.end < x.e - .25), None)
+            nxt = timeline[i + 1][0] if i + 1 < len(timeline) else None
+            carries_on = nxt is not None and nxt.asset_id == s.asset_id and 0 <= nxt.start - s.end < 1.5
+            if sent and not carries_on and len(sent.text.split()) >= 4:
+                left = [w.w.strip() for w in a.words_in(s.end, sent.e) if w.s >= s.end - .05][:5]
+                if left:
+                    out.append(f"clip {s.id} stops mid-sentence at source {s.end:.1f}s (the thought ends at {sent.e:.1f}s, "
+                               f"{len(left)}+ words later): end on the full stop or cut the whole sentence")
+        if i and a.kind == "video":
+            prev = timeline[i - 1][0]
+            if prev.asset_id == s.asset_id and prev.start < s.end and s.start < prev.end \
+                    and min(prev.end, s.end) - max(prev.start, s.start) > .5 * min(prev.end - prev.start, s.end - s.start):
+                out.append(f"clips {prev.id} and {s.id} show the same footage back to back at {t0:.1f}s: drop one or put "
+                           "another shot between them")
+    if spoken > 3 and spoken > total * .3 and not plan.captions.enabled and len(plan.segments) > 1:
+        out.append("people talk in this edit and captions are off: most viewers watch muted, turn captions on unless "
+                   "the brief said not to")
+    want = plan.target_duration
+    if want and abs(total - want) > max(1.5, want * .12):
+        out.append(f"the edit is {total:.1f}s but {want:.0f}s was asked for")
+    events = sorted({0.0, total, *(t0 for _s, t0 in timeline), *(t.start for t in plan.texts if t.anchor != "whole"),
+                     *(e.start for e in plan.elements), *(o.start for o in plan.overlays)})
+    moving = [(t0, t0 + s.duration) for s, t0 in timeline if s.motion != "none" or s.fx]
+    for a_t, b_t in zip(events, events[1:]):
+        if b_t - a_t > 12 and not plan.captions.enabled and not any(m0 < b_t and m1 > a_t for m0, m1 in moving):
+            out.append(f"nothing changes on screen from {a_t:.1f}s to {b_t:.1f}s: add a cut, a zoom, b-roll or a graphic "
+                       "to hold attention")
+            break
+    return out
+
+
 def lint(plan: EditPlan, index: FootageIndex, vertical: bool = True) -> list[str]:
     out: list[str] = []
     if not plan.segments:
@@ -71,6 +113,7 @@ def lint(plan: EditPlan, index: FootageIndex, vertical: bool = True) -> list[str
                     out.append(f"clip {s.id}: the {name}-point cuts through a word at {edge:.2f}s")
     if has_speech and plan.music.track and plan.music.volume > .45 and not plan.music.duck:
         out.append("music is loud under speech with ducking off")
+    out += _story_checks(plan, index, timeline, total)
     layers = [(t.start, t.start + t.duration, t.id, t.y if t.y is not None else None) for t in plan.texts if t.anchor != "whole"]
     for t in plan.texts:
         words = len(t.text.replace("|", " ").split()) + len(t.subtitle.split())
@@ -101,7 +144,14 @@ def lint(plan: EditPlan, index: FootageIndex, vertical: bool = True) -> list[str
                 out.append(f"graphics {e1.id} and {e2.id} overlap at {max(e1.start, e2.start):.1f}s")
     from ..render.captions import layout_texts
 
-    for x in layout_texts(plan, W, H):
+    placed = layout_texts(plan, W, H)
+    for x in placed:
+        if x.end - x.start < total * .8:  # a pinned header is placed once, on purpose
+            hit = _covers_face(plan, index, x.start, x.end - x.start, (W * .12, x.band[0], W * .76, x.band[1] - x.band[0]), W, H)
+            if hit is not None:
+                out.insert(0, f"on-screen text at {x.start:.1f}s sits over the speaker's face at {hit:.1f}s: move it "
+                              "(position top or lower, or y) so the face stays clear")
+    for x in placed:
         for e, b in boxes:
             if x.start < e.start + e.duration and e.start < x.end and x.band[0] < b.y + b.h and b.y < x.band[1]:
                 out.append(f"on-screen text covers graphic {e.id} ({e.kind}) at {max(x.start, e.start):.1f}s; move one of them")

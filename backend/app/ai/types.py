@@ -21,6 +21,7 @@ class PlannerRequest:
     env: Any = None  # the agent's tools (ai/agent.py AgentEnv)
     fence: str = ""  # marker around untrusted data: secret, stable per project so the cached prefix stays valid
     reference: dict | None = None  # the measured style of the project's reference video
+    focus: dict | None = None  # where the user is looking: {"playhead", "clip_at_playhead", "selected_clip"}
 
 
 @dataclass

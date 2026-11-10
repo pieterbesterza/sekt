@@ -60,6 +60,36 @@ def test_rejected_creators_wait_before_applying_again(client):
     assert client.post("/api/creators/apply", headers=h, json=FORM).status_code == 200
 
 
+def test_soft_delete_hides_from_creator_restore_brings_it_back(client):
+    h = user(client, "nia")
+    admin = user(client, "boss", settings.admin_emails[0])
+    client.post("/api/creators/apply", headers=h, json=FORM)
+    assert review(client, admin, "nia", "approve", 50).status_code == 200
+
+    # delete soft-removes it: gone from the creator's view, in the Deleted group for the admin, nothing refunded
+    assert review(client, admin, "nia", "delete").status_code == 200
+    assert client.get("/api/creators/me", headers=h).json()["application"] is None
+    row = client.get("/api/admin/overview", headers=admin).json()["creators"][0]
+    assert row["status"] == "deleted" and row["prev_status"] == "approved"
+    assert me(client, h)["credits"]["topup"] == 50  # the starter credits already granted stay put
+    assert review(client, admin, "nia", "delete").status_code == 409  # not twice
+
+    # restore puts it back exactly where it was
+    assert review(client, admin, "nia", "restore").status_code == 200
+    assert client.get("/api/creators/me", headers=h).json()["application"]["status"] == "approved"
+    assert review(client, admin, "nia", "restore").status_code == 409  # only from deleted
+
+
+def test_deleted_creator_can_apply_again_at_once(client):
+    h = user(client, "omar")
+    admin = user(client, "boss", settings.admin_emails[0])
+    client.post("/api/creators/apply", headers=h, json=FORM)
+    assert review(client, admin, "omar", "delete").status_code == 200
+    # unlike a rejection (which waits 60 days), a deleted application doesn't block a fresh one
+    assert client.post("/api/creators/apply", headers=h, json=FORM).status_code == 200
+    assert client.get("/api/creators/me", headers=h).json()["application"]["status"] == "pending"
+
+
 def test_program_is_public(client):
     p = client.get("/api/creators/program").json()
     assert p["min_followers"] == 1000 and [t["total"] for t in p["tiers"]] == [100, 250, 500]

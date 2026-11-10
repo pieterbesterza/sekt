@@ -40,6 +40,8 @@ MAX_EXPORT_SECONDS = 15 * 60  # a render must finish inside Cloud Tasks' 30-minu
 class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     scope_asset_id: str | None = None
+    playhead: float | None = Field(None, ge=0, le=86400)  # where the player is, seconds into the edit
+    selected: str | None = Field(None, max_length=16)  # the clip picked on the timeline
 
 
 class ExportIn(BaseModel):
@@ -242,8 +244,18 @@ def chat(pid: str, body: ChatIn, request: Request, u: dict = Depends(current_use
     for a in assets:
         if a.get("kind") == "audio":
             track_titles[f"asset:{a['id']}"] = f'your track "{a["filename"]}"'
-    history_msgs = sorted(db().query(MESSAGES, project_id=pid), key=lambda m: m["created_at"])[-9:-1]
-    history = [{"role": m["role"], "text": m["text"][:300]} for m in history_msgs]
+    history_msgs = sorted(db().query(MESSAGES, project_id=pid), key=lambda m: m["created_at"])[-13:-1]
+    history = [{"role": m["role"], "text": m["text"][:500],  # with what each turn really changed, for "that" and "again"
+                **({"did": list(d["summary"])[:6]} if (d := m.get("data") or {}).get("summary") else {})}
+               for m in history_msgs]
+    focus: dict = {}
+    if plan.segments:
+        if body.playhead is not None:
+            at = min(body.playhead, plan.total_duration())
+            focus = {"playhead": round(at, 2),
+                     "clip_at_playhead": next((s.id for s, t0 in reversed(plan.timeline()) if t0 <= at + 1e-6), None)}
+        if body.selected and any(s.id == body.selected for s in plan.segments):
+            focus["selected_clip"] = body.selected
     holder: dict = {}
     trusted = _trusted_text(u, pid, body.message)
     reference = picked_reference(p.get("reference"))
@@ -294,7 +306,8 @@ def chat(pid: str, body: ChatIn, request: Request, u: dict = Depends(current_use
         message=body.message.strip(), plan=plan, index=index, version=p.get("current_version", 0),
         versions=[{"v": v["number"], "prompt": v.get("prompt", "")[:80],
                    "duration": fmt_t(EditPlan.model_validate(v["plan"]).total_duration())} for v in versions],
-        tracks=tracks, history=history, scope_asset=scope, env=env, fence=_fence_tag(pid), reference=reference)
+        tracks=tracks, history=history, scope_asset=scope, env=env, fence=_fence_tag(pid), reference=reference,
+        focus=focus or None)
     try:
         res = plan_request(req, validate, planner)
         _filter_reply(res, trusted)

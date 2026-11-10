@@ -5,10 +5,23 @@ import { useApp } from "../App";
 type Overview = { takedowns: any[]; reports: any[]; support: any[]; users: any[]; audit: any[]; creators: any[]; ai?: { free_grants_today: number; free_grants_cap: number; free_spend_today: number; free_budget: number; paid_spend_today: number; paid_budget: number; paid_key_separate: boolean };
   billing_attention?: { cancel_pending: any[]; refunds_due: any[] } };
 
+// The creators tab groups applications so the live queue isn't buried under finished or rejected ones.
+type CreatorFilter = "open" | "completed" | "rejected" | "deleted" | "all";
+const CREATOR_GROUPS: { key: CreatorFilter; label: string; match: (s: string) => boolean }[] = [
+  { key: "open", label: "Open", match: (s) => s === "pending" || s === "approved" || s === "posted" },
+  { key: "completed", label: "Completed", match: (s) => s === "completed" },
+  { key: "rejected", label: "Rejected", match: (s) => s === "rejected" },
+  { key: "deleted", label: "Deleted", match: (s) => s === "deleted" },
+  { key: "all", label: "All", match: () => true },
+];
+const creatorChip = (s: string) => s === "completed" ? "green" : s === "pending" || s === "posted" ? "amber"
+  : s === "approved" ? "accent" : s === "rejected" ? "red" : "cyan";
+
 export default function Admin() {
   const { toast } = useApp();
   const [d, setD] = useState<Overview | null>(null);
   const [tab, setTab] = useState<"support" | "creators" | "takedowns" | "reports" | "users" | "audit">("support");
+  const [creatorFilter, setCreatorFilter] = useState<CreatorFilter>("open");
   const load = useCallback(() => api<Overview>("/api/admin/overview").then(setD).catch((e) => toast(e.message, "error")), [toast]);
   useEffect(() => { load(); }, [load]);
 
@@ -34,6 +47,15 @@ export default function Admin() {
     try {
       await api(`/api/admin/creators/${uid}/review`, { body: { action, credits, note } });
       toast(action === "reject" ? "Rejected" : `Gave ${credits} AI edits`, "ok");
+    } catch (e: any) { toast(e.message, "error"); }
+    load();
+  };
+  // soft delete clears an application out of the queue (reversible); restore puts it back where it was
+  const moderate = async (uid: string, action: "delete" | "restore") => {
+    if (action === "delete" && !window.confirm("Move this creator to the Deleted list? You can restore it later.")) return;
+    try {
+      await api(`/api/admin/creators/${uid}/review`, { body: { action, credits: 0, note: "" } });
+      toast(action === "delete" ? "Moved to Deleted" : "Restored", "ok");
     } catch (e: any) { toast(e.message, "error"); }
     load();
   };
@@ -64,12 +86,23 @@ export default function Admin() {
       <div className="glass pad">
         {!d ? <span className="spinner" /> : tab === "creators" ? (
           <div className="col">
-            {d.creators.length === 0 && <div className="small faint">No applications yet. The program page is /creators.</div>}
-            {d.creators.map((c) => (
+            <div className="seg-toggle" style={{ marginBottom: 6, flexWrap: "wrap" }}>
+              {CREATOR_GROUPS.map((g) => (
+                <button key={g.key} className={creatorFilter === g.key ? "on" : ""} onClick={() => setCreatorFilter(g.key)}>
+                  {g.label} ({d.creators.filter((c) => g.match(c.status)).length})
+                </button>
+              ))}
+            </div>
+            {d.creators.length === 0 ? (
+              <div className="small faint">No applications yet. The program page is /creators.</div>
+            ) : d.creators.filter((c) => CREATOR_GROUPS.find((g) => g.key === creatorFilter)!.match(c.status)).length === 0 ? (
+              <div className="small faint">No {CREATOR_GROUPS.find((g) => g.key === creatorFilter)!.label.toLowerCase()} applications.</div>
+            ) : d.creators.filter((c) => CREATOR_GROUPS.find((g) => g.key === creatorFilter)!.match(c.status)).map((c) => (
               <div key={c.uid} className="case">
                 <div className="row wrap">
                   <b>{c.name || c.email}</b><span className="small muted">{c.email}</span>
-                  <span className={`chip ${c.status === "pending" || c.status === "posted" ? "amber" : c.status === "completed" ? "green" : ""}`}>{c.status}</span>
+                  <span className={`chip ${creatorChip(c.status)}`}>{c.status}</span>
+                  {c.status === "deleted" && c.prev_status && <span className="tiny faint">was {c.prev_status}</span>}
                   <span className="grow" /><span className="tiny faint">{timeAgo(c.created_at)}</span>
                 </div>
                 <div className="small"><a href={c.channel_url} target="_blank" rel="noopener noreferrer">{c.channel_url}</a> · {Number(c.followers).toLocaleString()} on {c.platform} · {c.tier} · {c.niche} · {c.country}</div>
@@ -80,7 +113,10 @@ export default function Admin() {
                 <div className="row wrap">
                   {c.status === "pending" && <button className="btn sm primary" onClick={() => review(c.uid, "approve", c.suggested.starter)}>Approve (+{c.suggested.starter})</button>}
                   {(c.status === "posted" || c.status === "approved") && <button className="btn sm primary" disabled={!c.video_url} title={c.video_url ? "" : "Waiting for their video link"} onClick={() => review(c.uid, "complete", c.suggested.reward)}>Video checked (+{c.suggested.reward})</button>}
-                  {c.status !== "completed" && c.status !== "rejected" && <button className="btn sm ghost" onClick={() => review(c.uid, "reject")}>Reject</button>}
+                  {c.status !== "completed" && c.status !== "rejected" && c.status !== "deleted" && <button className="btn sm ghost" onClick={() => review(c.uid, "reject")}>Reject</button>}
+                  {c.status === "deleted"
+                    ? <button className="btn sm" onClick={() => moderate(c.uid, "restore")}>Restore</button>
+                    : <button className="btn sm ghost" onClick={() => moderate(c.uid, "delete")}>Delete</button>}
                 </div>
               </div>
             ))}

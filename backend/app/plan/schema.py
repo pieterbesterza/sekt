@@ -140,7 +140,7 @@ class TextItem(Strict):
     anchor: Literal["start", "end", "time", "segment", "whole"] = "start"  # end: from the end; segment: with that clip;
     # whole: pinned for the entire video (a running header)
     segment: str | None = None  # segment id when anchor == "segment"
-    offset: float = Field(0.0, ge=0, le=30)  # seconds into that clip
+    offset: float = Field(0.0, ge=0, le=600)  # seconds into that clip
     position: Literal["top", "upper", "center", "lower", "bottom"] | None = None  # None: the kind's default
     style: Literal["bold", "box", "highlight", "outline", "minimal", "statement", "button", "panel", "sticker",
                    "list", "tag"] = "box"

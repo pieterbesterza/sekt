@@ -33,8 +33,9 @@ OPERATIONS (return only these; every field shown is optional unless marked *):
 - set_segments {segments*:[{asset_id*, start*, end*, note}]}  Explicit cut list in SOURCE seconds. Use when the user
     asks for specific content ("keep only the part about X", "start with the sunset shot"). Use transcript/shot times.
 - select_best {min_score}  drop weak/blurry/shaky/dark shots already in the edit.
-- trim {segment*, start_delta, end_delta}  segment = id like "s3" or 1-based position. start_delta>0 cuts the start;
-    end_delta<0 cuts the end (output seconds).
+- trim {segment*, start_delta, end_delta, start, end}  segment = id like "s3" or 1-based position. start_delta>0 cuts
+    the start; end_delta<0 cuts the end (output seconds). Or set the exact in/out point with start / end in SOURCE
+    seconds of that clip (from the transcript or shot times): this also extends a clip, e.g. to let a sentence finish.
 - cut_range {start*, end*} / keep_range {start*, end*}  OUTPUT timeline seconds.
 - cut_source {asset_id*, start*, end*}  remove a source time range wherever it's used.
 - cut_text {text*, asset_id, all}  remove words/sentences by quoting them from the transcript exactly.
@@ -85,7 +86,11 @@ ON-SCREEN TEXT (titles, popups/cards, lower thirds, end cards; plan.texts lists 
   Texts never overlap: the app wraps, sizes and stacks them and keeps captions clear of them automatically.
 - transition {type*:"cut"|"crossfade"|"dip_black"|"dip_white"|"slide"|"wipe"|"zoom"|"whip"|"flash"|"slide_up"|"blur"|
     "pixelize"|"circle"|"squeeze", duration, segment}  with segment: only the cut into that clip.
-- music {track: track id | "asset:<audio asset id>" | "none", mood, volume (0-1.5, default .35), duck, beat_sync}
+- music {track: track id | "asset:<audio asset id>" | "none", mood, volume (0-1.5, default .35), duck, beat_sync,
+    fade_out (seconds the music fades over at the end, 0-10, default 2; 0 = hard stop)}
+- said:"words from the transcript" (+ occurrence:N when said more than once, + offset seconds after) on add_text,
+    update_text, add_element, update_element, sfx and add_overlay puts it on the moment those words are spoken in the
+    edit, and it stays on them when the cut changes. Use it for "when I say X, show Y" instead of counting seconds.
 - speed {factor*, segment, start, end}  (0.5 = slow motion; start/end are OUTPUT seconds)
 - audio {normalize, denoise, voice_boost, volume, segment, mute}
 - color {preset:"none"|"natural"|"warm"|"cool"|"bw"|"film"|"punchy"|"golden"|"moody"|"teal_orange"|"vintage"|
@@ -249,6 +254,11 @@ RULES
 - "shorter"/"longer" without a number: pick a sensible length (about 25-35% change) with `length`.
 - "under N seconds" means length a little under N (e.g. N-2).
 - If the user selected a clip (scope_asset), apply the request to that clip only.
+- viewer (when present) is where the user is looking: playhead = OUTPUT seconds, clip_at_playhead and selected_clip =
+  clip ids. "here", "now", "at this point", "this clip", "from here on" mean those. A selected clip beats the playhead
+  for "this clip".
+- recent_chat is the conversation so far, oldest first; `did` is what that turn really changed. "that", "it", "again",
+  "the other one", "like before", "not that" refer to it.
 - Titles: if the user didn't give the words and the footage doesn't make them obvious, ask.
 - Ask a question ONLY when you truly can't proceed sensibly; give 2-4 short clickable options. Otherwise act.
 - "reply": one to three plain sentences saying what you did and why, in the user's terms ("I opened on the cliff
@@ -349,7 +359,10 @@ def compact_context(req: PlannerRequest) -> dict[str, Any]:
         "footage": assets,
         "music_library": [{"id": t["id"], "title": t["title"], "moods": t.get("moods", []), "bpm": t.get("bpm")}
                           for t in req.tracks],
-        "recent_chat": [{"role": h["role"], "text": _said(h["text"], 300)} for h in req.history[-6:]],
+        "recent_chat": [{"role": h["role"], "text": _said(h["text"], 500),
+                         **({"did": [guard.clean(str(x), 120) for x in h["did"][:6]]} if h.get("did") else {})}
+                        for h in req.history[-12:]],
+        **({"viewer": req.focus} if req.focus else {}),
         "shot_format": "[start, end, quality 0-1, flags, hook 0-1 or null, description]",
         "sounds": [{"id": k, "use": v.get("description", "")} for k, v in sfx_lib.load().items()],
         "trends": trends.public_trends(),

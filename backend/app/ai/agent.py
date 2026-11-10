@@ -9,12 +9,13 @@ the chat handler has re-validated the ops and passed the hard gates.
 from __future__ import annotations
 
 import base64
+import difflib
 import json
 import logging
 import subprocess
 import time
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, get_args
 
 import anthropic
 from pydantic import ValidationError
@@ -22,7 +23,8 @@ from pydantic import ValidationError
 from ..config import settings
 from ..plan import elements as el
 from ..plan import trends
-from ..plan.ops import OpError
+from ..plan import auto
+from ..plan.ops import AnyOp, OpError
 from . import guard
 from .anthropic_planner import AnthropicPlanner, PlannerUnavailable, estimate_cost
 from .planner import SYSTEM, compact_context
@@ -30,9 +32,13 @@ from .types import PlannerRequest, PlannerResult
 
 log = logging.getLogger(__name__)
 
-MAX_TURNS = 8
-MAX_REVIEWS = 2
-MAX_FRAMES = 18  # images per run: footage looks and draft reviews together
+MAX_TURNS = 12  # steps per request; the time and spending limits below still bound every run
+MAX_REVIEWS = 3
+MAX_FRAMES = 24  # images per run: footage looks and draft reviews together
+PAGE_WORDS, PAGE_SHOTS, SHOWN_CLIPS = 400, 60, 80
+# op name -> the fields it takes, for error messages that say what would have worked
+OP_FIELDS = {get_args(m.model_fields["op"].annotation)[0]: [k for k in m.model_fields if k != "op"]
+             for m in get_args(get_args(AnyOp)[0])}
 MAX_SECONDS = 170.0  # the API request limit is 300 s; leaves room for the final checks
 MAX_COST_USD = 0.60
 
@@ -40,35 +46,62 @@ AGENT_NOTE = """
 HOW YOU WORK
 You have tools. Work like an editor at a desk, not a form filler:
 - Small tweak (one setting, one word, "warmer", "bigger captions"): call finish straight away with the ops.
+- A request with several parts: list the parts to yourself first and do every one. Before finish, check each part against
+  the `timeline` your edit returned. Never drop a part silently: if one can't be done, say which and why.
 - A first cut, a style, graphics, anything with judgement: edit (as many ops as you can in one call), then review_draft
   once, fix what you see, then finish. Don't re-review after a tiny fix.
+- Every edit returns `timeline`: the clips, texts, graphics, b-roll and sounds now in the draft, with their ids and
+  OUTPUT times. Use those ids and times in follow-up ops. Never guess an id or a time.
+- Two clocks. Footage is cut in SOURCE seconds of a clip (set_segments, trim start/end, cut_source, add_overlay
+  start/end). Everything placed on the video is in OUTPUT seconds. find_moments gives both when the words are in the
+  edit (in_edit_at); read_transcript with in_edit:true reads the draft itself in output seconds.
+- To land something on spoken words, use said:"the words" on add_text / add_element / sfx / add_overlay. The app finds
+  the moment and keeps it there when the cut changes. Don't work the seconds out by hand.
+- "here", "this clip", "now": `viewer` in the current edit says where the user's playhead is and which clip they
+  selected. "that", "again", "the other one": recent_chat lists what each earlier turn changed (did).
+- A draft went wrong? edit with undo_last:1 drops your previous edit call; put the better ops in the same call. Don't
+  stack fixes on a bad base.
+- A failed edit applies nothing. The error names the op and the fields it takes: resend the whole call corrected.
+- The opening index shortens long projects. list_shots gives every shot of a clip; read_transcript pages through all
+  the words (more_from says where to carry on).
 - Look at frames (look_at_footage) only when a description isn't enough. Use few calls: every call costs the user time.
 - Each edit is checked. `warnings` is an editor's checklist: fix the real ones, ignore ones that fit the brief.
+- turns_left counts down. At 1, call finish next with what you have and say what's left.
 - If the request is ambiguous in a way that changes the result, finish with a question. Otherwise decide and act.
 - Never promise something you didn't do. If something can't be done, say so and do the closest thing.
 """
 
 TOOLS: list[dict] = [
-    {"name": "edit", "description": "Apply operations to the working draft. Returns what changed, its length and the quality "
-     "checklist. If any op is invalid nothing is applied and the error says why.",
-     "input_schema": {"type": "object", "properties": {"ops": {"type": "array", "items": {"type": "object"}}},
+    {"name": "edit", "description": "Apply operations to the working draft. Returns what changed, the draft's timeline (ids "
+     "and output times of every clip, text, graphic, b-roll and sound), its length and the quality checklist. If any op is "
+     "invalid nothing is applied and the error names the op. undo_last: drop that many of your earlier edit calls first.",
+     "input_schema": {"type": "object", "properties": {"ops": {"type": "array", "items": {"type": "object"}},
+                                                       "undo_last": {"type": "integer", "minimum": 0}},
                       "required": ["ops"]}},
-    {"name": "read_transcript", "description": "The exact words and times of part of a clip, for choosing precise cut points "
-     "or timing graphics to words.", "input_schema": {"type": "object", "properties": {
-         "asset_id": {"type": "string"}, "start": {"type": "number"}, "end": {"type": "number"}},
-         "required": ["asset_id", "start", "end"]}},
-    {"name": "find_moments", "description": "Search every transcript and shot description for a word or topic.",
+    {"name": "read_transcript", "description": "The exact words and times, for choosing precise cut points or timing "
+     "graphics to words. With asset_id: that clip, SOURCE seconds. With in_edit:true: the draft as cut, OUTPUT seconds, "
+     "each word with the clip it's in. Long ranges come in pages: more_from is where the next call starts.",
+     "input_schema": {"type": "object", "properties": {
+         "asset_id": {"type": "string"}, "start": {"type": "number"}, "end": {"type": "number"},
+         "in_edit": {"type": "boolean"}}}},
+    {"name": "find_moments", "description": "Search every transcript and shot description for words or a topic. Best "
+     "matches first, exact phrases with word-level times, and where each one sits in the draft if it's in the edit.",
      "input_schema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}},
+    {"name": "list_shots", "description": "Every shot of one clip between two SOURCE times (the opening index keeps only "
+     "the best 30 of a long clip).",
+     "input_schema": {"type": "object", "properties": {"asset_id": {"type": "string"}, "start": {"type": "number"},
+                                                       "end": {"type": "number"}}, "required": ["asset_id"]}},
     {"name": "look_at_footage", "description": "See frames of a clip at source times (up to 4).",
      "input_schema": {"type": "object", "properties": {"asset_id": {"type": "string"},
                                                        "times": {"type": "array", "items": {"type": "number"}}},
                       "required": ["asset_id", "times"]}},
     {"name": "review_draft", "description": "See real frames of the draft as they will render, with text, graphics and colour, "
-     "plus the quality checklist. times are output seconds; omit them to see the key moments.",
+     "plus the quality checklist and the timeline. times are output seconds; omit them to see the key moments.",
      "input_schema": {"type": "object", "properties": {"times": {"type": "array", "items": {"type": "number"}}}}},
-    {"name": "look_up", "description": "Reference: 'element:<kind>' for a graphic's exact fields, 'trend:<id>' for how to edit in "
-     "a trend, 'trends' for the list, 'custom' for building graphics from layers, 'reference' for the project's reference "
-     "video style.", "input_schema": {"type": "object", "properties": {"topic": {"type": "string"}}, "required": ["topic"]}},
+    {"name": "look_up", "description": "Reference: 'element:<kind>' for a graphic's exact fields, 'op:<name>' for an "
+     "operation's fields, 'trend:<id>' for how to edit in a trend, 'trends' for the list, 'custom' for building graphics "
+     "from layers, 'reference' for the project's reference video style.",
+     "input_schema": {"type": "object", "properties": {"topic": {"type": "string"}}, "required": ["topic"]}},
     {"name": "finish", "description": "Hand the edit to the user. Call this exactly once, last. ops: any final operations.",
      "input_schema": {"type": "object", "properties": {
          "reply": {"type": "string", "description": "1-3 plain sentences: what you did and why, in the user's terms"},
@@ -83,7 +116,7 @@ TOOLS: list[dict] = [
 ]
 OPEN_TOOL = {"name": "read_project", "description": "Load the project's footage index and current edit (the app does this first).",
              "input_schema": {"type": "object", "properties": {}}}
-STEP_LABELS = {"edit": "Building the edit", "read_transcript": "Reading the transcript", "find_moments": "Searching your footage",
+STEP_LABELS = {"edit": "Building the edit", "read_transcript": "Reading the transcript", "find_moments": "Searching your footage", "list_shots": "Going through your shots",
                "look_at_footage": "Watching your clips", "review_draft": "Checking the result", "look_up": "Planning the style"}
 
 
@@ -175,6 +208,8 @@ class AgentPlanner(AnthropicPlanner):
         env: AgentEnv | None = req.env  # type: ignore[assignment]
         self.usage = {}
         self.ops: list[dict] = []
+        self.batches: list[list[dict]] = []  # one entry per edit call, so a bad one can be taken back
+        self.draft: Any = None  # the plan after the last good edit
         self.reviews = self.frames_seen = 0
         self.req = req
         t0 = time.monotonic()
@@ -216,7 +251,21 @@ class AgentPlanner(AnthropicPlanner):
                     log.exception("agent tool %s failed", c.name)
                     results.append(self._error(c.id, "that didn't work; carry on without it"))
             messages.append({"role": "user", "content": results})
-        return self._result("Here's the edit so far. Tell me what to change next.")
+        return self._stopped(env)
+
+    def _stopped(self, env: AgentEnv | None) -> PlannerResult:
+        """The run hit a limit before the model handed over: say so, and say what did get done."""
+        if not self.ops:
+            return self._result("I ran out of time before I changed anything. Try asking for one thing at a time.")
+        done: list[str] = []
+        if env is not None and self.draft is not None:
+            try:
+                done = [str(x).rstrip(".") for x in env.summarize(self.draft)[:4]]
+            except Exception:  # noqa: BLE001 - the summary is a courtesy
+                log.exception("agent: couldn't summarise the stopped run")
+        so_far = f" So far: {'; '.join(done)}." if done else ""
+        return self._result(f"I ran out of time before I could finish and check everything.{so_far} "
+                            "Tell me what's still missing and I'll carry on from here.")
 
     def _result(self, reply: str, data: dict | None = None) -> PlannerResult:
         d = data or {}
@@ -234,7 +283,8 @@ class AgentPlanner(AnthropicPlanner):
             try:
                 env.apply(self.ops + extra)
             except (ValidationError, OpError, KeyError, ValueError) as e:
-                results.append(self._error(c.id, f"those ops were rejected, nothing was handed over: {_short(e)}"))
+                results.append(self._error(c.id, "those ops were rejected, nothing was handed over: "
+                                           f"{_short(e, len(self.ops))}"))
                 return None
         self.ops += extra
         action = data.get("action")
@@ -246,20 +296,63 @@ class AgentPlanner(AnthropicPlanner):
         i = c.input if isinstance(c.input, dict) else {}
         if c.name == "edit":
             ops = i.get("ops") or []
-            if not isinstance(ops, list) or not ops:
+            undo = max(0, int(i.get("undo_last") or 0))
+            if not isinstance(ops, list) or not (ops or undo):
                 raise ValueError("ops must be a non-empty list")
-            plan, notes = env.apply(self.ops + ops)
-            self.ops += ops
-            return self._ok(c.id, {"ok": True, "changes": env.summarize(plan), "notes": notes,
-                                   "length": plan.total_duration(), "clips": len(plan.segments),
-                                   "warnings": env.lint(plan), "turns_left": turns_left})
+            kept = self.batches[:max(0, len(self.batches) - undo)]
+            dropped = len(self.batches) - len(kept)
+            base = [o for b in kept for o in b]
+            if base or ops:
+                try:
+                    plan, notes = env.apply(base + ops)
+                except ValidationError as e:
+                    raise ValueError(_short(e, len(base))) from e
+                except (OpError, KeyError) as e:
+                    raise OpError(self._which(env, base, ops, e)) from e
+            else:  # everything taken back: the draft is the edit as the user left it
+                plan, notes = self.req.plan, []
+            self.batches, self.ops, self.draft = kept + ([ops] if ops else []), base + ops, plan
+            out = {"ok": True, "changes": env.summarize(plan), "notes": notes, "length": round(plan.total_duration(), 2),
+                   "clips": len(plan.segments), "timeline": _timeline(plan), "warnings": env.lint(plan),
+                   "turns_left": turns_left}
+            if undo:
+                out["undone"] = f"{dropped} earlier edit call(s) dropped"
+            if turns_left <= 1:
+                out["last_step"] = "call finish now"
+            return self._ok(c.id, out)
         if c.name == "read_transcript":
+            s, e = float(i.get("start") or 0), float(i.get("end") or 0)
+            if i.get("in_edit") or not i.get("asset_id"):
+                from ..render.captions import output_word_refs
+
+                plan = self._plan()
+                e = e if e > s else plan.total_duration()
+                refs = [r for r in output_word_refs(plan, self.req.index) if r["end"] > s and r["start"] < e]
+                data = {"in_edit": True, "format": "[output start, output end, word, clip id]",
+                        "words": [[round(r["start"], 2), round(r["end"], 2), guard.clean(r["text"], 40), r["segment"]]
+                                  for r in refs[:PAGE_WORDS]]}
+                if len(refs) > PAGE_WORDS:
+                    data["more_from"] = round(refs[PAGE_WORDS]["start"], 2)
+                return self._data(c.id, data)
             a = self.req.index.get(str(i.get("asset_id")))
-            s, e = float(i.get("start", 0)), float(i.get("end", 0))
-            words = [[round(w.s, 2), round(w.e, 2), guard.clean(w.w, 40)] for w in a.words_in(s, e)][:400]
-            return self._data(c.id, {"asset_id": a.asset_id, "words": words})
+            found = a.words_in(s, e if e > s else a.duration)
+            data = {"asset_id": a.asset_id, "format": "[source start, source end, word]",
+                    "words": [[round(w.s, 2), round(w.e, 2), guard.clean(w.w, 40)] for w in found[:PAGE_WORDS]]}
+            if len(found) > PAGE_WORDS:
+                data["more_from"] = round(found[PAGE_WORDS].s, 2)
+            return self._data(c.id, data)
         if c.name == "find_moments":
-            return self._data(c.id, {"hits": self._search(guard.clean(i.get("query"), 80).lower())})
+            return self._data(c.id, self._search(guard.clean(i.get("query"), 120)))
+        if c.name == "list_shots":
+            a = self.req.index.get(str(i.get("asset_id")))
+            s, e = float(i.get("start") or 0), float(i.get("end") or 0)
+            found = a.shots_in(s, e if e > s else a.duration)
+            data = {"asset_id": a.asset_id, "format": "[start, end, quality 0-1, flags, hook 0-1 or null, description]",
+                    "shots": [[round(x.start, 1), round(x.end, 1), round(x.score, 2), ",".join(x.flags), x.hook,
+                               guard.clean(x.desc, 160)] for x in found[:PAGE_SHOTS]]}
+            if len(found) > PAGE_SHOTS:
+                data["more_from"] = round(found[PAGE_SHOTS].start, 1)
+            return self._data(c.id, data)
         if c.name == "look_at_footage":
             times = [float(t) for t in (i.get("times") or [])][:4]
             aid = str(i.get("asset_id"))
@@ -269,13 +362,15 @@ class AgentPlanner(AnthropicPlanner):
             if self.reviews >= MAX_REVIEWS:
                 raise ValueError("review limit reached: finish now")
             self.reviews += 1
-            plan, _ = env.apply(self.ops)
+            plan = env.apply(self.ops)[0] if self.ops else self._plan()
             from ..render.stills import key_moments
 
             times = [float(t) for t in (i.get("times") or [])][:6] or key_moments(plan)
             res = self._images(c.id, env.stills(plan, times), "draft at")
-            res["content"].append(_text(json.dumps({"warnings": env.lint(plan), "length": plan.total_duration(),
-                                                    "turns_left": turns_left})))
+            res["content"].append(_text(json.dumps({"warnings": env.lint(plan), "length": round(plan.total_duration(), 2),
+                                                    "timeline": _timeline(plan), "turns_left": turns_left,
+                                                    **({"last_step": "call finish now"} if turns_left <= 1 else {})},
+                                                   separators=(",", ":"))))
             return res
         if c.name == "look_up":
             return {"type": "tool_result", "tool_use_id": c.id, "content": self._doc(str(i.get("topic", "")), env)}
@@ -299,17 +394,70 @@ class AgentPlanner(AnthropicPlanner):
             self.frames_seen += 1
         return {"type": "tool_result", "tool_use_id": tool_id, "content": content}
 
-    def _search(self, q: str) -> list:
-        hits: list = []
-        words = [w for w in q.split() if len(w) > 2] or [q]
-        for a in self.req.index.assets.values():
-            for s in a.sentences:
-                if any(w in s.text.lower() for w in words):
-                    hits.append([a.asset_id, round(s.s, 2), round(s.e, 2), guard.clean(s.text, 200)])
+    def _plan(self) -> Any:
+        """The draft as it stands: the last good edit of this run, else the edit the user has."""
+        return self.draft if self.draft is not None else self.req.plan
+
+    def _which(self, env: AgentEnv, base: list[dict], ops: list[dict], e: Exception) -> str:
+        """Which op of a failed call broke it: the shortest run of them that still fails."""
+        lo, hi = 0, len(ops)
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            try:
+                env.apply(base + ops[:mid])
+                lo = mid
+            except Exception:  # noqa: BLE001 - any failure means the culprit is at or before mid
+                hi = mid
+        op = ops[hi - 1] if ops else {}
+        name = str(op.get("op", "?"))[:30] if isinstance(op, dict) else "?"
+        takes = f" {name} takes: {', '.join(OP_FIELDS[name])}." if name in OP_FIELDS else ""
+        return (f"op {hi} of {len(ops)} ({name}) failed: {_short(e)}.{takes} Nothing was applied: resend the whole call "
+                "with it fixed.")[:900]
+
+    def _search(self, q: str) -> dict:
+        """Exact phrases first (word-level times), then sentences and shots ranked by how many of the words they hold."""
+        idx, plan = self.req.index, self._plan()
+        spans = [(seg, t0) for seg, t0 in plan.timeline()]
+
+        def in_edit(aid: str, t: float) -> float | None:
+            for seg, t0 in spans:
+                if seg.asset_id == aid and seg.start - .01 <= t < seg.end:
+                    return round(t0 + (max(t, seg.start) - seg.start) / seg.speed, 2)
+            return None
+
+        def hit(aid: str, a: float, b: float, text: str, **more: Any) -> dict:
+            at = in_edit(aid, a)
+            return {"asset_id": aid, "start": round(a, 2), "end": round(b, 2), "text": text, **more,
+                    **({"in_edit_at": at} if at is not None else {})}
+
+        want = [w for w in (auto.norm_word(x) for x in q.split()) if w]
+        keys = [w for w in want if len(w) > 2] or want
+        said: list[dict] = []
+        if len(want) > 1 or (want and not keys):
+            said += [hit(aid, a, b, guard.clean(q, 120), exact=True) for aid, a, b in auto.find_text(idx, q)[:8]]
+        ranked: list[tuple[float, dict]] = []
+        shots: list[tuple[float, dict]] = []
+
+        def score(text: str) -> float:
+            toks = [auto.norm_word(x) for x in text.split()]
+            got = sum(1.0 if k in toks else .6 if any(k in t or (len(t) > 3 and t in k) for t in toks) else 0.0 for k in keys)
+            return got / max(1, len(keys))
+
+        for a in idx.assets.values():
+            for st in a.sentences:
+                sc = score(st.text)
+                if sc > 0:
+                    ranked.append((sc, hit(a.asset_id, st.s, st.e, guard.clean(st.text, 200))))
             for sh in a.shots:
-                if sh.desc and any(w in sh.desc.lower() for w in words):
-                    hits.append([a.asset_id, round(sh.start, 2), round(sh.end, 2), guard.clean(sh.desc, 160)])
-        return hits[:30]
+                sc = score(sh.desc) if sh.desc else 0
+                if sc > 0:
+                    shots.append((sc, hit(a.asset_id, sh.start, sh.end, guard.clean(sh.desc, 160))))
+        said += [h for _sc, h in sorted(ranked, key=lambda x: -x[0])[:20]]
+        out = {"said": said, "shown": [h for _sc, h in sorted(shots, key=lambda x: -x[0])[:12]],
+               "times": "start/end are SOURCE seconds of that clip; in_edit_at is the OUTPUT second it plays at in the draft"}
+        if not said and not out["shown"]:
+            out["note"] = "nothing matched: try other words, or read_transcript / list_shots"
+        return out
 
     def _doc(self, topic: str, env: AgentEnv) -> str:
         if topic == "trends":
@@ -320,18 +468,66 @@ class AgentPlanner(AnthropicPlanner):
         if topic.startswith("element:"):
             kind = topic[8:]
             return json.dumps(el.fields_of(kind)) if kind in el.KINDS else f"kinds: {', '.join(el.KINDS)}"
+        if topic.startswith("op:"):
+            name = topic[3:].strip()
+            if name in OP_FIELDS:
+                return f"{name} takes: {', '.join(OP_FIELDS[name])}"
+            return f"ops: {', '.join(OP_FIELDS)}"
         if topic == "custom":
             return json.dumps(el.fields_of("custom"))
         if topic == "reference":
             return (guard.fence(json.dumps(env.reference), self.req.fence or guard.nonce()) if env.reference
                     else "no reference video in this project")
-        return "topics: trends, trend:<id>, element:<kind>, custom, reference"
+        return "topics: trends, trend:<id>, element:<kind>, op:<name>, custom, reference"
 
 
-def _short(e: Exception) -> str:
-    if isinstance(e, ValidationError):
-        return "; ".join(f"{'.'.join(str(x) for x in er['loc'])}: {er['msg']}" for er in e.errors()[:3])[:400]
-    return str(e)[:400]
+def _short(e: Exception, skip: int = 0) -> str:
+    """An error the model can act on: which op, which field, what the op takes. skip: ops before this call's own."""
+    if not isinstance(e, ValidationError):
+        return str(e)[:400]
+    parts: list[str] = []
+    named: set[str] = set()
+    for er in e.errors()[:10]:
+        loc = list(er["loc"])
+        where = f"op {loc[0] - skip + 1}" if loc and isinstance(loc[0], int) else "ops"
+        name = str(loc[1]) if len(loc) > 1 and loc[1] in OP_FIELDS else ""
+        field = ".".join(str(x) for x in loc[2 if name else 1:])
+        if er["type"] == "union_tag_invalid":
+            bad = str((er.get("ctx") or {}).get("tag", "?"))[:30]
+            close = difflib.get_close_matches(bad, list(OP_FIELDS), n=3, cutoff=.5)
+            parts.append(f"{where}: there is no op {bad!r}" + (f" (did you mean {', '.join(close)}?)" if close else
+                                                             " (look_up 'op:' lists them)"))
+            continue
+        if er["type"] == "union_tag_not_found":
+            parts.append(f"{where}: every op needs an \"op\" name")
+            continue
+        msg = "not a field of this op" if er["type"] == "extra_forbidden" else str(er["msg"])[:120]
+        parts.append(f"{where}{f' ({name})' if name else ''} {field}: {msg}")
+        if name and name not in named:
+            named.add(name)
+            parts.append(f"{name} takes: {', '.join(OP_FIELDS[name])}")
+    return ("; ".join(parts) + ". Nothing was applied.")[:900]
+
+
+def _timeline(plan: Any) -> dict:
+    """The draft at a glance, so follow-up ops use real ids and times. Ids, kinds and numbers only: no footage text."""
+    clips = [[s.id, i + 1, s.asset_id, round(s.start, 2), round(s.end, 2), round(t0, 2), round(s.duration, 2)]
+             for i, (s, t0) in enumerate(plan.timeline())]
+    out: dict = {"clips_format": "[id, position, asset_id, source in, source out, output start, seconds]",
+                 "clips": clips[:SHOWN_CLIPS]}
+    if len(clips) > SHOWN_CLIPS:
+        out["more_clips"] = len(clips) - SHOWN_CLIPS
+    if plan.texts:
+        out["texts"] = [[t.id, t.kind, round(t.start, 2), round(t.duration, 2)] for t in plan.texts[:60]]
+    if plan.elements:
+        out["graphics"] = [[e.id, e.kind, round(e.start, 2), round(e.duration, 2)] for e in plan.elements[:60]]
+    if plan.overlays:
+        out["broll"] = [[o.id, o.asset_id, round(o.start, 2), round(o.duration, 2), o.layout] for o in plan.overlays]
+    if plan.sfx:
+        out["sounds"] = [[c.id, c.sound, round(c.start, 2)] for c in plan.sfx]
+    if plan.texts or plan.elements or plan.overlays:
+        out["layers_format"] = "[id, kind or clip, output start, seconds]"
+    return out
 
 
 # ---------------------------------------------------------------- local development: the agent on the `claude` CLI

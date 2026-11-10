@@ -52,6 +52,8 @@ class Trim(Op):
     segment: SegRef
     start_delta: float = 0.0  # + moves the in-point later (cuts the start)
     end_delta: float = 0.0  # - moves the out-point earlier (cuts the end)
+    start: float | None = Field(None, ge=0)  # or the exact in-point, in SOURCE seconds of that clip
+    end: float | None = Field(None, gt=0)  # the exact out-point, SOURCE seconds
 
 
 class CutRange(Op):
@@ -207,6 +209,8 @@ class AddText(TextLook):
     segment: str | int | None = None  # show it while this clip plays (id like "s7" or 1-based position)
     offset: float = Field(0.0, ge=0, le=600)  # seconds into that clip
     duration: float = Field(3.0, ge=0.5, le=1800)
+    said: str | None = Field(None, max_length=120)  # or: the moment these words are spoken in the edit
+    occurrence: int = Field(1, ge=1, le=50)  # which time they're said, when said more than once
 
 
 class UpdateText(TextLook):
@@ -218,6 +222,8 @@ class UpdateText(TextLook):
     at: Literal["start", "end", "whole"] | float | None = None
     segment: str | int | None = None
     offset: float | None = Field(None, ge=0, le=600)
+    said: str | None = Field(None, max_length=120)  # or: the moment these words are spoken in the edit
+    occurrence: int = Field(1, ge=1, le=50)  # which time they're said, when said more than once
 
 
 class Freeze(Op):
@@ -285,6 +291,8 @@ class AddElement(Op):
     background: str | None = None
     follow: str | None = Field(None, max_length=8)
     sound: str | None = Field(None, max_length=24)
+    said: str | None = Field(None, max_length=120)  # or: the moment these words are spoken in the edit
+    occurrence: int = Field(1, ge=1, le=50)  # which time they're said, when said more than once
 
     @field_validator("accent", "color", "background")
     @classmethod
@@ -339,6 +347,8 @@ class AddOverlay(Op):
     size: float = Field(0.42, ge=0.15, le=0.9)
     volume: float = Field(0.0, ge=0, le=2)
     speed: float = Field(1.0, ge=0.25, le=4)
+    said: str | None = Field(None, max_length=120)  # or: the moment these words are spoken in the edit
+    occurrence: int = Field(1, ge=1, le=50)  # which time they're said, when said more than once
 
 
 class RemoveOverlay(Op):
@@ -356,6 +366,8 @@ class SfxOp(Op):
     text: str | None = None
     offset: float = Field(0.0, ge=-5, le=600)
     volume: float = Field(0.8, ge=0, le=2)
+    said: str | None = Field(None, max_length=120)  # or: the moment these words are spoken in the edit
+    occurrence: int = Field(1, ge=1, le=50)  # which time they're said, when said more than once
 
 
 class RemoveSfx(Op):
@@ -423,6 +435,7 @@ class MusicOp(Op):
     volume: float | None = Field(None, ge=0, le=1.5)
     duck: bool | None = None
     beat_sync: bool | None = None
+    fade_out: float | None = Field(None, ge=0, le=10)  # seconds the music fades over at the end; 0: hard stop
 
 
 class Speed(Op):
@@ -534,6 +547,7 @@ class Context:
         self.pick_track = pick_track or (lambda _m: None)
         self.scope_asset = scope_asset
         self.notes: list[str] = []
+        self.said: list[tuple] = []  # things tied to spoken words, placed once the cut has settled (_place_said)
         self._people: dict[tuple[str, str], str] | None = None
 
     def people(self) -> dict[tuple[str, str], str]:
@@ -583,6 +597,7 @@ def apply_ops(plan: EditPlan, ops: list[Op], ctx: Context) -> EditPlan:
         if length_target and p.total_duration() > length_target + 0.3:
             auto.fit_length(p, ctx.index, length_target)
     _clamp_to_sources(p, ctx.index)
+    _place_said(p, ctx)
     _place_texts(p)
     _place_layers(p)
     return EditPlan.model_validate(p.model_dump())
@@ -621,8 +636,17 @@ def _select_best(p: EditPlan, op: SelectBest, ctx: Context) -> None:
 
 def _trim(p: EditPlan, op: Trim, ctx: Context) -> None:
     s = p.seg(op.segment)
+    a = ctx.index.assets.get(s.asset_id)
+    if op.start is not None:
+        s.start = op.start
+    if op.end is not None:
+        s.end = op.end
     s.start = round(max(0.0, s.start + op.start_delta * s.speed), 3)
     s.end = round(s.end + op.end_delta * s.speed, 3)
+    if a and a.kind == "video":
+        if s.start >= a.duration - 0.2:
+            raise OpError(f"clip {a.name[:40]} is only {a.duration:.1f}s long")
+        s.end = round(min(s.end, a.duration), 3)
     if s.end - s.start < 0.2:
         raise OpError(f"that would remove all of clip {op.segment}")
 
@@ -791,6 +815,8 @@ def _add_text(p: EditPlan, op: AddText, ctx: Context) -> None:
                  duration=op.duration, anchor=anchor, **KIND_LOOK[op.kind])
     if op.segment is not None:
         t.anchor, t.segment, t.offset = "segment", _seg_id(p, op.segment), op.offset
+    elif op.said:
+        _said(p, ctx, t, op.said, op.occurrence, op.offset)
     _set_look(t, op)
     p.texts.append(t)
 
@@ -810,6 +836,8 @@ def _update_text(p: EditPlan, op: UpdateText, ctx: Context) -> None:
             setattr(t, k, v)
     if op.segment is not None:
         t.anchor, t.segment, t.offset = "segment", _seg_id(p, op.segment), op.offset or 0.0
+    elif op.said:
+        _said(p, ctx, t, op.said, op.occurrence, op.offset or 0.0)
     elif op.at is not None:
         t.anchor, t.segment = ("time" if isinstance(op.at, float) else op.at), None
         t.start = op.at if isinstance(op.at, float) else t.start
@@ -863,7 +891,7 @@ def _music(p: EditPlan, op: MusicOp, ctx: Context) -> None:
         if not picked:
             raise OpError("there are no music tracks in the library yet")
         p.music.track = picked
-    for k in ("volume", "duck", "beat_sync"):
+    for k in ("volume", "duck", "beat_sync", "fade_out"):
         v = getattr(op, k)
         if v is not None:
             setattr(p.music, k, v)
@@ -1100,6 +1128,8 @@ def _add_element(p: EditPlan, op: AddElement, ctx: Context) -> None:
     else:
         item.anchor = "start"
         _place_op(item, op, p)
+        if op.said and op.segment is None:
+            _said(p, ctx, item, op.said, op.occurrence, op.offset)
     _set_element(item, op)
     p.elements.append(item)
 
@@ -1119,6 +1149,8 @@ def _update_element(p: EditPlan, op: UpdateElement, ctx: Context) -> None:
         except ValueError as err:
             raise OpError(f"{e.kind}: {str(err)[:300]}") from err
     _place_op(e, op, p)
+    if op.said and op.segment is None:
+        _said(p, ctx, e, op.said, op.occurrence, op.offset or 0.0)
     _set_element(e, op)
 
 
@@ -1177,6 +1209,8 @@ def _add_overlay(p: EditPlan, op: AddOverlay, ctx: Context) -> None:
                 layout=op.layout, size=op.size, volume=op.volume, speed=op.speed)
     if op.segment is not None:
         o.anchor, o.segment, o.offset = "segment", _seg_id(p, op.segment), op.offset
+    elif op.said:
+        _said(p, ctx, o, op.said, op.occurrence, op.offset)
     p.overlays.append(o)
 
 
@@ -1198,8 +1232,10 @@ def _sfx(p: EditPlan, op: SfxOp, ctx: Context) -> None:
     elif op.text:
         _find_text(p, op.text)
         c.anchor, c.ref = "text", op.text
+    elif op.said:
+        _said(p, ctx, c, op.said, op.occurrence, op.offset)
     elif op.at is None:
-        raise OpError("say when: at (seconds), segment, element or text")
+        raise OpError("say when: at (seconds), segment, element, text or said (spoken words)")
     p.sfx.append(c)
 
 
@@ -1317,6 +1353,49 @@ _APPLY: dict[str, Callable] = {
 
 
 # ---------------------------------------------------------------- post-processing
+
+def said_at(p: EditPlan, index: FootageIndex, phrase: str, nth: int = 1) -> tuple[str, float, float]:
+    """Where a phrase is spoken in the edit: (clip id, seconds into that clip, output time). Case and punctuation
+    don't matter; caption corrections count as the words too."""
+    from ..render.captions import output_word_refs
+
+    want = [auto.norm_word(w) for w in phrase.split() if auto.norm_word(w)]
+    if not want:
+        raise OpError("said needs at least one word")
+    refs = output_word_refs(p, index)
+    hits: list[int] = []
+    for key in ("original", "text"):
+        words = [auto.norm_word(r[key]) for r in refs]
+        hits = [i for i in range(len(words) - len(want) + 1) if words[i:i + len(want)] == want]
+        if hits:
+            break
+    if not hits:
+        raise OpError(f'"{phrase[:60]}" isn\'t spoken in the edit as it stands: check the exact words with find_moments or '
+                      "read_transcript, or give a time instead")
+    if nth > len(hits):
+        raise OpError(f'"{phrase[:60]}" is said {len(hits)} time(s) in the edit, not {nth}')
+    r = refs[hits[nth - 1]]
+    t0 = next(t for s, t in p.timeline() if s.id == r["segment"])
+    return r["segment"], max(0.0, r["start"] - t0), r["start"]
+
+
+def _said(p: EditPlan, ctx: Context, target, phrase: str, nth: int, extra: float) -> None:
+    """Tie a text, graphic, sound or b-roll to spoken words. It's placed after the cut has settled; when the edit
+    already has clips, a phrase that isn't in it fails here, on its own op."""
+    if p.segments:
+        said_at(p, ctx.index, phrase, nth)
+    ctx.said.append((target, phrase, nth, extra))
+
+
+def _place_said(p: EditPlan, ctx: Context) -> None:
+    for target, phrase, nth, extra in ctx.said:
+        sid, into, _t = said_at(p, ctx.index, phrase, nth)
+        offset = round(min(600.0, max(0.0, into + extra)), 3)
+        if isinstance(target, SfxCue):
+            target.anchor, target.ref, target.offset = "segment", sid, offset
+        else:  # it rides with that clip from here on, like anything tied to a clip
+            target.anchor, target.segment, target.offset = "segment", sid, offset
+    ctx.said = []
 
 def _clamp_to_sources(p: EditPlan, index: FootageIndex) -> None:
     for s in p.segments:

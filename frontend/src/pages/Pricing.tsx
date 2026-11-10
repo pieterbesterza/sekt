@@ -18,14 +18,15 @@ export default function Pricing() {
   const { me, signedIn, toast, reloadMe } = useApp();
   const play = usePlay(() => reloadMe());
   const [plans, setPlans] = useState<Plan[]>([]);
-  const [billing, setBilling] = useState(false);
+  // billing is live: assume open until the API says otherwise, so a slow or failed load never shows "coming soon"
+  const [billing, setBilling] = useState(true);
   const [yearly, setYearly] = useState(true);
   const [mode, setMode] = useState("sandbox");
   const [packs, setPacks] = useState<Pack[]>([]);
   const [busy, setBusy] = useState("");
   useEffect(() => {
     api<{ plans: Plan[]; billing_enabled: boolean; payfast_mode: string; packs: Pack[] }>("/api/plans")
-      .then((r) => { setPlans(r.plans); setBilling(r.billing_enabled); setMode(r.payfast_mode); setPacks(r.packs || []); })
+      .then((r) => { setPlans(r.plans); setBilling(r.billing_enabled !== false); setMode(r.payfast_mode); setPacks(r.packs || []); })
       .catch(() => {});
   }, []);
   const current = me?.plan ?? "free";
@@ -80,7 +81,7 @@ export default function Pricing() {
                 : yearly ? `$${p.price_year} billed yearly` : "Billed monthly · cancel any time"}</div>
               {isCurrent ? <button className="btn" disabled>Your plan</button>
                 : free ? (signedIn ? <button className="btn" disabled>Included</button> : <Link className="btn" to="/signup">Start free</Link>)
-                : !signedIn && billing ? <Link className={`btn ${p.highlight ? "primary" : ""}`} to="/signup">Get {p.name}</Link>
+                : !signedIn ? <Link className={`btn ${p.highlight ? "primary" : ""}`} to="/signup">Get {p.name}</Link>
                 : <button className={`btn ${p.highlight ? "primary" : ""}`} disabled={!canBuy || !!busy} title={canBuy ? undefined : "Coming soon"} onClick={() => buy(p.id)}>
                     {busy === p.id ? <span className="spinner" /> : !canBuy ? "Coming soon" : testing ? `Test checkout (${mode})` : `Upgrade to ${p.name}`}
                   </button>}

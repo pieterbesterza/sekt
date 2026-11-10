@@ -128,7 +128,8 @@ export default function Editor() {
     setPending([temp]);
     setThinking(true);
     try {
-      await api(`/api/projects/${id}/chat`, { body: { message, scope_asset_id: scope } });
+      // where the user is looking, so "here" and "this clip" mean something to the AI
+      await api(`/api/projects/${id}/chat`, { body: { message, scope_asset_id: scope, playhead: scope ? null : Math.max(0, playhead), selected } });
       await load();
       if (me?.credits) reloadMe(); // the balance may have changed
     } catch (e: any) {

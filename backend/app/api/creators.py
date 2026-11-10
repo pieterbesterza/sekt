@@ -6,7 +6,8 @@ follow the audience size (TIERS) and an admin can change them per creator. One a
 a rejected creator can apply again after REAPPLY_DAYS.
 
 Statuses: pending -> approved (starter granted) -> posted (creator sent the link) -> completed (reward granted).
-An admin can reject at any stage before completed.
+An admin can reject at any stage before completed, and can soft-delete any application (status "deleted",
+reversible with restore) to clear it out of the queue. A deleted or rejected account can apply again.
 """
 from __future__ import annotations
 
@@ -51,6 +52,8 @@ def program() -> dict:
 @router.get("/api/creators/me")
 def mine(u: dict = Depends(current_user)) -> dict:
     a = db().get(CREATORS, u["id"])
+    if a and a.get("status") == "deleted":  # a deleted application is hidden; the account may apply again
+        a = None
     return {"application": _public(a) if a else None}
 
 
@@ -83,9 +86,10 @@ def apply(body: ApplyIn, request: Request, u: dict = Depends(current_user)) -> d
     if body.followers < MIN_FOLLOWERS:
         raise HTTPException(400, f"The program is for creators with at least {MIN_FOLLOWERS:,} followers on one platform.")
     old = db().get(CREATORS, u["id"])
-    if old and old["status"] != "rejected":
+    if old and old["status"] not in ("rejected", "deleted"):
         raise HTTPException(409, "You've already applied.")
-    if old and datetime.now(timezone.utc) - datetime.fromisoformat(old.get("decided_at") or old["created_at"]) \
+    if old and old["status"] == "rejected" \
+            and datetime.now(timezone.utc) - datetime.fromisoformat(old.get("decided_at") or old["created_at"]) \
             < timedelta(days=REAPPLY_DAYS):
         raise HTTPException(409, f"You can apply again {REAPPLY_DAYS} days after your last application.")
     t = tier_for(body.followers)
@@ -121,7 +125,7 @@ def video(body: VideoIn, request: Request, u: dict = Depends(current_user)) -> d
 # ---------------------------------------------------------------- admin
 
 class ReviewIn(BaseModel):
-    action: str = Field(pattern="^(approve|complete|reject)$")
+    action: str = Field(pattern="^(approve|complete|reject|delete|restore)$")
     credits: int = Field(0, ge=0, le=MAX_GRANT)
     note: str = Field("", max_length=1000)
 
@@ -132,14 +136,25 @@ NEXT = {"approve": (("pending",), "approved"), "complete": (("posted", "approved
 
 @router.post("/api/admin/creators/{uid}/review")
 def review(uid: str, body: ReviewIn, request: Request, admin: dict = Depends(admin_user)) -> dict:
-    allowed, status = NEXT[body.action]
+    # delete/restore grant nothing; only approve/complete move credits
     field = {"approve": "starter_credits", "complete": "reward_credits"}.get(body.action)
 
     def move(a: dict | None) -> dict | None:  # a double click can't grant twice
-        if not a or a["status"] not in allowed:
+        if not a:
             return None
         notes = list(a.get("notes") or []) + ([{"at": now_iso(), "by": admin["email"], "text": body.note}]
                                               if body.note else [])
+        if body.action == "delete":  # soft delete: remember where it was so restore can put it back
+            if a["status"] == "deleted":
+                return None
+            return {**a, "prev_status": a["status"], "status": "deleted", "decided_at": now_iso(), "notes": notes}
+        if body.action == "restore":
+            if a["status"] != "deleted":
+                return None
+            return {**a, "status": a.get("prev_status") or "pending", "decided_at": now_iso(), "notes": notes}
+        allowed, status = NEXT[body.action]
+        if a["status"] not in allowed:
+            return None
         return {**a, "status": status, "decided_at": now_iso(), "notes": notes,
                 **({field: body.credits} if field else {})}
     a = db().transact_update(CREATORS, uid, move)
@@ -148,17 +163,18 @@ def review(uid: str, body: ReviewIn, request: Request, admin: dict = Depends(adm
     if field and body.credits:
         # bought-credit bucket: kept until used, any model, and runs in the paid pool, not the sign-up pool
         credits.add(uid, body.credits, "topup", f"creator_{body.action}", by=admin["id"])
-    if a.get("email") and settings.mail == "smtp":
-        subject, text = {
-            "approve": ("You're in the SEKT creator program",
-                        f"Welcome aboard. {body.credits} AI edits are in your SEKT account to make your video with. "
-                        "Once it's posted, send us the link from sektvideo.com/creators to get the rest."),
-            "complete": ("Thanks for your SEKT video",
-                         f"We've seen your video. {body.credits} more AI edits are in your account. Thank you!"),
-            "reject": ("Your SEKT creator program application",
-                       "Thanks for applying. We can't take you into the creator program this time. "
-                       f"You're welcome to apply again in {REAPPLY_DAYS} days."),
-        }[body.action]
+    letter = {
+        "approve": ("You're in the SEKT creator program",
+                    f"Welcome aboard. {body.credits} AI edits are in your SEKT account to make your video with. "
+                    "Once it's posted, send us the link from sektvideo.com/creators to get the rest."),
+        "complete": ("Thanks for your SEKT video",
+                     f"We've seen your video. {body.credits} more AI edits are in your account. Thank you!"),
+        "reject": ("Your SEKT creator program application",
+                   "Thanks for applying. We can't take you into the creator program this time. "
+                   f"You're welcome to apply again in {REAPPLY_DAYS} days."),
+    }.get(body.action)  # delete/restore are internal housekeeping; no email to the creator
+    if letter and a.get("email") and settings.mail == "smtp":
+        subject, text = letter
         try:
             mailer.send(a["email"], subject, text + "\n\nThe SEKT team", f"<p>{text}</p><p>The SEKT team</p>")
         except mailer.MailError:
@@ -170,7 +186,7 @@ def review(uid: str, body: ReviewIn, request: Request, admin: dict = Depends(adm
 def overview() -> list[dict]:
     """For the admin page: the newest applications."""
     return [{k: a.get(k) for k in ("uid", "email", "name", "platform", "channel_url", "followers", "other_links",
-                                   "niche", "country", "idea", "tier", "status", "video_url", "starter_credits",
-                                   "reward_credits", "created_at", "decided_at")}
+                                   "niche", "country", "idea", "tier", "status", "prev_status", "video_url",
+                                   "starter_credits", "reward_credits", "created_at", "decided_at")}
             | {"suggested": tier_for(max(a.get("followers") or 0, MIN_FOLLOWERS))}
             for a in newest(db().query(CREATORS), limit=200)]
