@@ -76,6 +76,10 @@ async function clearStart(): Promise<void> {
 
 // the prompt the visitor typed, carried into the editor the resume opens (kept in memory only)
 const drafts = new Map<string, string>();
+/** Puts a prompt in a project's composer for when its editor opens (used by the advent calendar's video ideas). */
+export function putDraft(projectId: string, prompt: string): void {
+  drafts.set(projectId, prompt);
+}
 export function takeDraft(projectId: string): string | null {
   const d = drafts.get(projectId) ?? null;
   drafts.delete(projectId);

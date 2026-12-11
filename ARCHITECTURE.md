@@ -44,17 +44,18 @@ renders the plan. That is where versions, undo and the "What I changed" notes co
 | API | Cloud Run | `sekt-api` (1 CPU, 2 GB, scales to 0, max 2 instances) |
 | Worker | Cloud Run | `sekt-worker` (4 CPU, 8 GB, one job at a time, private) |
 | Job queue | Cloud Tasks | `sekt-jobs` |
+| Lifecycle email sweep | Cloud Scheduler (free: 3 jobs) | `sekt-lifecycle` (every 3 h → `POST /internal/lifecycle` on the API, OIDC) |
 | Database | Firestore | collections listed in section 6 |
 | Video files | Cloud Storage | bucket `sekt-ai.firebasestorage.app`, mounted into both services at `/mnt/media` |
 | Sign-in | Firebase Authentication (Identity Platform) | email + password, Google |
-| Secrets | Secret Manager | `sekt-app-secret`, `sekt-anthropic-key`, `sekt-anthropic-paid-key`, `sekt-smtp-password`, `payfast-*` |
+| Secrets | Secret Manager | `sekt-app-secret`, `sekt-anthropic-key`, `sekt-anthropic-paid-key`, `sekt-smtp-password`, `dodo-api-key`/`dodo-webhook-secret` (live) and `dodo-test-*` (staging) |
 | Docker image | Artifact Registry | `us-central1-docker.pkg.dev/sekt-ai/sekt/app` |
 | Service account | IAM | `sekt-run@sekt-ai.iam.gserviceaccount.com` |
 
 Outside Google:
 - **Anthropic** (Claude) for AI edits. Paid with SEKT's key, and users spend credits.
 - **Resend** sends email (verification codes, notifications) over SMTP.
-- **PayFast** handles subscriptions and credit packs.
+- **Dodo Payments** (merchant of record) sells subscriptions and credit packs and handles sales tax and VAT.
 
 Useful consoles:
 - Users and data: Firebase console → Firestore → `users`. Or the site's own admin page at `sektvideo.com/admin`.
@@ -97,15 +98,19 @@ firebase.json       Hosting config (deploy.sh rewrites it each deploy, with the 
 | File | What it does |
 |---|---|
 | `main.py` | Creates the FastAPI app and plugs in every router. `SEKT_ROLE` picks the mode: `api` (public API), `worker` (job runner) or `all` (local: both, plus it serves the built website). Also `/api/health`. |
-| `config.py` | **Every setting in one place.** Each value comes from an environment variable with a local default: limits (upload size, minutes a day, storage), credit amounts and AI budgets, admin emails (`SEKT_ADMIN_EMAILS`), email (SMTP), PayFast, Google Cloud names. Also `TERMS_VERSION` / `PRIVACY_VERSION`. Change one and everyone must re-accept. |
+| `config.py` | **Every setting in one place.** Each value comes from an environment variable with a local default: limits (upload size, minutes a day, storage), credit amounts and AI budgets, admin emails (`SEKT_ADMIN_EMAILS`), email (SMTP), Paddle, Google Cloud names. Also `TERMS_VERSION` / `PRIVACY_VERSION`. Change one and everyone must re-accept. |
 | `plans.py` | The plans (Free, Creator, Pro): prices, limits and the feature lists shown on /pricing. |
+| `exports.py` | Export options and their plan rules (frame rate, High quality, HEVC, 4K, length caps): `option_error` refuses what the plan doesn't include, `resolve` turns a request into the real settings (never 4K above the source, a lapsed plan falls back to Free). Checked on the server for every export. |
+| `handoff.py` | Editor handoff files built from a version's plan: FCPXML 1.10 (Final Cut, Resolve), Premiere XML (xmeml v4), CMX3600 EDL and SRT captions. Pure functions; `GET /projects/{pid}/versions/{n}/handoff/{fmt}` serves them (SRT on every plan, the rest on Pro). They point at the original files by name, so the editor relinks. Grades, graphics, burned-in captions, music and voiceover don't carry over. |
 
 ### Security and accounts
 | File | What it does |
 |---|---|
 | `security.py` | Checks the Firebase sign-in token on every request, creates the user record on first visit, and enforces the gates: verified email, accepted terms, not suspended, admin only. Also holds the rate limiter and `audit()` (the audit log). |
 | `crypto.py` | HMAC signatures for short-lived media links and email codes. |
-| `mailer.py` | Sends email over SMTP (Resend). Locally it just prints to the log. |
+| `mailer.py` | Sends email over SMTP (Resend), and `layout()`, the one email template (DESIGN.md colours, SEKT only). Locally it just prints to the log. |
+| `lifecycle.py` | Lifecycle emails: video ready (only when SEKT isn't open), finish your first video (day 1), AI edits refilled, unused AI edits, a 14-day win-back. Per-kind opt-outs (`users.email_off`), signed one-click unsubscribe (RFC 8058 headers), each email at most once (`email_log`), and a daily cap (`SEKT_LIFECYCLE_DAILY_CAP`, 70 live / 20 staging) to stay inside Resend's free 3,000 a month. `touch()` keeps `last_seen_at` / `active_day` (one write a minute). `sweep()` runs from Cloud Scheduler. |
+| `samples.py` | "Try with sample footage": six CC0 clips in `samples/raw/` analysed once per environment into a template project (admin: `POST /api/admin/samples/build`), copied into a user's storage on demand (no upload, no wait, not counted in the footage allowance). The first AI edit on a sample project is free once per account (`users.sample_edit_used`). |
 
 ### Data and files
 | File | What it does |
@@ -124,12 +129,14 @@ firebase.json       Hosting config (deploy.sh rewrites it each deploy, with the 
 | `ai/agent.py` | **The editing agent**, used for anything `rules.py` can't do. It works in a loop: reads the project, inspects footage (`read_transcript`, `find_moments`, `look_at_footage`), edits a draft (`edit`), looks at real frames of it (`review_draft`, at most 2 per edit) and calls `finish`. Hard limits per edit: 8 turns, 18 images, 170 seconds, $0.60. Each step is written to `agent_status` on the project so the chat can show it. |
 | `ai/guard.py` | Prompt-injection defences. Anything from footage (speech, on-screen text, file names) is treated as an attack: cleaned, fenced, delivered as a tool result, and the agent has no tools beyond this project's draft. The chat handler re-validates everything it returns. |
 | `ai/vision.py` | At upload, one frame per shot goes to Claude Haiku, which describes it, so the AI can find "the shot with the dog". |
+| `ai/outline.py` | Story first: on the first AI edit of a talking-head or promo project the agent plans a 3–6 beat sheet (hook, middle, call to action, with the lines and shots it will use) and changes nothing. The user edits the beats in the chat, then "Build it" cuts the video to them. Outline + build cost one credit together; "Skip outline" goes straight to the edit. |
 | `ai/types.py` | Shared types for the planners. |
 | `plan/schema.py` | **The edit plan format** (pydantic models): clips, captions, titles, music, colour, aspect ratio. |
 | `plan/ops.py` | **The fixed list of edit operations** the AI may use, each validated and applied to a copy of the plan. To give the AI a new ability, add an operation here. |
 | `plan/auto.py` | The maths the operations call: shot scoring, assembling a montage, removing filler words and pauses, fitting to a length, cutting on the beat. |
 | `plan/styles.py` | The one-click styles (UGC, talking head, lifestyle …). Each is a recipe of ordinary operations. |
 | `plan/diff.py` | Writes the "What I changed" notes by comparing two plans. |
+| `plan/suggest.py` | The 3–4 suggestion chips under the chat box, picked from the edit state (`GET /projects/{pid}/suggestions`). A chip is a direct edit (free) or a chat prompt; `ai` is true when rules.py can't do it and it will cost a credit. |
 | `plan/footage.py` | The footage index: everything analysis learned about a clip. |
 
 ### Media processing
@@ -137,23 +144,29 @@ firebase.json       Hosting config (deploy.sh rewrites it each deploy, with the 
 |---|---|
 | `media/analyze.py` | Runs once per upload: proxy video, thumbnails, shot detection, quality, faces, speech, silences, loudness, and beats for music. |
 | `media/people.py` | Who is on screen: faces found with YuNet and recognised with SFace (OpenCV models, baked into the image at `/opt/models`), linked into head tracks and matched into people across clips (P1, P2 …). Feeds `spotlight` (pause on each person + a name tag that follows their head), `follow` on texts and the subject framing. |
+| `media/speakers.py` | Speaker framing (Creator and Pro): for a 9:16 reframe of two-person footage, YuNet's mouth landmarks give each face's lip movement, and while there is speech the crop goes to whoever's lips move most (held at least 1.2 s; a cut when they're far apart, a short pan when close). Free gets the smoothed subject-following path. |
 | `media/fetch.py` | Gets one public video from a link for a style reference: allow-listed sites, https only, yt-dlp limited to those sites' extractors, no cookies, none of our secrets in its environment, byte and time limits. Every failure becomes a readable message. |
 | `media/reference.py` | Style DNA: measures how a reference video is edited (cut rhythm, opening pace, caption position and size, colour, punch-ins, flashes). Only the numbers are kept; the file is deleted straight after. |
+| `media/embed.py` | Visual search: CLIP ViT-B/32 (int8 ONNX, baked into the image at `/opt/models`, CPU only) turns frames into vectors at analysis, so the agent's `find_visual` tool can search footage by what's in it ("a dog on a beach"), and find calmer, brighter or duplicate shots. Clips analysed before this are indexed on the first visual search. |
 | `media/transcribe.py` | Speech to text with word timings (faster-whisper; the model is built into the Docker image). |
 | `media/ffmpeg.py` | Runs ffmpeg/ffprobe safely: argument lists only (never a shell), with timeouts and cancel. Also detects HDR video (iPhones record HDR) and holds the tone-mapping filter that turns it into normal video; without it HDR clips look grey and flat. |
 | `render/builder.py` | **Turns a plan into an ffmpeg command.** It's a pure function, so it's easy to test. |
 | `render/captions.py` | Captions and on-screen text as an ASS subtitle file that ffmpeg burns in. Includes the text layout engine: measures text with the real font widths, wraps evenly, sizes, keeps texts inside the safe area, stacks them so nothing overlaps, and moves captions out of the way. Text styles (bold, box, highlight, outline, minimal, statement, and the drawn shapes button, panel, sticker, list) and animations (pop, bounce, pulse, slide up, typewriter, fade) are drawn here. |
+| `render/live.py` | The instant preview's recipe (`GET /projects/{pid}/versions/{n}/live`): segments with crop centres, crossfades, texts and captions placed by the same layout code as the render, plus `skipped` (what the browser can't draw). `frontend/src/editor/Live.tsx` plays it on a canvas, and also draws the viewer handles and the reframe box from it. |
 | `render/motion.py` | Graphics (`plan/elements.py`) drawn frame by frame with Skia into a transparent qtrle video, which ffmpeg overlays with `alpha=premultiplied`. Pixels must stay premultiplied or glows turn into solid bands. Sized from the frame's short side so previews and exports match. |
 | `render/pipeline.py` | One render without the job system: everything between a plan and the ffmpeg command. `services.render` adds progress and storage; `scripts/verify_tools.py` calls the same code. |
+| `render/chunks.py` | Chunked exports: a long export is split at cuts into parts of about a minute (never inside a crossfade), each part is rendered on its own and cached by a hash of everything that affects its pixels, then the parts are joined and the audio mixed once. A re-export after a small edit only re-renders the parts that changed. |
 | `render/stills.py` | A single frame of the draft without rendering the video. This is what `review_draft` shows the agent. |
 | `render/icons.py` | Icons in on-screen text: `:name:` in a text is a Material Icons glyph; emoji are turned into matching icons. |
 | `music.py` | The bundled music library plus music the user uploads. |
+| `taste.py` | Taste memory: counts the user's corrections and undos per kind of change; after the same one twice the chat offers "Remember this?". Saved preferences live in the user's settings (Free keeps 3, Creator and Pro unlimited, limit in `plans.py`) and reach the agent fenced, as preferences, never as instructions. |
 
 ### Money
 | File | What it does |
 |---|---|
 | `credits.py` | AI credits: balances (plan / topup / free buckets), the 5 sign-up credits with anti-abuse checks, spending, the ledger (`credits` collection) and daily AI budgets per pool. Top-up pack prices are here. |
-| `payfast.py` | PayFast: builds signed checkout fields, verifies payment notifications (ITN) and calls the subscriptions API. |
+| `dodo.py` | Dodo Payments API: catalog lookup by product `metadata.sekt`, hosted checkout sessions, plan switches, cancel, refunds, portal links, webhook signatures (Standard Webhooks). |
+| `dodo_catalog.py` | Creates SEKT's products in Dodo (`python -m app.dodo_catalog`, safe to rerun). |
 
 ### API endpoints (`api/`): what the website calls
 | File | URL prefix | What it covers |
@@ -164,8 +177,8 @@ firebase.json       Hosting config (deploy.sh rewrites it each deploy, with the 
 | `editor.py` | `/api/projects/{id}/chat`, versions, export, jobs | **The chat edit flow** (section 7), versions, styles, exports |
 | `studio.py` | various | Timeline and transcript edits, brand kit, share links, storage clean-up |
 | `media.py` | `/api/media…` | Signed links to files; local uploads |
-| `billing.py` | `/api/billing…` | Plans, PayFast checkout, payment notifications, cancel |
-| `referrals.py` | `/api/referrals…` | Invite links: 5 free AI edits for each side |
+| `billing.py` | `/api/billing…` | Plans, Dodo checkout, webhooks, plan switches, cancel, customer portal |
+| `referrals.py` | `/api/referrals…` | Invite links and cash referrals: the friend gets 5 free AI edits; the inviter earns $5 when the friend first pays for a plan (held 30 days, voided by refunds), and requests a payout from $20. `on_paid` is called from `billing.py` and `play.py`; payouts are paid by hand from the admin page (`/api/admin/payouts…`). |
 | `creators.py` | `/api/creators…`, `/api/admin/creators…` | Creator program: apply, send the video link, admin approve/complete/reject. The tiers are at the top. |
 | `support.py` | `/api/support` | The in-app support form |
 | `legal.py` | `/api/legal…` | Public takedown and abuse report forms |
@@ -179,6 +192,15 @@ firebase.json       Hosting config (deploy.sh rewrites it each deploy, with the 
 
 ---
 
+### Growth and distribution (prompt 05)
+| File | What it does |
+|---|---|
+| `api/publish.py` | Connect YouTube / Instagram / TikTok accounts (OAuth, state signed for 15 min, tokens encrypted with `crypto.py`), post an export now or scheduled (`publish` job with `not_before`), cancel, AI-written copy for paid plans (no credit). Hidden until the platform's `sekt-*` secrets exist. |
+| `publishing.py` | The worker side: refreshes the token and uploads through each platform's official API (YouTube resumable upload, Instagram Reels container, TikTok Direct Post). |
+| `api/tools.py` | The free `/tools/*` pages: one rule-engine edit, no account, 60 s at 720p with the mark, 3 a day per IP and `SEKT_TOOL_RUNS_PER_DAY` (12) in total. |
+| `api/showcase.py` | "Feature my video" opt-in with consent version; admin queue; "Used" pays 50 credits once and emails a thank-you; withdrawing deletes the offer. |
+| `growth.py` | Share-page remix: copies a shared video's measured style (never its footage) into a new project and credits the sharer. |
+
 ## 5. The frontend, file by file (`frontend/src/`)
 
 ### The app shell
@@ -191,7 +213,7 @@ firebase.json       Hosting config (deploy.sh rewrites it each deploy, with the 
 | `config.ts` | Public settings: Firebase web config, brand name and support email, community links (YouTube, Instagram, Reddit). |
 | `styles.css` | **All app styles.** The colour and size tokens are at the top (see DESIGN.md). |
 | `consent.ts` | Cookie consent + Google Ads conversion tracking. |
-| `billing.ts`, `limits.ts`, `referral.ts`, `title.ts` | PayFast redirect, plan-limit upsell events, invite-link handling, browser tab titles. |
+| `billing.ts`, `limits.ts`, `referral.ts`, `title.ts` | Dodo hosted checkout redirect, plan-limit upsell events, invite-link handling, browser tab titles. |
 
 ### Pages (`pages/`)
 | File | URL |
@@ -204,6 +226,7 @@ firebase.json       Hosting config (deploy.sh rewrites it each deploy, with the 
 | `Dashboard.tsx` | `/` when signed in, `/exports` |
 | `Editor.tsx` | `/p/<project id>`: the editor (its parts are in `editor/`) |
 | `Settings.tsx` | `/settings`: profile, AI model, brand kit, invite link, delete account |
+| `Referrals.tsx` | `/referrals`: refer and earn: invite link, earnings, friends, payout request |
 | `Pricing.tsx`, `BillingSection.tsx` | `/pricing` and plan/billing management |
 | `wallet/Wallet.tsx` | `/wallet` and the credits chip in the top bar |
 | `Support.tsx` | `/support` |
@@ -236,6 +259,9 @@ denies everything). All access goes through the API.
 
 | Collection | One document per | Notes |
 |---|---|---|
+| `showcase` | export offered to the showcase | consent version, status pending/used/not_used |
+| `tool_runs`, `tool_days` | free tool run / day count | anonymous, files under `tools/` swept by `lifecycle.py` |
+| `publish_accounts`, `publish_posts` | connected account / one post | tokens encrypted; posts are scheduled → queued → uploading → done/failed |
 | `users` | account | email, name, plan, `credits` buckets, `is_admin`, `suspended`, strikes, consent, settings |
 | `projects` | project | owner `uid`, name, active version |
 | `assets` | uploaded file | status, file keys, duration |
@@ -246,13 +272,16 @@ denies everything). All access goes through the API.
 | `credits` | credit change | the ledger: every +/- with the reason |
 | `usage` | AI call | model, tokens, cost in USD, pool (feeds the daily budgets) |
 | `signup_grants` | real inbox | stops the same inbox getting free credits twice |
-| `subscriptions`, `payments`, `orders` | PayFast records | subscriptions, payment notifications, credit pack orders |
+| `subscriptions`, `payments`, `orders` | Dodo records | subscriptions, payments (keyed by Dodo payment id), credit pack orders |
 | `referrals` | invite code | code → inviting user |
+| `referral_earnings` | referred friend's first paid plan | id is the friend's user id; status pending → available → paid, or void |
+| `payouts` | payout request | amount, PayPal/Wise email, legal name, country; paid by hand |
 | `creators` | creator program application | id is the applicant's user id |
 | `shares` | share link | public token → project/export |
 | `support`, `takedowns`, `reports` | form submission | shown on the admin page |
 | `audit` | security-relevant action | who did what, from which IP |
 | `email_codes` | pending email code | |
+| `email_log` | lifecycle email sent | id `uid:kind:key`; makes each email once-only and counts the daily cap |
 
 Files in the bucket live under `users/<uid>/…` (uploads, proxies, thumbnails, previews, exports). Original uploads
 are deleted after 7 days by a bucket lifecycle rule.
@@ -313,12 +342,28 @@ the font size if it wouldn't otherwise fit. Words that arrive one at a time (`su
 the line invisible, so a centred line doesn't slide sideways.
 
 ### An export
-Same as a preview, but at full quality with a loudness pass, at the chosen shape (`handle_export`). Free-plan
-exports get the "Made with SEKT" mark.
+Same as a preview, but at full quality with a loudness pass, at the chosen shape and options (`handle_export`).
+Free-plan exports get the "Made with SEKT" mark. Options (frame rate, High quality, HEVC, 4K) and the length cap
+(Free 15 min, Creator 30, Pro 60) are checked in `exports.py` when the export is queued.
+
+Exports longer than a few minutes render in parts (`render/chunks.py`): the export job queues `export_part` helper
+tasks, and every task claims parts from the same list until none are left, so up to two workers render one export at
+once. Finished parts are cached in the bucket under the project, keyed by content, and old ones are removed. A task
+stops claiming parts before Cloud Tasks' 30-minute limit and requeues itself. Free exports run in their own queue
+(`sekt-jobs-free`, one at a time); paid ones use `sekt-jobs`, and a long free export pauses between parts while a paid
+one is waiting.
+
+Big uploads (over 200 MB) are first turned into a 1080p H.264 copy in the browser (`frontend/src/fastUpload.ts`,
+WebCodecs through mediabunny), except HDR clips, which the server tone-maps. Pro can keep untouched 4K originals
+for 4K exports (Settings → Uploads).
 
 ### A payment
-`billing.ts` gets signed fields from `/api/billing/…` and sends the user to PayFast. PayFast then calls
-`/api/billing/payfast/itn` (verified in `payfast.py`), which sets the plan or adds top-up credits.
+`/api/billing/checkout` (or `/topup`) creates a Dodo checkout session for the right product, with `metadata` saying
+who it's for. `billing.ts` sends the browser to Dodo's hosted checkout, which returns to `/wallet?billing=...`. Dodo
+then calls `/api/billing/dodo/webhook` (Standard Webhooks signature, checked in `dodo.py`): `payment.succeeded`
+records the payment, sets the plan or adds top-up credits; `subscription.*` keeps the plan in step (renewals, on
+hold, cancellations, plan changes); `refund.succeeded` and `dispute.*` handle refunds and chargebacks. Switching
+plans calls Dodo's change-plan on the existing subscription (prorated straight away).
 
 ---
 
@@ -383,14 +428,15 @@ Settings come from environment variables (see `config.py`). Production values ar
 | Credit pack prices | `PACKS` in `backend/app/credits.py` |
 | Free sign-up credits, daily AI budgets | `config.py` defaults / `deploy/deploy.sh` env vars |
 | Creator program rewards | `TIERS` in `backend/app/api/creators.py` (and `FALLBACK` in `pages/Creators.tsx`) |
-| Referral reward | `REWARD` in `backend/app/api/referrals.py` |
+| Referral rewards | `REWARD` (friend's AI edits), `CASH_REWARD_USD`, `HOLD_DAYS`, `MIN_PAYOUT_USD`, `REFERRER_MONTHLY_CAP` in `backend/app/api/referrals.py` |
 | Who is an admin | `SEKT_ADMIN_EMAILS` in `config.py` |
 | What the AI is told | `SYSTEM` (the system prompt) in `backend/app/ai/planner.py` |
 | A new kind of edit | add an operation in `backend/app/plan/ops.py` (+ test in `backend/tests/test_plan_ops.py`) |
 | A one-click style | `backend/app/plan/styles.py` |
 | Caption look, on-screen text styles and animations | `backend/app/render/captions.py` (text fields in `plan/schema.py` `TextItem`, the AI's text tools in `plan/ops.py`: `add_text`, `update_text`, `text_style`) |
 | A new font | put the .ttf in `assets/fonts/`, run `scripts/font_metrics.py`, use it in `render/captions.py` |
-| Export shapes/quality | `backend/app/render/builder.py`, `frontend/src/editor/ExportModal.tsx` |
+| Export shapes/quality | `backend/app/render/builder.py`, `backend/app/exports.py`, `frontend/src/editor/ExportModal.tsx` |
+| Editor handoff files | `backend/app/handoff.py` |
 | Colours, fonts, spacing | tokens at the top of `frontend/src/styles.css`; landing in `frontend/src/landing/landing.css` |
 | Legal pages | `frontend/src/legal/content.ts` (bump `TERMS_VERSION`/`PRIVACY_VERSION` in `config.py` to make users re-accept) |
 | Emails sent | text is inline where they're sent (`api/verify.py`, `api/support.py`, `api/creators.py`), sending in `mailer.py` |
@@ -409,9 +455,9 @@ Settings come from environment variables (see `config.py`). Production values ar
 | `screenshots.py` | Screenshots of the local app pages |
 | `agent_live.py` | The real agent on real footage: `demo` (rendered edits), `redteam` (injection attacks), `frames` (injection burned into the picture). With `SEKT_ANTHROPIC_KEY` set it uses the API, stops at `AGENT_BUDGET` dollars and prints the cost per edit |
 | `trend_scan.py` | Style numbers for videos you may download, to compare with the recipes in `plan/trends.py` |
+| `eval_edits.py` | Edit-quality evals: footage packs × prompts through the real agent, rendered and measured (length, hook, black frames, caption clashes, loudness, cuts on beat, optional Claude rubric with `--rubric`). Saves `samples/runs/eval/<time>.json` with cost per edit and prints the change since the last run. Free on the local `claude` CLI; on the API it stops at `--budget` |
 | `verify_tools.py` | Renders every edit operation through the real pipeline and measures that the video really changed |
 | `cloud_selftest.py` | Checks the production pipeline (Firestore → Storage → Tasks → worker) |
-| `payfast_sandbox_test.py` | End-to-end PayFast sandbox subscription test |
 | `make_demo_music.py` | Generates the three bundled demo tracks |
 | `font_metrics.py` | Rebuilds `assets/fonts/metrics.json`, `icons.json` and `SEKTIcons-Regular.ttf` after adding or changing a font (needs `pip install fonttools`) |
 | `walkthrough_*.py` | Record and cut the YouTube walkthrough videos |

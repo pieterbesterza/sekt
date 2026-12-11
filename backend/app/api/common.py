@@ -71,6 +71,7 @@ def job_out(j: dict) -> dict:
 def version_out(v: dict) -> dict:
     plan = EditPlan.model_validate(v["plan"])
     return {"number": v["number"], "parent": v.get("parent", 0), "prompt": v.get("prompt", ""),
+            "name": v.get("name", ""), "starred": bool(v.get("starred")), "source": v.get("source", ""),
             "summary": v.get("summary") or [], "duration": plan.total_duration(), "segments": len(plan.segments),
             "aspect": plan.reframe.aspect, "created_at": v.get("created_at"),
             "preview": media_url("vprev", v["id"], v["uid"]) if v.get("preview_key") else None,
@@ -86,7 +87,8 @@ def export_out(e: dict, project_name: str = "") -> dict:
         "height": e.get("height", 0), "size_bytes": e.get("size_bytes", 0),
         "render_seconds": e.get("render_seconds", 0), "created_at": e.get("created_at"), "job_id": e.get("job_id"),
         "file": media_url("xfile", e["id"], e["uid"]) if done else None,
-        "share_token": e.get("share_token"),
+        "share_token": e.get("share_token"), "showcase": e.get("showcase"),
+        "options": e.get("options") or {}, "fps": e.get("fps", 0), "codec": e.get("codec", "h264"),
         "watch": media_url("xwatch", e["id"], e["uid"]) if done else None,
         "thumb": media_url("xthumb", e["id"], e["uid"]) if done and e.get("thumb_key") else None,
     }
@@ -97,7 +99,13 @@ def today() -> str:
 
 
 def active_jobs(**eq) -> list[dict]:
-    return [j for j in db().query(JOBS, active=True, **eq) if j.get("status") in ("queued", "running")]
+    # export_part: helpers of a chunked export, internal (the export job itself shows the progress)
+    return [j for j in db().query(JOBS, active=True, **eq) if j.get("status") in ("queued", "running")
+            and j.get("kind") not in INTERNAL_JOBS]
+
+
+# background work the editor doesn't show as a spinner: export helpers, a share's style study, scheduled posts
+INTERNAL_JOBS = {"export_part", "share_style", "publish", "tool"}
 
 
 def check_job_limits(user: dict, kind: str) -> None:

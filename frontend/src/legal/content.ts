@@ -1,19 +1,19 @@
-// Legal documents. DRAFTS prepared for the beta: they must be reviewed by a South African attorney before SEKT
-// leaves beta or starts charging. Version strings must match backend/app/config.py (TERMS_VERSION / PRIVACY_VERSION).
+// Legal documents. Have them reviewed by a South African attorney.
+// Version strings must match backend/app/config.py (TERMS_VERSION / PRIVACY_VERSION).
 import { BRAND } from "../config";
 
-export type Section = { h: string; p: string[] };
+export type Section = { h: string; p: string[]; id?: string };
 export type Doc = { title: string; version: string; intro: string; sections: Section[] };
 
-const OP = `${BRAND.name}, operated by a private company registered in South Africa`;
+const OP = `${BRAND.company} (a private company registered in South Africa), the owner and operator of ${BRAND.name}`;
 
 export const terms: Doc = {
   title: "Terms of Use",
-  version: "2026-10-27",
+  version: "2026-11-23",
   intro: `These terms are an agreement between you and ${OP} ("SEKT", "we", "us") about your use of sektvideo.com and the SEKT apps (the "Service"). Please read them. If you don't agree, don't use the Service.`,
   sections: [
-    { h: "1. Beta service", p: [
-      "SEKT is in beta. Features can change, break or be removed, and we may limit how much you can upload, render or store. During the beta the Service is free of charge. We'll tell you clearly, and ask for your agreement, before anything costs you money.",
+    { h: "1. The Service", p: [
+      "SEKT has a Free plan and paid plans (Creator and Pro). Each plan has limits on how much you can upload, render, store and edit with AI; they are shown on the pricing page and in the app. We keep improving SEKT, so features can change. If a change takes away something you pay for, we'll tell you first. Nothing costs you money unless you choose a paid plan or buy credits at checkout.",
     ] },
     { h: "2. Who can use SEKT", p: [
       "You must be at least 18 years old. Accounts are personal: keep your sign-in details safe, don't share your account, and tell us at " + BRAND.support + " if you think someone else has used it. You're responsible for activity on your account.",
@@ -33,9 +33,16 @@ export const terms: Doc = {
       "AI can make mistakes. Always watch your video before you publish it. You are responsible for what you publish.",
     ] },
     { h: "5A. Paid plans and payments", p: [
-      "Paid plans are subscriptions that renew automatically each month or year until you cancel. Prices are shown in US dollars; you are charged the rand amount shown at checkout. Payments are processed by PayFast; we never see your full card details.",
-      "You can cancel any time in Settings. Cancelling stops future payments, and your plan stays active until the end of the period you've paid for. If you're a consumer, you may cancel within 7 days of your first payment for a plan or credit pack and get a full refund, as long as you haven't used the plan's or pack's credits. Otherwise payments aren't refundable, except where the law requires it.",
+      "Paid plans are subscriptions that renew automatically each month or year until you cancel. Prices are shown in US dollars, plus sales tax or VAT where your country charges it. Payments are handled by Dodo Payments, which is the merchant of record for all our orders: it sells the plan or credit pack to you, takes payment, handles sales tax and VAT, and handles payment and refund requests together with us. We never see your full card details.",
+      "You can cancel any time in Settings. Cancelling stops future payments, and your plan stays active until the end of the period you've paid for. You can get a full refund within 14 days of a payment if you've used no more than 10% of the AI credits it gave you, as set out in our Refund Policy at sektvideo.com/legal/refunds.",
       "If a renewal payment fails, your account moves to the free plan after a short grace period. Your projects stay; any storage above the free limit can't grow until you're back under it. We'll tell you before we change prices, and new prices apply from your next renewal.",
+    ] },
+    { h: "5B. Referral programme", id: "referrals", p: [
+      "Every account gets an invite link. A friend who signs up with it as a new account gets free AI edits. When that friend first pays for a paid plan (Creator or Pro, monthly or yearly), you earn US$5. Credit packs and other one-off purchases don't count, and each friend counts once, however long they stay subscribed.",
+      "Each reward is held for 30 days after the friend's payment. If that payment is refunded or charged back in that time, the reward is cancelled. You can earn rewards for up to 20 friends a month.",
+      "Once you have at least US$20 ready, you can ask for a payout from the Refer and earn page. We check each request and pay it by hand by PayPal or Wise, in US dollars, usually within 14 days. You must give your full legal name, your country and an account in your own name. Money sent to the account details you gave can't be recovered by us.",
+      "No referring yourself, accounts you control, or people who didn't really choose to join, and no spam, paid ads on the SEKT name, or misleading claims about SEKT. We may cancel rewards and close accounts that break these rules. Rewards are income: you are responsible for any tax on them.",
+      "Rewards that are ready but not yet paid are lost if you delete your account, so ask for your payout first. We may change or end the programme with notice in the app; rewards you had already earned under the old rules are still paid.",
     ] },
     { h: "6. Acceptable use", p: [
       "You must follow our Acceptable Use Policy (sektvideo.com/legal/acceptable-use). In short: nothing illegal, nothing that infringes other people's rights, no sexual content involving minors, no non-consensual intimate imagery, no deceptive deepfakes of real people, and no misuse of the Service.",
@@ -48,13 +55,13 @@ export const terms: Doc = {
       "We have zero tolerance for child sexual abuse material. We remove it, preserve evidence, terminate the account and report it to the South African Police Service, the Film and Publication Board and other authorities as the law requires. Report anything illegal at sektvideo.com/report.",
     ] },
     { h: "9. Storage and deletion", p: [
-      "During the beta, original uploads are deleted automatically after 7 days. Previews, analysis and exports stay until you delete them, the project or your account. Download your finished videos promptly. You can download a copy of your data and delete your account at any time in Settings.",
+      "Original uploads are deleted automatically after a set time: 7 days on the Free plan and 30 days on paid plans. Previews, analysis and exports stay until you delete them, the project or your account. Download your finished videos promptly. You can download a copy of your data and delete your account at any time in Settings.",
     ] },
     { h: "10. Suspension and ending your account", p: [
       "We may suspend or close accounts that break these terms or the law, or that put the Service or other people at risk. Where reasonable, we'll tell you why. You can stop using SEKT and delete your account at any time.",
     ] },
     { h: "11. Disclaimers and liability", p: [
-      "The beta is provided \"as is\" and \"as available\". To the extent the law allows, we don't promise that it will be uninterrupted, error-free or suitable for a particular purpose, and we are not liable for indirect or consequential loss, lost profits or lost data. Nothing in these terms limits rights you have under the Consumer Protection Act 68 of 2008 or other law that can't be excluded.",
+      "The Service is provided \"as is\" and \"as available\". To the extent the law allows, we don't promise that it will be uninterrupted, error-free or suitable for a particular purpose, and we are not liable for indirect or consequential loss, lost profits or lost data. Nothing in these terms limits rights you have under the Consumer Protection Act 68 of 2008 or other law that can't be excluded.",
       "You agree to cover our reasonable costs from claims caused by content you upload or by your breach of these terms.",
     ] },
     { h: "12. Changes", p: [
@@ -62,15 +69,15 @@ export const terms: Doc = {
     ] },
     { h: "13. Law and contact", p: [
       "These terms are governed by the law of the Republic of South Africa, and South African courts have jurisdiction, without taking away any rights you have as a consumer where you live.",
-      `Operator: ${BRAND.name}, operated by a private company registered in South Africa. Website: ${BRAND.domain}. Email: ${BRAND.legal}. Our registration details and address for service of legal documents are available on request from ${BRAND.legal}.`,
+      `Operator: ${BRAND.name} is owned and operated by ${BRAND.company}, a private company registered in South Africa. Website: ${BRAND.domain}. Email: ${BRAND.legal}. Our registration details and address for service of legal documents are available on request from ${BRAND.legal}.`,
     ] },
   ],
 };
 
 export const privacy: Doc = {
   title: "Privacy Policy",
-  version: "2026-10-27b",
-  intro: `This policy explains what personal information ${OP} collects through SEKT, why, who we share it with and your rights. We are the "responsible party" under the Protection of Personal Information Act 4 of 2013 (POPIA) and the "controller" under the GDPR where it applies.`,
+  version: "2026-11-23",
+  intro: `This policy explains what personal information ${OP}, collects through SEKT, why, who we share it with and your rights. We are the "responsible party" under the Protection of Personal Information Act 4 of 2013 (POPIA) and the "controller" under the GDPR where it applies.`,
   sections: [
     { h: "1. Contact", p: [
       `Questions, requests and complaints go to ${BRAND.privacy}. Our Information Officer can be reached at the same address.`,
@@ -81,7 +88,7 @@ export const privacy: Doc = {
       "Your content: the videos, audio and images you upload, plus what we derive from them to edit them. That includes transcripts with word timings, thumbnails, shot and quality measurements, and the position of faces in the frame (used only to frame shots; we do not identify who anyone is).",
       "Editing data: your chat messages, edit plans, versions and exports.",
       "AI usage and credits: which model was used, token counts and our cost per request, and a record of every credit added or spent, so we can run your balance and prevent abuse.",
-      "Payments: your plan, subscription status, amounts, dates and PayFast's payment references. PayFast handles your card details; we never receive them.",
+      "Payments: your plan, subscription status, amounts, dates and Dodo Payments' payment references. Dodo Payments handles your card details; we never receive them.",
       "Technical logs: request logs including IP address, kept for security and troubleshooting.",
       "Messages you send us, such as copyright notices, abuse reports or support emails.",
     ] },
@@ -95,7 +102,7 @@ export const privacy: Doc = {
     { h: "4. Who we share it with", p: [
       "Google (Google Cloud and Firebase) hosts the Service: website, sign-in, database, file storage and processing. Your data is stored in Google's United States (us-central1) region.",
       "Anthropic receives your edit requests, edit plans, transcripts and footage summaries (not video files) when you use AI editing, as our service provider under our agreement with them.",
-      "PayFast (Network International) processes payments for paid plans and credit packs. It receives what you enter at checkout and your email address.",
+      "Dodo Payments is our merchant of record: it sells paid plans and credit packs to you, takes payment and handles sales tax. It receives what you enter at checkout, your name and your email address.",
       "Google Ads, only if you accept advertising cookies: Google's tag records that you arrived from one of our ads and whether you then created an account. Google receives your IP address, browser details and an ad-click identifier, under Google's privacy policy. It never receives your videos, projects or email address from us.",
       "Authorities, when the law requires it, for example to report illegal content or respond to a valid legal order.",
       "Professional advisers (such as lawyers), under confidentiality, if needed to protect our rights.",
@@ -202,4 +209,28 @@ export const deletion: Doc = {
   ],
 };
 
-export const DOCS = { terms, privacy, aup, cookies, deletion };
+export const refunds: Doc = {
+  title: "Refund Policy",
+  version: "2026-11-21",
+  intro: "If SEKT isn't right for you, you can get your money back. Payments are handled by Dodo Payments, the merchant of record for all our orders, so refunds are paid back through Dodo Payments.",
+  sections: [
+    { h: "14-day money-back guarantee", p: [
+      "You can ask for a full refund within 14 days of any payment: a new subscription (monthly or yearly), a renewal, or a credit pack, as long as you've used no more than 10% of the AI credits that payment gave you. That's up to 15 credits on Creator, 30 on Pro, or a tenth of a credit pack. You don't need to give a reason.",
+      "AI edits cost us real money to run, so once you've used more than 10% of a payment's credits, or after 14 days, that payment isn't refundable, except where the law where you live requires it. You can still cancel any time to stop future payments.",
+    ] },
+    { h: "How to ask for a refund", p: [
+      `Email us at ${BRAND.support} from the address on your SEKT account, or reply to the receipt email Dodo Payments sent you, and ask for a refund.`,
+      "We check the 14 days and the credits used, then refund it through Dodo Payments. You'll get an email when it's done.",
+      "Refunds go back to the card or payment method you paid with. Most banks show them within 5 to 10 working days.",
+    ] },
+    { h: "What happens after a refund", p: [
+      "A refunded subscription is cancelled and your account moves to the free plan. Your projects stay. Credits from a refunded plan or credit pack are removed.",
+      "If you only want to stop future payments, you don't need a refund: cancel any time in Settings and your plan stays active until the end of the period you've paid for.",
+    ] },
+    { h: "Fair use", p: [
+      "We check credit use on every refund request. We may also decline repeated refund requests from the same person, or refunds used to get AI editing for free, except where the law gives you a right to a refund.",
+    ] },
+  ],
+};
+
+export const DOCS = { terms, privacy, aup, cookies, deletion, refunds };

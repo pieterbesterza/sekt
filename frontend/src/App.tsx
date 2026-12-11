@@ -4,6 +4,7 @@ import { api } from "./api";
 import { Icon } from "./components/Icon";
 import Logo from "./components/Logo";
 import { LimitUpsell, SidebarUpsell } from "./components/Upsell";
+import { MobileMenu, type MenuItem } from "./components/MobileMenu";
 import { BRAND } from "./config";
 import { auth, logOut, onAuth, redirectResult } from "./firebase";
 import { cookieChoice, initConsent, onCookieChoice, setCookieChoice } from "./consent";
@@ -22,6 +23,10 @@ import { claimReferral } from "./referral";
 import { UPDATE_EVENT, checkForUpdate, initApp, initCrashReports, initPush, installUpdate, isApp } from "./native";
 import { AppShell, SharedClips } from "./components/AppShell";
 import { AUTH_EVENT, resumeStart } from "./start";
+import { REMIX_EVENT, resumeRemix } from "./remix";
+import { todaysDoor, useHoliday } from "./holiday/advent";
+import { Hat, Lights, Snow } from "./holiday/Decor";
+import "./holiday/holiday.css";
 const AuthModal = lazy(() => import("./components/AuthModal"));
 
 // pages most people (and the whole Android app) never open load on demand, so starting up stays quick
@@ -32,15 +37,22 @@ const ReportPage = lazy(() => import("./pages/Legal").then((m) => ({ default: m.
 const TakedownPage = lazy(() => import("./pages/Legal").then((m) => ({ default: m.TakedownPage })));
 const Status = lazy(() => import("./pages/Status"));
 const Watch = lazy(() => import("./pages/Watch"));
+const Unsubscribe = lazy(() => import("./pages/Unsubscribe"));
 const UseCase = lazy(() => import("./pages/UseCase"));
 const Creators = lazy(() => import("./pages/Creators"));
+const Referrals = lazy(() => import("./pages/Referrals"));
+const ReferralHQ = lazy(() => import("./pages/ReferralHQ"));
+const Advent = lazy(() => import("./holiday/Advent"));
+const Tool = lazy(() => import("./pages/Tool"));
 
 export type Me = {
   id: string; email: string; name: string; email_verified: boolean; is_admin: boolean; suspended: boolean;
   consent_ok: boolean; terms_version: string; privacy_version: string; require_verified: boolean;
   verify_mode: "code" | "link"; plan: string;
-  settings: { model: string; tutorial?: "active" | "done" | "skipped" | null };
+  settings: { model: string; tutorial?: "active" | "done" | "skipped" | null; emails?: { id: string; label: string; about: string; on: boolean }[] };
+  sample_edit?: boolean; // the first AI edit on a sample project is free
   ai_available: boolean; can_checkout: boolean;
+  voice?: { chars_per_month: number; used: number; left: number; minutes_left: number; voices: { id: string; name: string; about: string }[] };
   credits: { plan: number; free: number; topup: number; total: number; allowance: number; capacity: number; signup?: string | null } | null;
 };
 export type Model = { id: string; label: string; credits: number };
@@ -115,6 +127,13 @@ export default function App() {
     return () => window.removeEventListener(AUTH_EVENT, onReq);
   }, [gateNow, toast]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (gateNow === "in") resumeStart(navigate, toast); }, [gateNow]); // eslint-disable-line react-hooks/exhaustive-deps
+  // "Use this style" from a share page: copied into a new project once the account is ready (or right away)
+  useEffect(() => { if (gateNow === "in") resumeRemix(navigate, toast); }, [gateNow]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const onRemix = () => { if (gateNow === "in") resumeRemix(navigate, toast); };
+    window.addEventListener(REMIX_EVENT, onRemix);
+    return () => window.removeEventListener(REMIX_EVENT, onRemix);
+  }, [gateNow, toast]); // eslint-disable-line react-hooks/exhaustive-deps
   // an invite link this browser came in through: claimed once the account is fully set up
   useEffect(() => {
     if (gateNow !== "in") return;
@@ -154,19 +173,25 @@ export default function App() {
         <Route path="/exports" element={app(<Shell><Dashboard view="exports" /></Shell>)} />
         <Route path="/settings" element={app(<Shell><Settings /></Shell>)} />
         <Route path="/wallet" element={app(<Shell><WalletPage /></Shell>)} />
+        <Route path="/referrals" element={app(<Shell><Referrals /></Shell>)} />
+        <Route path="/referrals/dashboard" element={app(<Shell><ReferralHQ /></Shell>)} />
         <Route path="/support" element={app(<Shell><Support /></Shell>)} />
+        <Route path="/advent" element={app(<Shell><Advent /></Shell>)} />
         <Route path="/admin" element={app(me?.is_admin ? <Shell><Admin /></Shell> : <NotFound />)} />
         <Route path="/pricing" element={gate === "in" ? <Shell><Pricing /></Shell> : <Public><Pricing /></Public>} />
         <Route path="/legal/terms" element={<Public><LegalPage doc="terms" /></Public>} />
         <Route path="/legal/privacy" element={<Public><LegalPage doc="privacy" /></Public>} />
         <Route path="/legal/acceptable-use" element={<Public><LegalPage doc="aup" /></Public>} />
         <Route path="/legal/cookies" element={<Public><LegalPage doc="cookies" /></Public>} />
+        <Route path="/legal/refunds" element={<Public><LegalPage doc="refunds" /></Public>} />
         <Route path="/delete-account" element={<Public><LegalPage doc="deletion" /></Public>} />
         <Route path="/legal/takedown" element={<Public><TakedownPage /></Public>} />
         <Route path="/report" element={<Public><ReportPage /></Public>} />
         <Route path="/status" element={<Public><Status /></Public>} />
         <Route path="/w/:token" element={<Public><Watch /></Public>} />
+        <Route path="/unsubscribe" element={<Public><Unsubscribe /></Public>} />
         <Route path="/for/:slug" element={<UseCase />} />
+        <Route path="/tools/:slug" element={<Tool />} />
         <Route path="/creators" element={<Creators />} />
         <Route path="*" element={<Public><NotFound /></Public>} />
       </Routes>
@@ -233,10 +258,11 @@ export function Footer() {
   return (
     <footer className="site-footer">
       <div className="row wrap" style={{ gap: 18 }}>
-        <span className="faint">© {new Date().getFullYear()} {BRAND.name}</span>
+        <span className="faint">© {new Date().getFullYear()} {BRAND.company}. {BRAND.name} is a brand of {BRAND.company}.</span>
         <div className="grow" />
         <Link to="/legal/terms">Terms</Link>
         <Link to="/legal/privacy">Privacy</Link>
+        <Link to="/legal/refunds">Refunds</Link>
         <Link to="/legal/acceptable-use">Acceptable use</Link>
         <Link to="/legal/cookies">Cookies</Link>
         <Link to="/legal/takedown">Copyright takedown</Link>
@@ -344,19 +370,34 @@ function WebShell({ children }: { children: ReactNode }) {
     toast("Signed out");
     nav("/");
   };
-  const item = (path: string, icon: string, label: string) => (
+  const { season, decorations, cal } = useHoliday();
+  const waiting = !!todaysDoor(cal);
+  const item = (path: string, icon: string, label: string, extra?: ReactNode) => (
     <Link className={`nav-item ${loc.pathname === path ? "active" : ""}`} to={path} aria-current={loc.pathname === path ? "page" : undefined}>
-      <Icon name={icon} /> {label}
+      <Icon name={icon} /> {label}{extra}
     </Link>
   );
+  const mobile: MenuItem[] = [
+    { to: "/", icon: "home", label: "Dashboard" },
+    ...(season ? [{ to: "/advent", icon: "gift", label: "Advent", dot: waiting }] : []),
+    { to: "/exports", icon: "film", label: "Exports" },
+    { to: "/settings", icon: "cpu", label: "Settings" },
+    { to: "/pricing", icon: "sparkles", label: "Plans" },
+    { to: "/referrals", icon: "share", label: "Refer and earn" },
+    { to: "/support", icon: "help", label: "Support" },
+    ...(me?.is_admin ? [{ to: "/admin", icon: "layers", label: "Admin" }] : []),
+  ];
   return (
-    <div className="shell">
+    <div className={`shell ${decorations ? "holiday" : ""}`}>
+      {decorations && <Snow />}
       <aside className="glass sidebar" aria-label="Main navigation">
-        <div className="brand"><Logo size={30} /> <span className="chip violet tiny">BETA</span></div>
+        <div className="brand">{decorations && <Hat />}<Logo size={30} /></div>
         {item("/", "home", "Dashboard")}
+        {season && item("/advent", "gift", "Advent", waiting ? <span className="nav-dot" title="Today's door is waiting" /> : null)}
         {item("/exports", "film", "Exports")}
         {item("/settings", "cpu", "Settings")}
         {item("/pricing", "sparkles", "Plans")}
+        {item("/referrals", "share", "Refer and earn")}
         {item("/support", "help", "Support")}
         {me?.is_admin && item("/admin", "layers", "Admin")}
         <div className="spacer" />
@@ -366,16 +407,19 @@ function WebShell({ children }: { children: ReactNode }) {
         </div>
       </aside>
       <main className="main scroll">
+        {decorations && <Lights />}
         <div className="app-header desktop-only"><div className="grow" /><WalletChip /></div>
-        <nav className="glass mobile-nav" aria-label="Main navigation">
+        <header className="mobile-nav">
           <Link to="/" className="brand"><Logo size={24} /></Link>
           <div className="grow" />
           <WalletChip compact />
-          {[["/", "home", "Dashboard"], ["/exports", "film", "Exports"], ["/pricing", "sparkles", "Plans"], ["/settings", "cpu", "Settings"], ["/support", "help", "Support"]].map(([path, icon, label]) => (
-            <Link key={path} to={path} className={`btn sm icon ghost ${loc.pathname === path ? "active" : ""}`} aria-label={label} title={label}><Icon name={icon} size={17} /></Link>
-          ))}
-          <button className="btn sm icon ghost" onClick={out} aria-label="Sign out" title="Sign out"><Icon name="logout" size={17} /></button>
-        </nav>
+          <MobileMenu items={mobile} label="Main navigation" footer={<>
+            <SidebarUpsell />
+            <button className="mmenu-item" onClick={out}>
+              <Icon name="logout" size={20} /><span className="ellipsis">Sign out{me?.name ? ` · ${me.name}` : ""}</span>
+            </button>
+          </>} />
+        </header>
         {children}
         <Footer />
       </main>

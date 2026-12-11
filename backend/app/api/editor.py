@@ -8,14 +8,20 @@ import logging
 import tempfile
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
-from .. import credits, jobs, music, services
+from .. import credits, exports, jobs, music, samples, services, taste, tts
+from ..plans import limits_for, plan_for
 from ..ai import guard, vision
 from ..ai.agent import AgentEnv, AgentPlanner, CliClient
 from ..ai.anthropic_planner import AnthropicPlanner, PlannerUnavailable
+from ..ai.outline import clean_beats
+from ..ai.outline import wanted as outline_wanted
 from ..ai.planner import SYSTEM, NoPlannerError, plan_request
+from ..ai.rules import try_rules
 from ..ai.types import PlannerRequest, PlannerResult
 from ..config import settings
 from ..plan.diff import fmt_t, summarize
@@ -23,18 +29,19 @@ from ..plan.lint import lint as lint_plan
 from ..plan.ops import (Context, NoVisibleChange, OpError, apply_ops, captions_as_text_ops, no_visible_change,
                         parse_ops)
 from ..plan.schema import EditPlan
+from ..plan.suggest import suggestions
+from ..render.live import live_layout
 from ..plan.styles import STYLES, public_styles, style_ops
 from ..plan.trends import TRENDS, picked_reference, public_trends
 from ..security import client_ip, current_user, limiter
 from ..store import EXPORTS, MESSAGES, PROJECTS, VERSIONS, db, new_id, now_iso
 from ..storage import storage
-from .common import (active_jobs, check_job_limits, export_out, job_out, own_export, own_job, own_project,
+from .common import (active_jobs, asset_out, check_job_limits, export_out, job_out, own_export, own_job, own_project,
                      record_usage, version_out)
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["editor"])
 
-MAX_EXPORT_SECONDS = 15 * 60  # a render must finish inside Cloud Tasks' 30-minute deadline
 
 
 class ChatIn(BaseModel):
@@ -42,11 +49,17 @@ class ChatIn(BaseModel):
     scope_asset_id: str | None = None
     playhead: float | None = Field(None, ge=0, le=86400)  # where the player is, seconds into the edit
     selected: str | None = Field(None, max_length=16)  # the clip picked on the timeline
+    outline: bool | None = None  # story outline first: the composer's toggle; None lets the app decide (ai/outline.py)
 
 
 class ExportIn(BaseModel):
     preset: str
     version: int | None = None
+    # options (exports.py; checked against the plan here, not just hidden in the dialog)
+    fps: int | None = Field(None, ge=24, le=60)  # None: keep the source frame rate up to the plan's cap
+    hq: bool = False
+    codec: Literal["h264", "hevc"] = "h264"
+    resolution: Literal["hd", "4k"] = "hd"
 
 
 NO_CREDITS_REPLY = ("You're out of AI credits. Top up or upgrade your plan to keep editing with AI. Simple commands "
@@ -96,35 +109,73 @@ def _queue_preview(u: dict, pid: str, number: int) -> dict | None:
                         message="Waiting to render preview")
 
 
-def _queue_export(u: dict, p: dict, number: int, preset: str) -> dict:
+def _queue_export(u: dict, p: dict, number: int, preset: str, options: dict | None = None) -> dict:
     if preset not in services.EXPORT_PRESETS:
         raise HTTPException(400, "Unknown export preset")
     v = services.get_version(p["id"], number)
     if not v or not EditPlan.model_validate(v["plan"]).segments:
         raise HTTPException(400, "Nothing to export yet. Describe your edit first.")
-    if EditPlan.model_validate(v["plan"]).total_duration() > MAX_EXPORT_SECONDS:
-        raise HTTPException(400, f"Exports can be up to {MAX_EXPORT_SECONDS // 60} minutes long. Make the video "
-                                 "shorter first.")
+    plan = EditPlan.model_validate(v["plan"])
+    lim = limits_for(u)
+    opts = exports.normalize(options)
+    why = exports.option_error(opts, lim, plan.total_duration())
+    if why:
+        raise HTTPException(403, why)
+    why = services.export_too_slow(u, p["id"], plan, preset, opts)
+    if why:
+        raise HTTPException(400, why)
     check_job_limits(u, "export")
     e = db().put(EXPORTS, new_id(), {"uid": u["id"], "project_id": p["id"], "version": number, "preset": preset,
-                                     "status": "queued", "created_at": now_iso(), "job_id": ""})
+                                     "options": opts, "status": "queued", "created_at": now_iso(), "job_id": ""})
     job = jobs.enqueue(uid=u["id"], project_id=p["id"], kind="export", payload={"export_id": e["id"]},
-                       message="Waiting to export")
+                       message="Waiting to export", priority=lim.priority)
     db().update(EXPORTS, e["id"], {"job_id": job["id"]})
     db().update(PROJECTS, p["id"], {"export_count": p.get("export_count", 0) + 1, "updated_at": now_iso()})
     e["job_id"] = job["id"]
     return e
 
 
-def _new_version(u: dict, p: dict, plan: EditPlan, prompt: str, summary: list[str]) -> dict:
+def _new_version(u: dict, p: dict, plan: EditPlan, prompt: str, summary: list[str], source: str = "manual") -> dict:
     number = max((v["number"] for v in services.project_versions(p["id"])), default=0) + 1
     v = db().put(VERSIONS, services.version_id(p["id"], number), {
         "uid": u["id"], "project_id": p["id"], "number": number, "parent": p.get("current_version", 0),
         "plan": plan.model_dump(), "prompt": prompt, "summary": summary, "preview_key": "", "preview_hash": "",
-        "created_at": now_iso()})
+        "source": source, "created_at": now_iso()})
     p["current_version"] = number
     db().update(PROJECTS, p["id"], {"current_version": number, "version_count": number, "updated_at": now_iso()})
+    prune_versions(u, p["id"], number)
     return v
+
+
+def prune_versions(u: dict, pid: str, current: int) -> list[int]:
+    """Free keeps the last N versions of a project (plans.py versions_kept). The oldest unstarred go first; the
+    current version never goes. A pruned version's children hang off its parent, so undo still walks back."""
+    keep = limits_for(u).versions_kept
+    if keep is None:
+        return []
+    versions = services.project_versions(pid)
+    extra = len(versions) - keep
+    if extra <= 0:
+        return []
+    parent_of = {v["number"]: v.get("parent", 0) for v in versions}
+    pool = [v for v in versions if v["number"] != current]
+    order = [v for v in pool if not v.get("starred")] + [v for v in pool if v.get("starred")]
+    gone: list[int] = []
+    for v in order[:extra]:
+        n = v["number"]
+        up = parent_of.pop(n)
+        for child, par in parent_of.items():
+            if par == n:
+                parent_of[child] = up
+                db().update(VERSIONS, services.version_id(pid, child), {"parent": up})
+        if v.get("preview_key"):
+            try:
+                storage.delete_prefix(v["preview_key"])
+            except Exception:  # noqa: BLE001 - a leftover preview file isn't worth failing an edit over
+                log.exception("couldn't delete a pruned preview")
+        db().delete(VERSIONS, v["id"])
+        gone.append(n)
+    return gone
 
 
 def _say(u: dict, pid: str, role: str, text: str, data: dict | None = None) -> dict:
@@ -191,9 +242,16 @@ def _make_env(u: dict, pid: str, assets: list[dict], index, base: EditPlan, ctx_
     def progress(text: str) -> None:
         db().update(PROJECTS, pid, {"agent_status": {"text": text, "at": now_iso()}})
 
+    def visual():
+        """Before the first visual search: index clips analysed before visual search existed, then reload."""
+        if cache.get("visual"):
+            return None
+        cache["visual"] = True
+        return services.project_index(assets) if services.visual_missing(assets) else None
+
     return AgentEnv(apply=apply, summarize=lambda p: summarize(base, p, titles)[:12],
                     lint=lambda p: lint_plan(p, index, is_vertical(p)), stills=stills, frames=frames, reference=reference,
-                    progress=progress)
+                    progress=progress, visual=visual)
 
 
 def _filter_reply(res: PlannerResult, trusted: str) -> None:
@@ -203,6 +261,13 @@ def _filter_reply(res: PlannerResult, trusted: str) -> None:
     show = guard.ReplyFilter(SYSTEM, trusted)
     res.reply = show(res.reply)
     res.suggestions = [show(s, 60) for s in res.suggestions]
+    if res.preference:
+        res.preference = show(res.preference, 140)
+    if res.outline:
+        for b in res.outline:
+            b["text"] = show(b.get("text", ""), 160)
+            if b.get("quote"):
+                b["quote"] = show(b["quote"], 240)
     if res.question:
         res.question = {"text": show(res.question.get("text", "")),
                         "options": [show(o, 80) for o in (res.question.get("options") or [])][:4]}
@@ -216,68 +281,131 @@ def _msg_out(m: dict) -> dict:
 def chat(pid: str, body: ChatIn, request: Request, u: dict = Depends(current_user)) -> dict:
     limiter.hit(f"chat:{u['id']}", 40, 600)
     p = own_project(u, pid)
+    return _turn(u, p, request, body.message.strip(), scope_asset_id=body.scope_asset_id, playhead=body.playhead,
+                 selected=body.selected, outline=body.outline)
+
+
+class BuildIn(BaseModel):
+    beats: list[dict] = Field(min_length=1, max_length=6)
+
+
+@router.post("/projects/{pid}/outline/{mid}/build")
+def build_outline(pid: str, mid: str, body: BuildIn, request: Request, u: dict = Depends(current_user)) -> dict:
+    """Cut the video to an outline the user approved (and maybe edited). The outline's credit already paid for this
+    build, so it's free; each outline builds once (claimed atomically), and a failed build can be tried again."""
+    limiter.hit(f"chat:{u['id']}", 40, 600)
+    p = own_project(u, pid)
+    index = services.project_index(services.project_assets(pid))
+    try:
+        beats = clean_beats(body.beats, index, least=1)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    claimed: dict = {}
+
+    def claim(m: dict | None) -> dict | None:
+        d = (m or {}).get("data") or {}
+        if not m or m.get("project_id") != pid or m.get("uid") != u["id"] or d.get("kind") != "outline":
+            raise HTTPException(404, "No such outline")
+        if d.get("built"):
+            raise HTTPException(409, "This outline has already been built. Ask for changes in the chat.")
+        claimed.update(d)
+        return {**m, "data": {**d, "built": True, "outline": beats}}
+
+    db().transact_update(MESSAGES, mid, claim)
+    out: dict = {}
+    try:
+        prepaid = {"pool": claimed.get("pool"), "model": claimed.get("model")} if claimed.get("paid") else None
+        out = _turn(u, p, request, "Build it", mode="build", beats=beats, prepaid=prepaid, outline_id=mid)
+    finally:
+        if not out.get("built"):  # nothing was built: the outline can be built again, still prepaid
+            db().transact_update(MESSAGES, mid, lambda m: {**m, "data": {**(m.get("data") or {}), "built": False}}
+                                 if m else None)
+    return out
+
+
+def _turn(u: dict, p: dict, request: Request, text: str, *, scope_asset_id: str | None = None,
+          playhead: float | None = None, selected: str | None = None, outline: bool | None = None,
+          mode: str = "edit", beats: list[dict] | None = None, prepaid: dict | None = None,
+          outline_id: str | None = None) -> dict:
+    """One chat turn: an edit, an outline (story first), or the build of an approved outline."""
+    pid = p["id"]
     assets = services.project_assets(pid)
     pending = [a for a in assets if a.get("status") in ("uploading", "uploaded", "analyzing")]
     ready_media = [a for a in assets if a.get("status") == "ready" and a.get("kind") in ("video", "image")]
-    user_msg = _say(u, pid, "user", body.message.strip(), {"scope_asset_id": body.scope_asset_id})
+    user_msg = _say(u, pid, "user", text, {"scope_asset_id": scope_asset_id} if mode != "build"
+                    else {"outline_build": outline_id})
     if pending and not ready_media:
-        text = f"I'm still analysing your footage ({len(pending)} file(s) to go). I'll be ready in a moment."
-        return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", text, {"kind": "info"}))]}
+        info = f"I'm still analysing your footage ({len(pending)} file(s) to go). I'll be ready in a moment."
+        return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", info, {"kind": "info"}))]}
 
-    scope = body.scope_asset_id if body.scope_asset_id and any(a["id"] == body.scope_asset_id for a in assets) \
-        else None
+    scope = scope_asset_id if scope_asset_id and any(a["id"] == scope_asset_id for a in assets) else None
     if settings.anthropic_key:
         try:
             services.describe_missing(assets, u["id"])
         except Exception:  # noqa: BLE001 - the edit works without descriptions
             log.exception("vision backfill failed")
     try:
-        services.people_missing(assets, body.message)
+        services.people_missing(assets, text)
     except Exception:  # noqa: BLE001 - the edit works without knowing who's who
         log.exception("people backfill failed")
     index = services.project_index(assets)
     versions = services.project_versions(pid)
     cur_v = next((v for v in versions if v["number"] == p.get("current_version")), None)
+    before_v = cur_v
     plan = EditPlan.model_validate(cur_v["plan"]) if cur_v else EditPlan()
-    tracks = music.load()
+    tracks = music.for_ai()  # a balanced sample; the rest are reachable by mood or genre
     track_titles = music.titles()
     for a in assets:
         if a.get("kind") == "audio":
             track_titles[f"asset:{a['id']}"] = f'your track "{a["filename"]}"'
-    history_msgs = sorted(db().query(MESSAGES, project_id=pid), key=lambda m: m["created_at"])[-13:-1]
+    all_msgs = sorted(db().query(MESSAGES, project_id=pid), key=lambda m: m["created_at"])
     history = [{"role": m["role"], "text": m["text"][:500],  # with what each turn really changed, for "that" and "again"
                 **({"did": list(d["summary"])[:6]} if (d := m.get("data") or {}).get("summary") else {})}
-               for m in history_msgs]
+               for m in all_msgs[-13:-1]]
+    if mode == "edit" and ready_media and try_rules(text, len(plan.segments)) is None:
+        first_ai = not any(v.get("source", "claude") == "claude" for v in versions) and \
+            not any((m.get("data") or {}).get("kind") == "outline" for m in all_msgs)
+        if outline_wanted(outline, first_ai_edit=first_ai, index=index, style=p.get("style"), message=text):
+            mode = "outline"
     focus: dict = {}
     if plan.segments:
-        if body.playhead is not None:
-            at = min(body.playhead, plan.total_duration())
+        if playhead is not None:
+            at = min(playhead, plan.total_duration())
             focus = {"playhead": round(at, 2),
                      "clip_at_playhead": next((s.id for s, t0 in reversed(plan.timeline()) if t0 <= at + 1e-6), None)}
-        if body.selected and any(s.id == body.selected for s in plan.segments):
-            focus["selected_clip"] = body.selected
+        if selected and any(s.id == selected for s in plan.segments):
+            focus["selected_clip"] = selected
     holder: dict = {}
-    trusted = _trusted_text(u, pid, body.message)
+    trusted = _trusted_text(u, pid, text)
     reference = picked_reference(p.get("reference"))
 
     def make_ctx() -> Context:
         return Context(index, beats_for=lambda t: services.beats_for(pid, t), pick_track=music.pick, scope_asset=scope,
-                       known_track=lambda t: music.get(t) is not None, reference=reference)
+                       known_track=lambda t: music.get(t) is not None, reference=reference,
+                       voice_allowed=plan_for(u).id != "free")
 
     def validate(res: PlannerResult) -> None:
         if res.question:
             return
+        if mode == "outline":  # the hard gate: an outline turn never edits, whatever the model sent
+            res.outline = clean_beats(res.outline, index)
+            res.ops, res.action = [], None
+            holder.update(plan=plan, notes=[])
+            return
+        res.outline = None
         ops = parse_ops(res.ops)
         ctx = make_ctx()
         new_plan = apply_ops(plan, ops, ctx) if ops else plan
         if res.source != "rules":  # the hard gates: these hold whatever the model was talked into
-            if not guard.action_allowed(res.action, body.message):
+            if not guard.action_allowed(res.action, text):
                 log.warning("guard: dropped an action the user didn't ask for: %s", res.action)
                 res.action = None
             bad = guard.untrusted_literals(plan, new_plan, trusted)
             if bad:
                 log.warning("guard: blocked on-screen contact details the user never gave")
                 raise OpError(f"{', '.join(bad[:3])} didn't come from you, so I left it out. Type it if you want it on screen.")
+        if mode == "build" and not ops:
+            raise OpError("building the outline needs an edit")
         act = res.action or {}
         if act.get("type") == "revert" and not any(v["number"] == act.get("version") for v in versions):
             raise OpError(f"there is no version {act.get('version')}")
@@ -297,28 +425,42 @@ def chat(pid: str, body: ChatIn, request: Request, u: dict = Depends(current_use
                 raise NoVisibleChange(why)
         holder.update(plan=new_plan, notes=ctx.notes)
 
-    planner, why_not = planner_for(u, client_ip(request))
+    if prepaid and settings.anthropic_key and prepaid.get("pool") in credits.POOL_BUCKETS:
+        if credits.pool_paused(prepaid["pool"]):
+            planner, why_not = None, "paused"
+        else:  # the outline paid for this build: no funding check, no charge
+            planner, why_not = AgentPlanner(credits.key_for(prepaid["pool"]), prepaid.get("model") or credits.FREE_MODEL), None
+            planner.pool = prepaid["pool"]  # type: ignore[attr-defined]
+    else:
+        prepaid = None
+        planner, why_not = planner_for(u, client_ip(request))
+    sample_free = False  # the one free AI edit on a sample project (samples.py): no credits, sign-up credits untouched
+    if (not prepaid and mode != "build" and p.get("sample") and settings.anthropic_key and samples.free_edit_open(u)
+            and not credits.pool_paused("free")):
+        planner, why_not, sample_free = AgentPlanner(credits.key_for("free"), credits.FREE_MODEL), None, True
+        planner.pool = "free"  # type: ignore[attr-defined]
     if not ready_media and planner is None:
-        text = "Upload some video clips first, then tell me what you'd like."
-        return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", text, {"kind": "info"}))]}
+        info = "Upload some video clips first, then tell me what you'd like."
+        return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", info, {"kind": "info"}))]}
     env = _make_env(u, pid, assets, index, plan, make_ctx, track_titles, trusted, reference)
     req = PlannerRequest(
-        message=body.message.strip(), plan=plan, index=index, version=p.get("current_version", 0),
+        message=text if mode != "build" else "", plan=plan, index=index, version=p.get("current_version", 0),
         versions=[{"v": v["number"], "prompt": v.get("prompt", "")[:80],
                    "duration": fmt_t(EditPlan.model_validate(v["plan"]).total_duration())} for v in versions],
         tracks=tracks, history=history, scope_asset=scope, env=env, fence=_fence_tag(pid), reference=reference,
-        focus=focus or None)
+        focus=focus or None, voice_allowed=plan_for(u).id != "free", mode=mode, outline=beats,
+        taste=taste.for_planner(u))
     try:
         res = plan_request(req, validate, planner)
         _filter_reply(res, trusted)
     except NoPlannerError:
         if why_not == "no_credits":
-            text, kind = NO_CREDITS_REPLY, "needs_credits"
+            reply_text, kind = NO_CREDITS_REPLY, "needs_credits"
         elif why_not == "paused":
-            text, kind = PAUSED_REPLY, "error"
+            reply_text, kind = PAUSED_REPLY, "error"
         else:
-            text, kind = NO_AI_REPLY, "info"
-        return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", text, {"kind": kind}))]}
+            reply_text, kind = NO_AI_REPLY, "info"
+        return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", reply_text, {"kind": kind}))]}
     except PlannerUnavailable as e:  # never show account or billing details to users
         log.error("SEKT anthropic account problem: %s", e)
         return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", AI_DOWN_REPLY, {"kind": "error"}))]}
@@ -328,9 +470,9 @@ def chat(pid: str, body: ChatIn, request: Request, u: dict = Depends(current_use
         return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", str(e), {"kind": "error"}))]}
     except Exception as e:  # noqa: BLE001 - planner problems shouldn't 500 the UI
         log.exception("planner crashed")
-        text = (f"The AI planner isn't responding right now ({str(e)[:120]}). Simple commands like 'make it "
-                "vertical' or 'add captions' still work.")
-        return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", text, {"kind": "error"}))]}
+        reply_text = (f"The AI planner isn't responding right now ({str(e)[:120]}). Simple commands like 'make it "
+                      "vertical' or 'add captions' still work.")
+        return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", reply_text, {"kind": "error"}))]}
 
     db().update(PROJECTS, pid, {"agent_status": None})
     used_ai = res.source == "claude" and _pays(planner)
@@ -343,13 +485,38 @@ def chat(pid: str, body: ChatIn, request: Request, u: dict = Depends(current_use
         reply = _say(u, pid, "assistant", res.reply or res.question.get("text", ""), data)
         return {"messages": [_msg_out(user_msg), _msg_out(reply)]}
 
+    if mode == "outline" and res.outline:
+        # one AI edit pays for the outline and its build together; editing the outline is free
+        data.update(kind="outline", outline=res.outline, built=False, paid=not used_ai)
+        if used_ai and sample_free and samples.claim_free_edit(u["id"]):
+            data.update(credits_used=0, free_sample_edit=True, paid=True, pool=planner.pool,  # type: ignore
+                        model=planner.model)  # type: ignore[union-attr]
+        elif used_ai:
+            price = credits.cost_of(planner.model)
+            try:
+                left = credits.spend(u, price, pool=planner.pool, project_id=pid, model=planner.model,  # type: ignore
+                                     version=p.get("current_version"))
+                data.update(credits_used=price, credits_left=sum(left[b] for b in credits.BUCKETS), paid=True,
+                            pool=planner.pool, model=planner.model)  # type: ignore[union-attr]
+            except credits.OutOfCredits:
+                log.warning("user %s ran out of credits before the outline was charged", u["id"])
+        reply = _say(u, pid, "assistant", res.reply or "Here's the plan. Edit any beat, then press Build it.", data)
+        return {"messages": [_msg_out(user_msg), _msg_out(reply)]}
+
     act = res.action or {}
     lines: list[str] = []
     new_plan: EditPlan | None = holder.get("plan") if res.ops else None
+    if new_plan is not None and new_plan.voiceover:
+        try:  # the narrator speaks before the version is saved, so a version never points at missing audio
+            tts.voice_plan(u["id"], pid, new_plan)
+        except tts.VoiceError as e:
+            return {"messages": [_msg_out(user_msg), _msg_out(_say(u, pid, "assistant", str(e), {"kind": "error"}))]}
     if new_plan is not None:
         summary = summarize(plan, new_plan, track_titles) + [n[0].upper() + n[1:] for n in holder.get("notes", [])]
-        v = _new_version(u, p, new_plan, body.message.strip(), summary)
+        v = _new_version(u, p, new_plan, text if mode != "build" else "Build the outline", summary, source=res.source)
         data.update(kind="edit", version=v["number"], previous=v["parent"], summary=summary)
+        if mode == "build":
+            data["outline_id"] = outline_id
         lines.append(res.reply or "Done.")
         cur_v = v
     t = act.get("type")
@@ -388,7 +555,10 @@ def chat(pid: str, body: ChatIn, request: Request, u: dict = Depends(current_use
                      f"{services.EXPORT_PRESETS[e['preset']]['label']}. It'll appear under Exports when it's done.")
     if not lines:
         lines.append(res.reply or "Done.")
-    if used_ai and (new_plan is not None or t in ("undo", "redo", "revert", "export")):
+    changed = new_plan is not None or t in ("undo", "redo", "revert", "export")
+    if used_ai and changed and sample_free and samples.claim_free_edit(u["id"]):
+        data.update(credits_used=0, free_sample_edit=True, credits_left=credits.balance(u, grant=False)["total"])
+    elif used_ai and not prepaid and changed:
         price = credits.cost_of(planner.model)
         try:  # only edits that change something cost credits; questions and failures are free
             left = credits.spend(u, price, pool=planner.pool, project_id=pid, model=planner.model,  # type: ignore
@@ -396,11 +566,44 @@ def chat(pid: str, body: ChatIn, request: Request, u: dict = Depends(current_use
             data.update(credits_used=price, credits_left=sum(left[b] for b in credits.BUCKETS))
         except credits.OutOfCredits:
             log.warning("user %s ran out of credits mid-edit", u["id"])
+    elif prepaid and new_plan is not None:
+        data.update(credits_used=0, included_with_outline=True)
+    offer = _taste_signal(u, pid, mode, before_v, new_plan, t, res.preference, text)
+    if offer:
+        data["remember"] = offer
     preview_job = _queue_preview(u, pid, p.get("current_version", 0))
     if preview_job:
         data["preview_job"] = preview_job["id"]
     reply = _say(u, pid, "assistant", " ".join(dict.fromkeys(lines)), data)
-    return {"messages": [_msg_out(user_msg), _msg_out(reply)], "current_version": p.get("current_version")}
+    out = {"messages": [_msg_out(user_msg), _msg_out(reply)], "current_version": p.get("current_version")}
+    if mode == "build" and new_plan is not None:
+        out["built"] = True
+    return out
+
+
+def _taste_signal(u: dict, pid: str, mode: str, before_v: dict | None, new_plan: EditPlan | None, action: str | None,
+                  proposal: str | None, words: str) -> dict | None:
+    """A correction of the AI's last choice (a new edit that changes it again, or an undo of it) is counted; the
+    second of a kind offers "Remember this?"."""
+    if mode != "edit" or not before_v or before_v.get("source") != "claude" or not before_v.get("parent"):
+        return None
+    try:
+        parent = services.get_version(pid, before_v["parent"])
+        if not parent:
+            return None
+        a, b = EditPlan.model_validate(parent["plan"]), EditPlan.model_validate(before_v["plan"])
+        if new_plan is not None:
+            kinds = taste.corrected(a, b, new_plan)
+        elif action == "undo":
+            kinds = taste.undone(a, b)
+            words = f"not like “{guard.clean(before_v.get('prompt', ''), 80)}” unless I ask"
+        else:
+            return None
+        kind = taste.notice(u, kinds)
+        return taste.offer(kind, proposal, words) if kind else None
+    except Exception:  # noqa: BLE001 - a courtesy; never break the edit
+        log.exception("taste signal failed")
+        return None
 
 
 def _pays(planner) -> bool:
@@ -438,13 +641,52 @@ def apply_trend(pid: str, body: TrendIn, u: dict = Depends(current_user)) -> dic
         raise HTTPException(400, f"Couldn't apply that look to this footage: {e}") from e
     summary = summarize(old_plan, new_plan, music.titles())
     user_msg = _say(u, pid, "user", f"Trend: {t.name}", {"trend": t.id})
-    v = _new_version(u, p, new_plan, f"Trend: {t.name}", summary)
+    v = _new_version(u, p, new_plan, f"Trend: {t.name}", summary, source="trend")
     data: dict = {"kind": "edit", "version": v["number"], "previous": v["parent"], "summary": summary, "source": "trend"}
     preview_job = _queue_preview(u, pid, v["number"])
     if preview_job:
         data["preview_job"] = preview_job["id"]
     reply = _say(u, pid, "assistant", f"Here's your edit in the {t.name} look. {t.blurb}", data)
     return {"messages": [_msg_out(user_msg), _msg_out(reply)], "current_version": v["number"]}
+
+
+class RecutIn(BaseModel):
+    aspect: Literal["16:9", "9:16", "1:1", "4:5"]
+
+
+ASPECT_NAMES = {"16:9": "16:9 (YouTube)", "9:16": "9:16 (TikTok, Reels, Shorts)", "1:1": "1:1 (square)",
+                "4:5": "4:5 (Instagram feed)"}
+
+
+@router.post("/projects/{pid}/recut")
+def recut(pid: str, body: RecutIn, u: dict = Depends(current_user)) -> dict:
+    """Recut a finished edit for another platform (the dashboard's "Recut for..."). A rule edit: no AI, never
+    costs credits, every plan. Lands as a new version, so the old shape is one click away."""
+    limiter.hit(f"chat:{u['id']}", 40, 600)
+    p = own_project(u, pid)
+    cur = services.get_version(pid, p.get("current_version", 0)) if p.get("current_version") else None
+    if not cur:
+        raise HTTPException(400, "This project has no edit yet. Open it and describe your video first.")
+    old_plan = EditPlan.model_validate(cur["plan"])
+    if old_plan.reframe.aspect == body.aspect:
+        return {"current_version": p["current_version"], "unchanged": True}
+    index = services.project_index(services.project_assets(pid))
+    ctx = Context(index, beats_for=lambda tr: services.beats_for(pid, tr), pick_track=music.pick)
+    try:
+        new_plan = apply_ops(old_plan, parse_ops([{"op": "reframe", "aspect": body.aspect}]), ctx)
+    except OpError as e:
+        raise HTTPException(400, f"Couldn't recut this edit: {e}") from e
+    summary = summarize(old_plan, new_plan, music.titles())
+    name = ASPECT_NAMES[body.aspect]
+    _say(u, pid, "user", f"Recut for {name}", {"recut": body.aspect})
+    v = _new_version(u, p, new_plan, f"Recut for {name}", summary, source="recut")
+    data: dict = {"kind": "edit", "version": v["number"], "previous": v["parent"], "summary": summary,
+                  "source": "recut", "credits_used": 0}
+    preview_job = _queue_preview(u, pid, v["number"])
+    if preview_job:
+        data["preview_job"] = preview_job["id"]
+    _say(u, pid, "assistant", f"Recut for {name}. Your earlier cut is still version {v['parent']}.", data)
+    return {"current_version": v["number"], "project_id": pid}
 
 
 class StyleIn(BaseModel):
@@ -478,7 +720,7 @@ def apply_style(pid: str, body: StyleIn, u: dict = Depends(current_user)) -> dic
     titles = music.titles()
     summary = summarize(old_plan, new_plan, titles) + [n[0].upper() + n[1:] for n in ctx.notes]
     user_msg = _say(u, pid, "user", f"Style: {style.name}", {"style": style.id})
-    v = _new_version(u, p, new_plan, f"Style: {style.name}", summary)
+    v = _new_version(u, p, new_plan, f"Style: {style.name}", summary, source="style")
     data: dict = {"kind": "edit", "version": v["number"], "previous": v["parent"], "summary": summary,
                   "source": "style", "style": style.id}
     preview_job = _queue_preview(u, pid, v["number"])
@@ -496,12 +738,20 @@ def apply_style(pid: str, body: StyleIn, u: dict = Depends(current_user)) -> dic
 
 @router.post("/projects/{pid}/versions/{n}/activate")
 def activate_version(pid: str, n: int, u: dict = Depends(current_user)) -> dict:
-    own_project(u, pid)
+    p = own_project(u, pid)
     if not services.get_version(pid, n):
         raise HTTPException(404, "No such version")
+    cur = services.get_version(pid, p.get("current_version", 0)) if p.get("current_version") else None
     db().update(PROJECTS, pid, {"current_version": n, "updated_at": now_iso()})
     job = _queue_preview(u, pid, n)
-    return {"current_version": n, "preview_job": job["id"] if job else None}
+    out: dict = {"current_version": n, "preview_job": job["id"] if job else None}
+    if cur and cur.get("parent") == n:  # the undo button: maybe the second time they've undone this kind of change
+        offer = _taste_signal(u, pid, "edit", cur, None, "undo", None, "")
+        if offer:
+            msg = _say(u, pid, "assistant", f"You've undone changes to {offer['label'].lower()} twice now. Want me to "
+                       "remember how you like it?", {"kind": "remember", "remember": offer})
+            out["message"] = _msg_out(msg)
+    return out
 
 
 @router.post("/projects/{pid}/versions/{n}/render")
@@ -524,8 +774,24 @@ def get_version(pid: str, n: int, u: dict = Depends(current_user)) -> dict:
 def export(pid: str, body: ExportIn, u: dict = Depends(current_user)) -> dict:
     limiter.hit(f"export:{u['id']}", 20, 3600)
     p = own_project(u, pid)
-    e = _queue_export(u, p, body.version or p.get("current_version", 0), body.preset)
+    e = _queue_export(u, p, body.version or p.get("current_version", 0), body.preset,
+                      {"fps": body.fps, "hq": body.hq, "codec": body.codec, "resolution": body.resolution})
     return export_out(e, p["name"])
+
+
+@router.get("/projects/{pid}/versions/{n}/handoff/{fmt}")
+def handoff_download(pid: str, n: int, fmt: Literal["fcpxml", "xml", "edl", "srt"],
+                     u: dict = Depends(current_user)) -> Response:
+    """The edit for other editors: FCPXML, Premiere XML and EDL are Pro; the captions as an SRT are free."""
+    p = own_project(u, pid)
+    if fmt != "srt" and not limits_for(u).handoff:
+        raise HTTPException(403, "Editor handoff (Final Cut, Premiere and EDL) is on Pro. Upgrade to Pro to use it.")
+    limiter.hit(f"handoff:{u['id']}", 60, 3600)
+    try:
+        name, mime, text = services.handoff_file(u, p, n, fmt)
+    except LookupError:
+        raise HTTPException(404, "No such version")
+    return Response(text, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @router.delete("/exports/{eid}")
@@ -546,3 +812,53 @@ def cancel_job(jid: str, u: dict = Depends(current_user)) -> dict:
 @router.get("/jobs/{jid}")
 def get_job(jid: str, u: dict = Depends(current_user)) -> dict:
     return job_out(own_job(u, jid))
+
+
+class VersionIn(BaseModel):
+    name: str | None = Field(None, max_length=60)
+    starred: bool | None = None
+
+
+@router.patch("/projects/{pid}/versions/{n}")
+def update_version(pid: str, n: int, body: VersionIn, u: dict = Depends(current_user)) -> dict:
+    """Name or star a version (all plans). Starred versions are the last to go when Free trims its history."""
+    own_project(u, pid)
+    v = services.get_version(pid, n)
+    if not v:
+        raise HTTPException(404, "No such version")
+    patch: dict = {}
+    if body.name is not None:
+        patch["name"] = " ".join(body.name.split())
+    if body.starred is not None:
+        patch["starred"] = body.starred
+    if patch:
+        db().update(VERSIONS, v["id"], patch)
+        v |= patch
+    return version_out(v)
+
+
+@router.get("/projects/{pid}/versions/{n}/live")
+def live_preview(pid: str, n: int, u: dict = Depends(current_user)) -> dict:
+    """The recipe for the in-browser preview (render/live.py): no render job, no worker time. All plans."""
+    own_project(u, pid)
+    v = services.get_version(pid, n)
+    if not v:
+        raise HTTPException(404, "No such version")
+    assets = services.project_assets(pid)
+    out = live_layout(EditPlan.model_validate(v["plan"]), services.project_index(assets))
+    out["proxies"] = {a["id"]: asset_out(a)["proxy"] for a in assets if a.get("kind") == "video"}
+    out["stills"] = {a["id"]: asset_out(a)["thumb"] for a in assets if a.get("kind") == "image"}
+    if out["music"]:
+        out["music"]["url"] = f"/api/music/{out['music']['track']}"
+    return out
+
+
+@router.get("/projects/{pid}/suggestions")
+def get_suggestions(pid: str, selected: str | None = None, u: dict = Depends(current_user)) -> dict:
+    """Chips under the chat box. A chip only says what it will cost: the endpoint it calls (/edit or /chat) decides."""
+    p = own_project(u, pid)
+    cur = services.get_version(pid, p.get("current_version", 0)) if p.get("current_version") else None
+    if not cur:
+        return {"chips": []}
+    index = services.project_index(services.project_assets(pid))
+    return {"chips": suggestions(EditPlan.model_validate(cur["plan"]), index, selected)}

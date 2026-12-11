@@ -9,8 +9,7 @@ import { PackButtons } from "../wallet/Wallet";
 import { useTitle } from "../title";
 
 type Plan = {
-  id: string; name: string; tagline: string; price_month: number; price_year: number; price_zar_month: number;
-  price_zar_year: number; features: string[]; highlight: boolean;
+  id: string; name: string; tagline: string; price_month: number; price_year: number; features: string[]; highlight: boolean;
 };
 
 export default function Pricing() {
@@ -25,8 +24,8 @@ export default function Pricing() {
   const [packs, setPacks] = useState<Pack[]>([]);
   const [busy, setBusy] = useState("");
   useEffect(() => {
-    api<{ plans: Plan[]; billing_enabled: boolean; payfast_mode: string; packs: Pack[] }>("/api/plans")
-      .then((r) => { setPlans(r.plans); setBilling(r.billing_enabled !== false); setMode(r.payfast_mode); setPacks(r.packs || []); })
+    api<{ plans: Plan[]; billing_enabled: boolean; mode: string; packs: Pack[] }>("/api/plans")
+      .then((r) => { setPlans(r.plans); setBilling(r.billing_enabled !== false); setMode(r.mode); setPacks(r.packs || []); })
       .catch(() => {});
   }, []);
   const current = me?.plan ?? "free";
@@ -36,15 +35,17 @@ export default function Pricing() {
   const buy = async (plan: string) => {
     setBusy(plan);
     try {
-      await startCheckout(plan, yearly ? "year" : "month"); // website: leaves for PayFast; app: returns when done
-      if (isApp) {
-        await reloadMe();
-        toast(`You're on ${plans.find((x) => x.id === plan)?.name ?? "your new plan"}. Thank you!`, "ok");
-      }
+      // website: off to Dodo's checkout page, then the wallet waits for the payment; a plan switch on an
+      // existing subscription happens straight away. App: Google Play, returns when done
+      const r = await startCheckout(plan, yearly ? "year" : "month");
+      if (r === "paid") return; // going to the wallet
+      await reloadMe();
+      const name = plans.find((x) => x.id === plan)?.name ?? "your new plan";
+      toast(r === "switched" ? `You're on ${name} now. You only paid the difference for this period.` : `You're on ${name}. Thank you!`, "ok");
     } catch (e: any) {
       if (!/cancel/i.test(e?.message || "")) toast(e.message, "error");
     } finally {
-      if (isApp) setBusy("");
+      setBusy("");
     }
   };
   useEffect(() => {
@@ -75,7 +76,7 @@ export default function Pricing() {
               <p className="muted small">{p.tagline}</p>
               <div className="plan-price">
                 <span className="amount">{playPrice && !free ? playPrice : `$${Number.isInteger(perMonth) ? perMonth : perMonth.toFixed(2)}`}</span>
-                <span className="muted small">{free ? "forever, during the beta" : playPrice && yearly ? "/ year" : "/ month"}</span>
+                <span className="muted small">{free ? "forever" : playPrice && yearly ? "/ year" : "/ month"}</span>
               </div>
               <div className="tiny faint plan-billed">{free ? "No card needed" : playPrice ? "Through Google Play · cancel any time"
                 : yearly ? `$${p.price_year} billed yearly` : "Billed monthly · cancel any time"}</div>
@@ -103,7 +104,7 @@ export default function Pricing() {
       )}
       <div className="pricing-notes muted small">
         <p><b>What's an AI edit?</b> One request the AI plans for you, such as "make a 30-second highlight with music". It costs one credit, or two with Opus, our most capable model. Instant commands like "make it vertical", "add captions" or "undo", and the one-click styles, are free. Questions and failed edits never cost credits.</p>
-        {isApp ? <p>Purchases go through Google Play and use your Google account's payment method. Manage or cancel a plan any time in Google Play (Payments and subscriptions) or in Settings here: your plan stays active until the end of the period you've paid for.</p> : <p>Prices are in US dollars. Checkout is processed securely by PayFast and charged in South African rand at the equivalent amount (Creator R279 a month, Pro R549), so your bank may show a small conversion. We never see your card number. Cancel any time in Settings: your plan stays active until the end of the period you've paid for.</p>}
+        {isApp ? <p>Purchases go through Google Play and use your Google account's payment method. Manage or cancel a plan any time in Google Play (Payments and subscriptions) or in Settings here: your plan stays active until the end of the period you've paid for.</p> : <p>Prices are in US dollars. Sales tax or VAT is added at checkout where your country charges it. Payments are handled by Dodo Payments, the merchant of record for all our orders, so the charge on your statement comes from Dodo Payments. We never see your card number. Switching plans takes effect straight away and you only pay the difference. Cancel any time in Settings: your plan stays active until the end of the period you've paid for. Not happy? Get a full refund within 14 days if you've used no more than 10% of the payment's AI credits (<Link to="/legal/refunds">Refund Policy</Link>).</p>}
       </div>
     </div>
   );

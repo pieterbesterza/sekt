@@ -6,7 +6,7 @@ import Modal from "./Modal";
 import { LIMIT_EVENT } from "../limits";
 
 
-const PERKS = ["AI editing: describe it, SEKT edits it", "Up to 400 minutes of footage a month", "25 GB storage, originals kept 30 days"];
+const PERKS = ["AI editing: describe it, SEKT edits it", "AI voiceover: a narrator reads your script", "Up to 400 minutes of footage a month", "25 GB storage, originals kept 30 days"];
 
 function useFree() {
   const { me } = useApp();
@@ -18,7 +18,7 @@ export function SidebarUpsell() {
   return (
     <Link to="/pricing" className="upsell-card">
       <div className="row" style={{ gap: 8 }}><Icon name="sparkles" size={16} /><b>Go Creator</b><span className="chip tiny upsell-price">$15/mo</span></div>
-      <div className="small">Let AI edit for you. Bigger limits, longer clips and 30-day storage.</div>
+      <div className="small">Let AI edit for you, add an AI voiceover, and get bigger limits and 30-day storage.</div>
       <span className="btn sm upsell-btn">See plans <Icon name="send" size={13} /></span>
     </Link>
   );
@@ -46,7 +46,7 @@ export function DashboardUpsell() {
       <div className="grow">
         <span className="chip tiny upsell-price">New · Paid plans</span>
         <h2>Describe it. SEKT edits it.</h2>
-        <p className="small">Creator includes AI editing, 400 minutes of footage a month and 25 GB of storage. From <b>$15/month</b>, cancel any time.</p>
+        <p className="small">Creator includes AI editing, AI voiceover, 400 minutes of footage a month and 25 GB of storage. From <b>$15/month</b>, cancel any time.</p>
         <ul className="upsell-perks">{PERKS.map((p) => <li key={p}><Icon name="check" size={14} /> {p}</li>)}</ul>
       </div>
       <div className="col upsell-actions">

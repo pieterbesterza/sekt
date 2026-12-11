@@ -11,17 +11,18 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field, field_validator
 
-from .. import music, services
+from .. import jobs, music, services, tts
 from ..config import settings
 from ..plan.diff import summarize
 from ..plan.ops import Context, OpError, apply_ops, parse_ops
 from ..plan.schema import EditPlan
 from ..render.captions import output_word_refs
 from ..security import audit, client_ip, current_user, limiter
-from ..plans import limits_for
-from ..store import ASSETS, EXPORTS, PROJECTS, SHARES, USERS, VERSIONS, db, now_iso
+from ..plans import limits_for, plan_for
+from ..store import ASSETS, EXPORTS, MESSAGES, PROJECTS, SHARES, USERS, VERSIONS, db, new_id, now_iso
 from ..storage import ORIGINAL_PREFIXES, project_prefix, storage
 from .referrals import code_for
 from .common import media_url, own_export, own_project
@@ -34,7 +35,7 @@ router = APIRouter(prefix="/api", tags=["studio"])
 
 MANUAL_OPS = {"trim", "move", "swap", "delete", "duplicate", "split", "cut_range", "fix_caption", "watermark",
               "captions", "music", "color", "transition", "speed", "reorder", "hook", "remove_text", "add_text", "update_text",
-              "freeze", "spotlight"}
+              "freeze", "spotlight", "voiceover", "remove_voiceover", "reframe", "update_element"}
 
 
 class EditIn(BaseModel):
@@ -54,13 +55,23 @@ def direct_edit(pid: str, body: EditIn, u: dict = Depends(current_user)) -> dict
         raise HTTPException(400, "Make a first edit (pick a style or ask in the chat) before editing by hand.")
     index = services.project_index(services.project_assets(pid))
     plan = EditPlan.model_validate(cur["plan"])
-    ctx = Context(index, beats_for=lambda t: services.beats_for(pid, t), pick_track=music.pick)
+    paid = plan_for(u).id != "free"
+    ctx = Context(index, beats_for=lambda t: services.beats_for(pid, t), pick_track=music.pick, voice_allowed=paid)
     try:
         new_plan = apply_ops(plan, parse_ops(body.ops), ctx)
-    except (OpError, ValueError) as e:
+    except OpError as e:
+        if not paid and any(o.get("op") == "voiceover" for o in body.ops):
+            raise HTTPException(402, str(e)) from e
+        raise HTTPException(400, f"Couldn't make that edit: {str(e)[:200]}") from e
+    except ValueError as e:
         raise HTTPException(400, f"Couldn't make that edit: {str(e)[:200]}") from e
     if not new_plan.segments:
         raise HTTPException(400, "That would leave nothing in the video.")
+    if new_plan.voiceover:
+        try:
+            tts.voice_plan(u["id"], pid, new_plan)
+        except tts.VoiceError as e:
+            raise HTTPException(e.status, str(e)) from e
     summary = summarize(plan, new_plan, music.titles()) + [n[0].upper() + n[1:] for n in ctx.notes]
     v = _new_version(u, p, new_plan, body.label, summary or ["Small change"])
     data: dict = {"kind": "edit", "version": v["number"], "previous": v["parent"], "summary": summary,
@@ -161,9 +172,35 @@ def delete_logo(u: dict = Depends(current_user)) -> dict:
     return brand_out(u)
 
 
-# ---------------------------------------------------------------- share links
+# ---------------------------------------------------------------- share links (and the remix loop, prompt 05 5.2)
 
 SHARE_DAYS = 30
+
+
+def _queue_style(e: dict, token: str) -> None:
+    """Measure the shared video's style in the background, once per export (it never changes)."""
+    if e.get("style"):
+        return
+    try:
+        jobs.enqueue(uid=e["uid"], project_id=e["project_id"], kind="share_style",
+                     payload={"export_id": e["id"], "token": token}, message="Measuring the style", priority=False)
+    except Exception:  # noqa: BLE001 - the link works without it; "Use this style" just waits for the next try
+        log.exception("couldn't queue the style study for %s", e["id"])
+
+
+def _live_share(token: str) -> tuple[dict, dict]:
+    s = db().get(SHARES, token) if 8 <= len(token) <= 64 else None
+    if not s or s.get("revoked") or s.get("expires_at", "") < datetime.now(timezone.utc).isoformat():
+        raise HTTPException(404, "This link has expired or was turned off by its owner.")
+    e = db().get(EXPORTS, s["export_id"])
+    if not e or e.get("status") != "done" or e.get("share_token") != token:
+        raise HTTPException(404, "This video is no longer available.")
+    return s, e
+
+
+def _share_owner_out(s: dict, token: str) -> dict:
+    return {"token": token, "expires_at": s["expires_at"], "remix": s.get("remix", True),
+            "views": s.get("views", 0), "signups": s.get("signups", 0), "remixes": s.get("remixes", 0)}
 
 
 @router.post("/exports/{eid}/share")
@@ -179,10 +216,37 @@ def share_export(eid: str, request: Request, u: dict = Depends(current_user)) ->
         token = secrets.token_urlsafe(16)
         s = db().put(SHARES, token, {"uid": u["id"], "export_id": eid, "created_at": now_iso(), "revoked": False,
                                      "expires_at": (datetime.now(timezone.utc) + timedelta(days=SHARE_DAYS)).isoformat(),
-                                     "views": 0})
+                                     "views": 0, "remix": True, "signups": 0, "remixes": 0})
         db().update(EXPORTS, eid, {"share_token": token})
         audit(u["id"], "export.shared", {"export": eid}, client_ip(request))
-    return {"token": token, "expires_at": s["expires_at"]}
+    _queue_style(e, token)
+    return _share_owner_out(s, token)
+
+
+@router.get("/exports/{eid}/share")
+def share_status(eid: str, u: dict = Depends(current_user)) -> dict:
+    """The owner's view of a link: is it on, may visitors copy its style, and how many people it brought in."""
+    e = own_export(u, eid)
+    s = db().get(SHARES, e["share_token"]) if e.get("share_token") else None
+    if not s or s.get("revoked"):
+        return {"token": None}
+    return _share_owner_out(s, e["share_token"])
+
+
+class ShareIn(BaseModel):
+    remix: bool
+
+
+@router.patch("/exports/{eid}/share")
+def update_share(eid: str, body: ShareIn, u: dict = Depends(current_user)) -> dict:
+    """Owners decide whether visitors may start a project in this video's style."""
+    e = own_export(u, eid)
+    s = db().get(SHARES, e["share_token"]) if e.get("share_token") else None
+    if not s or s.get("revoked"):
+        raise HTTPException(404, "This video isn't shared.")
+    db().update(SHARES, e["share_token"], {"remix": body.remix})
+    s["remix"] = body.remix
+    return _share_owner_out(s, e["share_token"])
 
 
 @router.delete("/exports/{eid}/share")
@@ -198,19 +262,155 @@ def unshare_export(eid: str, u: dict = Depends(current_user)) -> dict:
 def view_share(token: str, request: Request) -> dict:
     """Public: what a share link shows. Media links are short-lived and signed like everywhere else."""
     limiter.hit(f"shareview:{client_ip(request)}", 120, 600)
-    s = db().get(SHARES, token) if 8 <= len(token) <= 64 else None
-    if not s or s.get("revoked") or s.get("expires_at", "") < datetime.now(timezone.utc).isoformat():
-        raise HTTPException(404, "This link has expired or was turned off by its owner.")
-    e = db().get(EXPORTS, s["export_id"])
-    if not e or e.get("status") != "done" or e.get("share_token") != token:
-        raise HTTPException(404, "This video is no longer available.")
+    s, e = _live_share(token)
     p = db().get(PROJECTS, e["project_id"]) or {}
     db().update(SHARES, token, {"views": s.get("views", 0) + 1})
+    if s.get("remix", True) and not e.get("style"):
+        _queue_style(e, token)  # links made before remixing existed
     return {"title": p.get("name", "Video"), "preset": services.EXPORT_PRESETS.get(e["preset"], {}).get("label", ""),
             "duration": e.get("duration", 0), "width": e.get("width", 0), "height": e.get("height", 0),
             "video": media_url("xwatch", e["id"], e["uid"], ttl=6 * 3600),
             "poster": media_url("xthumb", e["id"], e["uid"], ttl=6 * 3600) if e.get("thumb_key") else None,
-            "expires_at": s["expires_at"], "ref": code_for(e["uid"])}  # "Made with SEKT" links carry the owner's invite
+            "expires_at": s["expires_at"], "ref": code_for(e["uid"]),  # "Made with SEKT" links carry the owner's invite
+            "remix": bool(s.get("remix", True)), "style": style_view(e["style"]) if s.get("remix", True) and e.get("style") else None}
+
+
+def style_view(dna: dict) -> dict:
+    """The few numbers a visitor sees before copying a style (never the footage)."""
+    caps = dna.get("caption_y")
+    return {"cuts_per_min": round(dna.get("cuts_per_min") or 0), "median_shot": round(dna.get("median_shot") or 0, 1),
+            "captions": None if caps is None else ("low" if caps > .62 else "high" if caps < .3 else "middle"),
+            "word_by_word": (dna.get("caption_changes_per_s") or 0) >= 2, "moves": dna.get("zoom_moves") or 0}
+
+
+REMIX_NEW_ACCOUNT_DAYS = 3  # a sign-up within this long of opening the link counts for the sharer
+
+
+@router.post("/share/{token}/remix")
+def remix_share(token: str, request: Request, u: dict = Depends(current_user)) -> dict:
+    """"Use this style": a new project that carries the shared video's measured style (like a reference video),
+    never its footage. The visitor adds their own clips. Owners can switch this off per link."""
+    limiter.hit(f"remix:{u['id']}", 20, 3600)
+    s, e = _live_share(token)
+    if not s.get("remix", True):
+        raise HTTPException(403, "The owner of this video turned off copying its style.")
+    if not e.get("style"):
+        _queue_style(e, token)
+        raise HTTPException(409, "SEKT is still measuring this video's style. Try again in a minute.")
+    from .projects import _room_for_project
+    _room_for_project(u)
+    src = db().get(PROJECTS, e["project_id"]) or {}
+    dna = {k: v for k, v in e["style"].items() if k != "picked"}  # a fresh study: the "what to copy" popup opens
+    dna["studied_at"] = now_iso()
+    pid = new_id()
+    title = (src.get("name") or "a shared video")[:60]
+    db().put(PROJECTS, pid, {"uid": u["id"], "name": f"In the style of {title}"[:80], "created_at": now_iso(),
+                             "updated_at": now_iso(), "current_version": 0, "version_count": 0, "export_count": 0,
+                             "style": None, "reference": dna, "remix_of": token})
+    db().put(MESSAGES, new_id(), {"uid": u["id"], "project_id": pid, "role": "assistant", "created_at": now_iso(),
+                                  "text": services.reference_summary(dna) + " Add your own clips and I'll cut them this way.",
+                                  "data": {"kind": "reference"}})
+    first = u["id"] != s["uid"] and not (u.get("signup_src") or {}).get("kind")
+
+    def bump(d: dict | None) -> dict | None:
+        if d is None:
+            return None
+        out = {**d, "remixes": d.get("remixes", 0) + 1}
+        if new_account:
+            out["signups"] = d.get("signups", 0) + 1
+        return out
+    created = datetime.fromisoformat(u.get("created_at") or now_iso())
+    new_account = first and datetime.now(timezone.utc) - created <= timedelta(days=REMIX_NEW_ACCOUNT_DAYS)
+    if new_account:  # attribute the sign-up to the sharer (once per account)
+        db().update(USERS, u["id"], {"signup_src": {"kind": "share", "token": token, "by": s["uid"], "at": now_iso()}})
+    if u["id"] != s["uid"]:
+        db().transact_update(SHARES, token, bump)
+    audit(u["id"], "share.remixed", {"token": token, "new_account": new_account}, client_ip(request))
+    return {"project_id": pid}
+
+
+# ---------------------------------------------------------------- share cards: /w/<token> with playable OG tags
+
+_INDEX_CACHE: dict[str, tuple[float, str]] = {}
+
+
+def _site_index() -> str:
+    """The website's index.html (Firebase Hosting), cached for a few minutes; asset names change every deploy."""
+    import time
+    import httpx
+    from ..config import ROOT
+    local = ROOT / "frontend" / "dist" / "index.html"
+    if settings.role == "all" and local.exists():  # local development serves the built site itself
+        return local.read_text()
+    hit = _INDEX_CACHE.get("i")
+    if hit and time.monotonic() - hit[0] < 300:
+        return hit[1]
+    r = httpx.get(f"{settings.site_url}/index.html", timeout=5, follow_redirects=True)
+    r.raise_for_status()
+    _INDEX_CACHE["i"] = (time.monotonic(), r.text)
+    return r.text
+
+
+def _esc(t: str) -> str:
+    return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def card_tags(token: str, e: dict, title: str) -> str:
+    api, site = settings.public_api.rstrip("/"), settings.site_url.rstrip("/")
+    w, h = int(e.get("width") or 1080), int(e.get("height") or 1920)
+    video, poster = f"{api}/api/share/{token}/video.mp4", f"{api}/api/share/{token}/poster.jpg"
+    desc = "Made with SEKT: raw footage in, finished video out. Tap to watch, then make one in the same style."
+    tags = [("og:type", "video.other"), ("og:site_name", "SEKT"), ("og:title", title), ("og:description", desc),
+            ("og:url", f"{site}/w/{token}"), ("og:image", poster), ("og:image:width", str(w)), ("og:image:height", str(h)),
+            ("og:video", video), ("og:video:url", video), ("og:video:secure_url", video), ("og:video:type", "video/mp4"),
+            ("og:video:width", str(w)), ("og:video:height", str(h))]
+    out = [f'<meta property="{k}" content="{_esc(v)}" />' for k, v in tags]
+    out += [f'<meta name="twitter:{k}" content="{_esc(v)}" />' for k, v in
+            (("card", "summary_large_image"), ("title", title), ("description", desc), ("image", poster))]
+    return "\n    ".join(out)
+
+
+@router.get("/share/{token}/video.mp4", include_in_schema=False)
+def share_video(token: str, request: Request):
+    """Stable media links for link previews (crawlers keep URLs longer than our signed links last)."""
+    limiter.hit(f"sharemedia:{client_ip(request)}", 120, 600)
+    _s, e = _live_share(token)
+    return RedirectResponse(media_url("xwatch", e["id"], e["uid"], ttl=6 * 3600), status_code=302)
+
+
+@router.get("/share/{token}/poster.jpg", include_in_schema=False)
+def share_poster(token: str, request: Request):
+    limiter.hit(f"sharemedia:{client_ip(request)}", 120, 600)
+    _s, e = _live_share(token)
+    if not e.get("thumb_key"):
+        raise HTTPException(404, "No poster")
+    return RedirectResponse(media_url("xthumb", e["id"], e["uid"], ttl=6 * 3600), status_code=302)
+
+
+card_router = APIRouter(tags=["share-card"])
+
+
+@card_router.get("/w/{token}", include_in_schema=False)
+def share_page(token: str, request: Request):
+    """Firebase Hosting sends /w/** here (deploy.sh) so a pasted link unfurls as a playable card: the site's own
+    index.html with the video's Open Graph tags put in. People get the normal page; it loads as usual."""
+    limiter.hit(f"sharecard:{client_ip(request)}", 240, 600)
+    try:
+        _s, e = _live_share(token)
+        title = (db().get(PROJECTS, e["project_id"]) or {}).get("name", "Video")
+        tags = card_tags(token, e, f"{title} · made with SEKT")
+    except HTTPException:
+        tags = ""
+    try:
+        html = _site_index()
+    except Exception:  # noqa: BLE001 - the site is down or unreachable: send people to it anyway
+        log.warning("couldn't fetch index.html for a share card", exc_info=True)
+        return RedirectResponse(f"{settings.site_url}/", status_code=302)
+    if tags:
+        import re
+        html = re.sub(r'\s*<meta (property="og:[^"]+"|name="twitter:[^"]+")[^>]*>', "", html)
+        html = html.replace("</head>", f"    {tags}\n  </head>", 1)
+    return HTMLResponse(html, headers={"Cache-Control": "public, max-age=300, s-maxage=300"})
 
 
 # ---------------------------------------------------------------- storage: what's using space, and freeing it

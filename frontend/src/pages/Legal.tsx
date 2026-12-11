@@ -15,7 +15,7 @@ export function LegalPage({ doc }: { doc: keyof typeof DOCS }) {
       <h1>{d.title}</h1>
       <p className="lead">{d.intro}</p>
       {d.sections.map((s) => (
-        <section key={s.h}>
+        <section key={s.h} id={s.id}>
           <h2>{s.h}</h2>
           {s.p.map((p, i) => <p key={i}>{p}</p>)}
         </section>

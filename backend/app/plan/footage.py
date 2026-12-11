@@ -33,6 +33,7 @@ class Shot(BaseModel):
     flags: list[str] = Field(default_factory=list)
     desc: str = ""  # what is in the shot, from the vision pass (ai/vision.py)
     hook: float | None = None  # 0-1: how well it would open a short video (vision pass)
+    vis: list[str] = Field(default_factory=list)  # 2-4 CLIP frame vectors, int8 base64 (media/embed.py)
 
     @property
     def duration(self) -> float:

@@ -32,11 +32,11 @@ DEFAULT_MODEL = "claude-sonnet-5-5"
 FREE_MODEL = "claude-sonnet-5-5"
 BUCKETS = ("plan", "topup", "free")
 POOL_BUCKETS = {"paid": ("plan", "topup"), "free": ("free",)}
-# Top-up packs: credits, US dollars shown on the site, rand charged by PayFast
+# Top-up packs: credits and their US dollar price (the same prices exist in Dodo's catalog)
 PACKS = {
-    "s": {"credits": 50, "usd": 5, "zar": 89},
-    "m": {"credits": 150, "usd": 12, "zar": 219},
-    "l": {"credits": 400, "usd": 29, "zar": 529},
+    "s": {"credits": 50, "usd": 5},
+    "m": {"credits": 150, "usd": 12},
+    "l": {"credits": 400, "usd": 29},
 }
 GMAIL = {"gmail.com", "googlemail.com"}
 
@@ -127,12 +127,22 @@ def _months_between(a: datetime, b: datetime) -> int:
     return (b.year - a.year) * 12 + (b.month - a.month) - (1 if b.day < a.day else 0)
 
 
+def next_refill(last: datetime) -> datetime:
+    """When an allowance refilled at `last` refills again (same day next month, clamped to the month's end)."""
+    import calendar  # noqa: PLC0415
+
+    y, m = (last.year + 1, 1) if last.month == 12 else (last.year, last.month + 1)
+    return last.replace(year=y, month=m, day=min(last.day, calendar.monthrange(y, m)[1]))
+
+
 def balance(user: dict, ip: str = "", grant: bool = True) -> dict:
     """The user's buckets, refilling the monthly plan allowance and (when `grant`, with the client's IP) granting
     sign-up credits when due."""
     uid = user["id"]
     plan = plan_for(user)
     allowance = plan.limits.ai_credits_per_month
+
+    monthly: list[bool] = [False]  # a monthly refill of the same plan (not a new plan): worth a "they're back" email
 
     def refill(u: dict | None) -> dict | None:
         if u is None:
@@ -143,6 +153,7 @@ def balance(user: dict, ip: str = "", grant: bool = True) -> dict:
             last = datetime.fromisoformat(c["plan_refilled_at"]) if c.get("plan_refilled_at") else None
             # refill monthly, and straight away when the plan changes (an upgrade gets the bigger allowance now)
             if last is None or _months_between(last, now) >= 1 or c.get("plan_refilled_for") != plan.id:
+                monthly[:] = [last is not None and c.get("plan_refilled_for") == plan.id]
                 c["plan"], c["plan_refilled_at"], c["plan_refilled_for"] = allowance, now.isoformat(), plan.id
                 return {**u, "credits": c}
         elif c["plan"] or c.get("plan_refilled_for"):
@@ -155,6 +166,10 @@ def balance(user: dict, ip: str = "", grant: bool = True) -> dict:
         user["credits"] = new["credits"]
         if allowance:
             _ledger(uid, allowance, "plan_allowance", "plan", new["credits"], plan=plan.id)
+            if monthly[0]:
+                from . import lifecycle  # noqa: PLC0415 - lifecycle imports credits lazily too
+
+                lifecycle.credits_refilled(uid, allowance, new["credits"]["plan_refilled_at"][:7])
 
     c = {**_empty(), **(user.get("credits") or {})}
     # older accounts stored a boolean; anything final (granted / refused for good) isn't retried
@@ -217,19 +232,34 @@ def spend(user: dict, amount: int, *, pool: str, project_id: str, model: str, ve
     return c
 
 
-def add(uid: str, amount: int, bucket: str, reason: str, **extra) -> dict:
+def add(uid: str, amount: int, bucket: str, reason: str, once: str | None = None, **extra) -> dict:
+    """Add credits. With `once` (a payment id) the grant happens at most once, checked in the same transaction
+    as the grant, so a retried or duplicated payment notification can never add the credits twice."""
+    seen = False
+
     def put(u: dict | None) -> dict | None:
+        nonlocal seen
+        seen = False  # Firestore may run this more than once
         if u is None:
             return None
+        applied = list(u.get("applied_payments") or [])
+        if once and once in applied:
+            seen = True
+            return None  # no write
         c = {**_empty(), **(u.get("credits") or {})}
         c[bucket] += amount
         c[f"{bucket}_peak"] = c[bucket]  # what the wallet bar counts down from
-        return {**u, "credits": c}
+        out = {**u, "credits": c}
+        if once:
+            out["applied_payments"] = (applied + [once])[-200:]
+        return out
 
     new = db().transact_update(USERS, uid, put)
     if new is not None:
         _ledger(uid, amount, reason, bucket, new["credits"], **extra)
         return new["credits"]
+    if seen:
+        return {**_empty(), **((db().get(USERS, uid) or {}).get("credits") or {})}
     return _empty()
 
 

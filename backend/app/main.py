@@ -13,8 +13,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import services  # noqa: F401 - registers job handlers
-from .api import account, admin, billing, creators, editor, internal, legal, media, play, projects, referrals, studio, support, verify
+from . import growth, publishing, services  # noqa: F401 - registers job handlers
+from .api import account, admin, advent, billing, creators, editor, email, internal, legal, media, play, projects, publish, referrals, showcase, studio, support, tools, verify
 from .config import ROOT, settings
 from .jobs import start_local_workers, stop_workers
 from .store import init_store
@@ -66,8 +66,8 @@ def create_app(workers: bool = True, store=None) -> FastAPI:  # noqa: ANN001
                              "missing_files": missing}, status_code=200 if ok else 500)
 
     if settings.role in ("api", "all"):
-        for r in (account.router, verify.router, billing.router, play.router, projects.router, editor.router, studio.router, support.router, referrals.router, creators.router,
-                  media.router, legal.router, admin.router):
+        for r in (account.router, verify.router, billing.router, play.router, projects.router, editor.router, studio.router, support.router, referrals.router, creators.router, advent.router,
+                  media.router, legal.router, showcase.router, admin.router, email.router, tools.router, publish.router, studio.card_router):
             app.include_router(r)
     if settings.role in ("worker", "all"):
         app.include_router(internal.router)

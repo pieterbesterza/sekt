@@ -2,18 +2,59 @@ import { useEffect, useState } from "react";
 import { api } from "./api";
 import { isApp } from "./native";
 
-type Checkout = { url: string; fields: Record<string, string> };
+type Checkout = { checkout_url: string; mode: string };
+type Switched = { changed: true; plan: string; period: string };
+export type CheckoutResult = "paid" | "switched";
 
-/** Website: signed PayFast fields, posted to PayFast (a full-page redirect to its checkout).
- *  Android app: Google Play's purchase sheet (Play rules), verified by our server before anything is granted. */
-export async function startCheckout(plan: string, period: "month" | "year") {
+/** Website: our server creates a Dodo Payments checkout (product and buyer decided there) and the browser goes to
+ *  Dodo's hosted checkout page, which comes back to the wallet. Dodo's signed webhook to our server is what
+ *  switches the plan on. An existing subscription is switched in place instead (Dodo charges the difference on the
+ *  saved card). Android app: Google Play's purchase sheet (Play rules), verified by our server before anything is
+ *  granted. */
+export async function startCheckout(plan: string, period: "month" | "year"): Promise<CheckoutResult | void> {
   if (isApp) return playBuy(plan, period === "year" ? "yearly" : "monthly");
-  postToPayFast(await api<Checkout>("/api/billing/checkout", { body: { plan, period } }));
+  const r = await api<Checkout | Switched>("/api/billing/checkout", { body: { plan, period } });
+  if ("changed" in r) return "switched";
+  return goToCheckout(r, { kind: "plan", plan });
 }
 
-export async function startTopup(pack: string) {
+export async function startTopup(pack: string): Promise<CheckoutResult | void> {
   if (isApp) return playBuy(`credits_${pack}`);
-  postToPayFast(await api<Checkout>("/api/billing/topup", { body: { pack } }));
+  return goToCheckout(await api<Checkout>("/api/billing/topup", { body: { pack } }), { kind: "topup", pack });
+}
+
+/** Off to Dodo's checkout page. Only https links on Dodo's own domains are followed. */
+function goToCheckout(r: Checkout, what: Omit<PendingCheckout, "at">): Promise<CheckoutResult> {
+  const url = new URL(r.checkout_url);
+  if (url.protocol !== "https:" || !/(^|\.)dodopayments\.com$/.test(url.hostname)) {
+    throw new Error("The checkout link looks wrong. Please try again or contact support.");
+  }
+  rememberCheckout(what);
+  window.location.assign(url.toString());
+  return new Promise(() => {}); // the page is leaving; keep the button busy until it does
+}
+
+/** Back from Dodo's checkout: Dodo adds ?status=... to the return link. */
+export function checkoutFailed(): boolean {
+  const status = new URLSearchParams(window.location.search).get("status") || "";
+  return /^(failed|cancelled|canceled|requires_payment_method)$/i.test(status);
+}
+
+/** What the person paid for at checkout, so the wallet can wait for exactly that when they come back. */
+export type PendingCheckout = { kind: "plan" | "topup"; plan?: string; pack?: string; at: number };
+const PENDING_KEY = "sekt-checkout";
+
+function rememberCheckout(c: Omit<PendingCheckout, "at">) {
+  try { sessionStorage.setItem(PENDING_KEY, JSON.stringify({ ...c, at: Date.now() })); } catch { /* private mode */ }
+}
+
+export function takePendingCheckout(): PendingCheckout | null {
+  try {
+    const raw = sessionStorage.getItem(PENDING_KEY);
+    sessionStorage.removeItem(PENDING_KEY);
+    const c = raw ? (JSON.parse(raw) as PendingCheckout) : null;
+    return c && Date.now() - c.at < 2 * 60 * 60 * 1000 ? c : null;
+  } catch { return null; }
 }
 
 // ---- Google Play (the Android app)
@@ -84,24 +125,12 @@ export async function recoverPlayPurchases(): Promise<number> {
   return n;
 }
 
-export type Pack = { id: string; credits: number; usd: number; zar: number };
+export type Pack = { id: string; credits: number; usd: number };
 
-function postToPayFast(r: Checkout) {
-  const form = document.createElement("form");
-  form.method = "POST";
-  form.action = r.url;
-  for (const [name, value] of Object.entries(r.fields)) {
-    const input = document.createElement("input");
-    input.type = "hidden";
-    input.name = name;
-    input.value = value;
-    form.appendChild(input);
-  }
-  document.body.appendChild(form);
-  form.submit();
-}
+/** Money as the customer sees it: "$15", "$12.50". Old PayFast receipts were in rand. */
+export const money = (n: number, currency = "USD") =>
+  currency === "ZAR" ? `R${Math.round(n)}` : `$${Number.isInteger(n) ? n : n.toFixed(2)}`;
 
-export const rand = (n: number) => `R${Math.round(n).toLocaleString("en-ZA").replace(/ |,/g, " ")}`;
 
 /** For the plan and credit pages in the app: whether Play purchases are open, and Play's prices. Confirms any
  * purchase the server hasn't seen yet on the way (then calls onRecovered so the page can refresh). */

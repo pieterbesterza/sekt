@@ -26,6 +26,7 @@ export const GADS_PURCHASE_LABEL = "8qJzCKv9mqAdEKGd1f5E"; // "Purchase" convers
 
 export const BRAND = {
   name: "SEKT",
+  company: "Techlinx (Pty) Ltd", // registered owner of SEKT (South Africa)
   domain: "sektvideo.com",
   support: "support@sektvideo.com",
   privacy: "privacy@sektvideo.com",

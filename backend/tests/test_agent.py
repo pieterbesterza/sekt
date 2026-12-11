@@ -159,3 +159,57 @@ def test_progress_is_reported_from_the_first_moment():
     req = PlannerRequest(message="x", plan=EditPlan(), index=idx, version=0, versions=[], tracks=[], env=env, fence="t")
     AgentPlanner("k", "claude-sonnet-5-5", client=s).plan(req)
     assert seen == ["Planning the edit", "Building the edit"]
+
+
+# ---------------------------------------------------------------- story outline, saved preferences, visual search
+
+BEATS = [{"beat": "hook", "text": "Say hello", "shots": [{"asset_id": "a1", "start": 0, "end": 1}]},
+         {"beat": "middle", "text": "The desk", "shots": [{"asset_id": "a1", "start": 2, "end": 6}]},
+         {"beat": "cta", "text": "Follow", "shots": []}]
+
+
+def test_outline_mode_plans_and_cannot_edit():
+    s = Script(turn(call("finish", reply="Here's the plan", outline=BEATS)))
+    _p, res = run(s, mode="outline")
+    names = {t["name"] for t in s.requests[0]["tools"]}
+    assert "edit" not in names and "finish" in names and "find_visual" in names
+    assert [b["beat"] for b in res.outline] == ["hook", "middle", "cta"] and res.ops == []
+
+
+def test_an_outline_with_bad_shots_goes_back_for_a_fix():
+    bad = [{"beat": "hook", "text": "x", "shots": [{"asset_id": "nope", "start": 0, "end": 1}]}] + BEATS[1:]
+    s = Script(turn(call("finish", reply="Plan", outline=bad)), turn(call("finish", reply="Plan", outline=BEATS)))
+    _p, res = run(s, mode="outline")
+    back = s.requests[1]["messages"][-1]["content"][0]
+    assert len(s.requests) == 2 and back["is_error"] and "beat 1" in back["content"]
+    assert res.outline[0]["shots"][0]["asset_id"] == "a1"
+
+
+def test_build_mode_gets_the_outline_and_saved_preferences_travel_fenced():
+    s = Script(turn(call("finish", reply="Built", ops=[{"op": "assemble", "target_seconds": 10}])))
+    run(s, message="", mode="build", outline=BEATS, taste=["Keep captions small"])
+    opening = json.dumps(s.requests[0]["messages"])
+    assert "Build the video from my outline" in opening and "Say hello" in opening
+    assert "<saved_preferences" in opening and "tag123" in opening and "Keep captions small" in opening
+    user_turns = [m for m in s.requests[0]["messages"] if m["role"] == "user"]
+    assert "Keep captions small" not in json.dumps(user_turns[0]["content"][0])  # never the user's own turn
+
+
+def test_find_visual_searches_the_footage_by_look(monkeypatch):
+    from app.media import embed
+    calls = []
+    monkeypatch.setattr(embed, "available", lambda: True)
+    monkeypatch.setattr(embed, "search", lambda idx, **kw: calls.append(kw) or
+                        {"results": [{"asset_id": "a1", "start": 2.0, "end": 6.0, "desc": "a desk", "looks_like": .8}]})
+    s = Script(turn(call("find_visual", query="a desk")), turn(call("finish", reply="ok")))
+    run(s)
+    assert calls[0]["query"] == "a desk"
+    assert "a desk" in json.dumps(s.requests[1]["messages"][-1])
+
+
+def test_find_visual_says_when_it_is_not_available(monkeypatch):
+    from app.media import embed
+    monkeypatch.setattr(embed, "available", lambda: False)
+    s = Script(turn(call("find_visual", query="a dog")), turn(call("finish", reply="ok")))
+    run(s)
+    assert "isn't available" in json.dumps(s.requests[1]["messages"][-1])

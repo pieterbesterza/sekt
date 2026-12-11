@@ -12,6 +12,7 @@ import logging
 import threading
 import time
 import traceback
+from datetime import datetime, timezone
 from typing import Callable
 
 from . import store
@@ -20,7 +21,8 @@ from .store import JOBS, db, now_iso, oldest
 
 log = logging.getLogger(__name__)
 
-LANES = {"analyze": "analyze", "reference": "analyze", "preview": "render", "export": "render"}
+LANES = {"analyze": "analyze", "reference": "analyze", "preview": "render", "export": "render",
+         "export_part": "render", "share_style": "analyze", "tool": "render", "publish": "analyze"}  # export_part: a helper that renders chunks of a long export (render/chunks.py)
 Handler = Callable[["JobContext"], dict]
 HANDLERS: dict[str, Handler] = {}
 FAIL_HOOKS: dict[str, Callable[[dict, str], None]] = {}
@@ -29,6 +31,11 @@ DONE_HOOKS: list[Callable[[dict], None]] = []
 
 class JobCanceled(Exception):
     pass
+
+
+class JobRequeued(Exception):
+    """Raised by a handler that has done what fits in one Cloud Task (30 minutes at most) and wants to carry on in
+    a fresh one: the job goes back to queued with its progress, and is dispatched again."""
 
 
 def handler(kind: str) -> Callable[[Handler], Handler]:
@@ -69,23 +76,32 @@ class JobContext:
         return flag
 
 
-def enqueue(*, uid: str, project_id: str, kind: str, payload: dict, message: str = "Queued") -> dict:
+def enqueue(*, uid: str, project_id: str, kind: str, payload: dict, message: str = "Queued",
+            priority: bool = True, not_before: datetime | None = None) -> dict:
+    """priority=False (free-plan exports) puts the job in the free lane: its own Cloud Tasks queue that may only
+    use one worker at a time, so paid exports always find the other one (and locally, paid jobs are picked first)."""
     job = db().put(JOBS, store.new_id(), {
         "uid": uid, "project_id": project_id, "kind": kind, "lane": LANES[kind], "status": "queued", "active": True,
         "progress": 0.0, "message": message, "payload": payload, "result": {}, "error": "",
         "cancel_requested": False, "created_at": now_iso(), "started_at": None, "finished_at": None,
+        "priority": priority, "not_before": not_before.astimezone(timezone.utc).isoformat(timespec="milliseconds") if not_before else None,
     })
     if settings.backend == "gcp":
-        _dispatch_cloud_task(job["id"])
+        _dispatch_cloud_task(job["id"], priority, not_before)
     return job
 
 
-def _dispatch_cloud_task(job_id: str) -> None:
+def queue_for(priority: bool) -> str:
+    return settings.tasks_queue if priority or not settings.tasks_queue_free else settings.tasks_queue_free
+
+
+def _dispatch_cloud_task(job_id: str, priority: bool = True, not_before: datetime | None = None) -> None:
+    """not_before: Cloud Tasks holds the task until then (scheduled publishing; at most 30 days ahead)."""
     from google.cloud import tasks_v2
-    from google.protobuf import duration_pb2
+    from google.protobuf import duration_pb2, timestamp_pb2
 
     client = tasks_v2.CloudTasksClient()
-    parent = client.queue_path(settings.gcp_project, settings.gcp_region, settings.tasks_queue)
+    parent = client.queue_path(settings.gcp_project, settings.gcp_region, queue_for(priority))
     task = tasks_v2.Task(
         http_request=tasks_v2.HttpRequest(
             http_method=tasks_v2.HttpMethod.POST, url=f"{settings.worker_url}/internal/run/{job_id}",
@@ -94,6 +110,10 @@ def _dispatch_cloud_task(job_id: str) -> None:
                                           audience=settings.worker_url)),
         dispatch_deadline=duration_pb2.Duration(seconds=1800),  # Cloud Tasks' maximum for HTTP targets
     )
+    if not_before:
+        ts = timestamp_pb2.Timestamp()
+        ts.FromDatetime(not_before.astimezone(timezone.utc).replace(tzinfo=None))
+        task.schedule_time = ts
     client.create_task(parent=parent, task=task)
 
 
@@ -129,6 +149,8 @@ def run_one(job: dict) -> None:
         result = fn(ctx) or {}
         result.setdefault("seconds", round(time.monotonic() - t0, 2))
         finish(job, status="done", progress=1.0, message="Done", result=result)
+    except JobRequeued as e:
+        requeue(job, str(e) or "Continuing")
     except JobCanceled:
         finish(job, status="canceled", message="Canceled")
         _on_fail(job, "canceled")
@@ -137,11 +159,24 @@ def run_one(job: dict) -> None:
         # Users see our own messages (RuntimeError/ValueError are written for them); ffmpeg output, storage paths
         # and library errors stay in the logs and the job's error_detail.
         from .media.ffmpeg import FFmpegError
-        public = (str(e)[:300] if type(e) in (RuntimeError, ValueError) and not isinstance(e, FFmpegError)
+        public = (str(e)[:300] if (type(e) in (RuntimeError, ValueError) or getattr(e, "public", False))
+                  and not isinstance(e, FFmpegError)
                   else "Something went wrong while processing this. Please try again; if it keeps happening, "
                        "contact support.")
         finish(job, status="failed", message="Failed", error=public, error_detail=str(e)[:1500])
-        _on_fail(job, str(e))
+        _on_fail(job, public)
+
+
+def requeue(job: dict, message: str) -> None:
+    db().update(JOBS, job["id"], {"status": "queued", "message": message[:200], "requeues": job.get("requeues", 0) + 1})
+    if settings.backend == "gcp":
+        _dispatch_cloud_task(job["id"], job.get("priority", True))
+
+
+def priority_waiting() -> bool:
+    """A paid render is queued: free-lane helpers step aside for it."""
+    return any(j.get("priority", True) and j["kind"] in ("export", "preview")
+               for j in db().query(JOBS, status="queued", lane="render"))
 
 
 def _on_fail(job: dict, err: str) -> None:
@@ -177,7 +212,10 @@ class Worker(threading.Thread):
         while not self.stop_event.is_set():
             job = None
             try:
-                for cand in oldest(db().query(JOBS, status="queued", lane=self.lane)):
+                due = now_iso()
+                queued = [j for j in oldest(db().query(JOBS, status="queued", lane=self.lane))
+                          if not j.get("not_before") or j["not_before"] <= due]  # scheduled posts wait their turn
+                for cand in sorted(queued, key=lambda j: not j.get("priority", True)):  # stable: paid first
                     job = claim(cand["id"])
                     if job:
                         break

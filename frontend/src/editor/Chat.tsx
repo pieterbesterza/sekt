@@ -6,6 +6,7 @@ import { Icon } from "../components/Icon";
 import { api } from "../api";
 import { StyleGrid, TrendList } from "./Styles";
 import Transcript from "./Transcript";
+import { OutlineCard, RememberCard, type Beat } from "./Outline";
 import type { Job, Msg, ProjectState } from "./types";
 
 const MONTAGE_CHIPS = ["30-second vertical montage, best shots, on the beat", "Open on the most dramatic shot", "Add pop captions", "Warmer colours"];
@@ -23,20 +24,26 @@ function loadHistory(): string[] {
 }
 
 type Props = {
-  messages: Msg[]; thinking: boolean; onSend: (m: string) => void; onStyle: (id: string) => void; onTrend: (id: string) => void; st: ProjectState; scope: string | null;
+  messages: Msg[]; thinking: boolean; onSend: (m: string, opts?: { outline?: boolean }) => void; onStyle: (id: string) => void; onTrend: (id: string) => void; st: ProjectState; scope: string | null;
   setScope: (s: string | null) => void; onActivate: (n: number) => void; jobs: Job[];
   playhead: number; onSeek: (t: number) => void; onEdit: (ops: object[], label: string) => void;
   brand: { color: string | null; logo: string | null } | null; inputRef: React.RefObject<HTMLTextAreaElement>;
   onChooseStyle: () => void; initialDraft?: string;
+  onBuild: (mid: string, beats: Beat[]) => void; onReload: () => void;
+  smart?: SmartChip[]; // context chips from /suggestions, shown under the box
 };
+
+/** A chip from the server: a direct edit (free, through /edit) or a prompt (free when rules.py can do it). */
+export type SmartChip = { id: string; label: string; kind: "edit" | "chat"; ai: boolean; prompt?: string; ops?: object[]; edit_label?: string };
 
 /** The assistant: describe the video, get a version. The conversation stays readable (no bubbles for the AI, the
  *  list of changes folded away), and the box at the bottom always shows what a request costs. */
-export default function Chat({ messages, thinking, onSend, onStyle, onTrend, st, scope, setScope, onActivate, jobs, playhead, onSeek, onEdit, brand, inputRef, onChooseStyle, initialDraft }: Props) {
+export default function Chat({ messages, thinking, onSend, onStyle, onTrend, st, scope, setScope, onActivate, jobs, playhead, onSeek, onEdit, brand, inputRef, onChooseStyle, initialDraft, onBuild, onReload, smart = [] }: Props) {
   const { me, models } = useApp();
   const [text, setText] = useState("");
   const [tab, setTab] = useState<"ai" | "text">("ai");
   const [showStyles, setShowStyles] = useState(false);
+  const [skipOutline, setSkipOutline] = useState(false);
   const history = useRef<string[]>(loadHistory());
   const hpos = useRef(-1);
   const logRef = useRef<HTMLDivElement>(null);
@@ -62,7 +69,7 @@ export default function Chat({ messages, thinking, onSend, onStyle, onTrend, st,
   const submit = (m?: string) => {
     const value = (m ?? text).trim();
     if (!value || thinking) return;
-    onSend(value);
+    onSend(value, firstAi && skipOutline ? { outline: false } : undefined);
     setText("");
     if (!m) { // typed prompts go into the ↑/↓ history (chips don't)
       history.current = [value, ...history.current.filter((h) => h !== value)].slice(0, 30);
@@ -78,15 +85,20 @@ export default function Chat({ messages, thinking, onSend, onStyle, onTrend, st,
   const hasSpeech = ready.some((a) => a.flags.includes("speech"));
   const lastAi = [...messages].reverse().find((m) => m.role === "assistant");
   const aiSuggest: string[] = lastAi?.data?.suggestions ?? [];
-  const chips = aiSuggest.length ? aiSuggest : st.current_version ? NEXT_CHIPS : hasSpeech ? TALK_CHIPS : MONTAGE_CHIPS;
+  const chips = aiSuggest.length ? aiSuggest : st.current_version ? (smart.length ? [] : NEXT_CHIPS) : hasSpeech ? TALK_CHIPS : MONTAGE_CHIPS;
   const scoped = scope ? st.assets.find((a) => a.id === scope) : null;
+  const clipName = (id: string) => st.assets.find((a) => a.id === id)?.filename ?? "a clip";
+  // the first AI edit of a talking or promo video starts with a story outline (server decides); offer to skip it
+  const firstAi = !(messages.length === 0 && st.versions.length > 0) && !messages.some((m) => m.data?.kind === "outline"
+    || (m.data?.version > 0 && m.role === "assistant" && !["manual", "rules"].includes(m.data?.source)));
   const audioIds = new Set(st.assets.filter((a) => a.kind === "audio").map((a) => a.id));
   const analyzeJobs = jobs.filter((j) => j.kind === "analyze" && !audioIds.has(j.payload?.asset_id));
   const studyJob = jobs.find((j) => j.kind === "reference");
   const credits = me?.credits?.total;
   const chosen = (me as any)?.settings?.model as string | undefined;
   const price = models.find((m) => m.id === chosen)?.credits ?? 1;
-  const lowCredits = credits !== undefined && credits <= 2;
+  const sampleFree = !!st.project.sample && !!me?.sample_edit;
+  const lowCredits = credits !== undefined && credits <= 2 && !sampleFree;
   const recall = (dir: 1 | -1) => {
     const h = history.current;
     const next = Math.max(-1, Math.min(h.length - 1, hpos.current + dir));
@@ -144,6 +156,7 @@ export default function Chat({ messages, thinking, onSend, onStyle, onTrend, st,
             </div>
           )}
           {messages.map((m) => <Bubble key={m.id} m={m} onChooseStyle={st.reference_style ? onChooseStyle : undefined} onPick={submit} onActivate={onActivate} current={st.current_version}
+            busy={thinking} clipName={clipName} onBuild={onBuild} onReload={onReload}
             onRetry={retryOf[m.id] && !thinking ? () => onSend(retryOf[m.id]) : undefined} />)}
           {thinking && <Thinking clips={ready.length} project={st.project.id} />}
           {analyzeJobs.length > 0 && (
@@ -174,6 +187,12 @@ export default function Chat({ messages, thinking, onSend, onStyle, onTrend, st,
           )}
         </div>
         <div className="chat-foot">
+          {sampleFree && (
+            <div className="credit-nudge small">
+              <Icon name="wand" size={14} />
+              <span className="grow">Your first AI edit on the sample footage is free. It doesn't use your credits.</span>
+            </div>
+          )}
           {lowCredits && (
             <div className="credit-nudge small">
               <Icon name="wand" size={14} />
@@ -181,7 +200,7 @@ export default function Chat({ messages, thinking, onSend, onStyle, onTrend, st,
               <Link to="/wallet" className="btn xs">Top up</Link>
             </div>
           )}
-          {!thinking && ready.length > 0 && (
+          {!thinking && ready.length > 0 && (quick.length > 0 || chips.length > 0) && (
             <div className="suggest" aria-label="Suggestions">
               {quick.map((q) => <button key={q.label} className="chip click accent" onClick={q.run}>{q.label}</button>)}
               {chips.slice(0, 5).map((c) => <button key={c} className="chip click" onClick={() => submit(c)}>{c}</button>)}
@@ -205,10 +224,26 @@ export default function Chat({ messages, thinking, onSend, onStyle, onTrend, st,
                 } else if (e.key === "Escape") (e.target as HTMLTextAreaElement).blur();
               }} />
             <div className="composer-bar">
+              {firstAi && ready.length > 0 && (
+                <label className="skip-outline tiny" title="On a first edit I plan the story with you before cutting. Tick to cut straight away.">
+                  <input type="checkbox" checked={skipOutline} onChange={(e) => setSkipOutline(e.target.checked)} disabled={thinking} /> Skip outline
+                </label>
+              )}
               <span className="cost grow">{credits === undefined ? (isApp ? "" : "Enter to send · Shift+Enter for a new line") : `${price} credit${price > 1 ? "s" : ""} per AI edit · ${credits} left · simple edits are free`}</span>
               <button className="btn primary icon send" onClick={() => submit()} disabled={thinking || !text.trim()} title="Send (Enter)" aria-label="Send"><Icon name="send" size={15} /></button>
             </div>
           </div>
+          {smart.length > 0 && st.current_version > 0 && (
+            <div className="suggest smart-chips" aria-label="Quick next steps">
+              {smart.map((c) => (
+                <button key={c.id} className="chip click" disabled={thinking}
+                  title={c.ai ? `Uses AI: ${price} credit${price > 1 ? "s" : ""}` : "Instant and free"}
+                  onClick={() => c.kind === "edit" && c.ops ? onEdit(c.ops, c.edit_label || c.label) : c.prompt && onSend(c.prompt)}>
+                  {c.label}{c.ai && <span className="chip-cost" aria-label={`${price} credit${price > 1 ? "s" : ""}`}><Icon name="wand" size={11} />{price}</span>}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </>}
     </section>
@@ -235,7 +270,10 @@ function Thinking({ clips, project }: { clips: number; project: string }) {
   );
 }
 
-function Bubble({ m, onChooseStyle, onPick, onActivate, current, onRetry }: { m: Msg; onChooseStyle?: () => void; onPick: (s: string) => void; onActivate: (n: number) => void; current: number; onRetry?: () => void }) {
+function Bubble({ m, onChooseStyle, onPick, onActivate, current, onRetry, busy, clipName, onBuild, onReload }: {
+  m: Msg; onChooseStyle?: () => void; onPick: (s: string) => void; onActivate: (n: number) => void; current: number; onRetry?: () => void;
+  busy: boolean; clipName: (id: string) => string; onBuild: (mid: string, beats: Beat[]) => void; onReload: () => void;
+}) {
   const d = m.data || {};
   if (m.role === "user") return <div className="msg user">{m.text}</div>;
   const isError = d.kind === "error";
@@ -268,6 +306,10 @@ function Bubble({ m, onChooseStyle, onPick, onActivate, current, onRetry }: { m:
             {d.question.options.map((o: string) => <button key={o} className="chip click accent" onClick={() => onPick(o)}>{o}</button>)}
           </div>
         )}
+        {d.kind === "outline" && Array.isArray(d.outline) && (
+          <OutlineCard mid={m.id} beats={d.outline} built={!!d.built} busy={busy} clipName={clipName} onBuild={onBuild} />
+        )}
+        {d.remember && <RememberCard mid={m.id} offer={d.remember} onDone={onReload} />}
         {isError && onRetry && (
           <div className="row" style={{ marginTop: 8 }}><button className="btn xs" onClick={onRetry}><Icon name="redo" size={12} /> Try again</button></div>
         )}
@@ -282,7 +324,9 @@ function Bubble({ m, onChooseStyle, onPick, onActivate, current, onRetry }: { m:
         )}
         {(d.source || d.export_id) && (
           <div className="meta">
-            {d.source === "manual" ? <span>By hand · free</span> : d.source === "rules" ? <span>Instant · free</span>
+            {d.kind === "outline" ? <span className="tc">AI outline{d.credits_used ? ` · ${d.credits_used} credit${d.credits_used > 1 ? "s" : ""}, build included` : ""}</span>
+              : d.included_with_outline ? <span className="tc">AI · {Math.round(d.planner_seconds || 0)}s · included with the outline</span>
+              : d.source === "manual" ? <span>By hand · free</span> : d.source === "rules" ? <span>Instant · free</span>
               : d.planner_seconds ? <span className="tc">AI · {Math.round(d.planner_seconds)}s{d.credits_used ? ` · ${d.credits_used} credit${d.credits_used > 1 ? "s" : ""}` : ""}</span> : null}
             {d.export_id && <span>· export queued</span>}
           </div>

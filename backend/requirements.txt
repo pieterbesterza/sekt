@@ -7,6 +7,8 @@ python-multipart>=0.0.32
 numpy>=1.26
 opencv-python-headless==4.10.0.84
 faster-whisper==1.2.1
+onnxruntime==1.31.0  # also visual search (media/embed.py)
+tokenizers==0.23.3
 anthropic==2.3.0
 firebase-admin==7.7.0
 google-cloud-firestore==2.34.1
@@ -17,3 +19,4 @@ httpx>=0.27
 skia-python==144.1
 yt-dlp[default]==2026.10.26
 deno==2.9.8
+standardwebhooks==1.3.0

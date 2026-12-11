@@ -15,7 +15,11 @@ export function captureReferral(): void {
     const url = new URL(window.location.href);
     const code = (url.searchParams.get("ref") || "").trim().toUpperCase();
     if (!code) return;
-    if (VALID.test(code)) localStorage.setItem(KEY, JSON.stringify({ code, at: Date.now() }));
+    if (VALID.test(code)) {
+      const known = pending() === code; // same link opened again in this browser: count the visit once
+      localStorage.setItem(KEY, JSON.stringify({ code, at: Date.now() }));
+      if (!known) api("/api/referrals/visit", { body: { code } }).catch(() => { /* a lost count never blocks the page */ });
+    }
     url.searchParams.delete("ref");
     history.replaceState(history.state, "", url.pathname + url.search + url.hash);
   } catch {

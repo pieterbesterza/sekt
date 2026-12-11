@@ -4,11 +4,13 @@ import { Footer } from "../App";
 import { BRAND, COMMUNITY } from "../config";
 import { Icon } from "../components/Icon";
 import Logo from "../components/Logo";
+import { MobileMenu } from "../components/MobileMenu";
 import Hero, { CLIPS } from "../landing/Hero";
 import { readRequest } from "../landing/plan";
 import { startBackdrop } from "../landing/backdrop";
 import { useTitle } from "../title";
 import { USE_CASES } from "../landing/useCases";
+import { FREE_TOOLS } from "../landing/tools";
 import { AUTH_EVENT, stashStart } from "../start";
 import "../landing/landing.css";
 
@@ -168,6 +170,18 @@ export function LandingNav() {
           <Link to="/login">Sign in</Link>
         </nav>
         <Link className="lp-btn primary sm" to="/signup">Start free</Link>
+        <span className="lp-burger">
+          <MobileMenu label="Site navigation" items={[
+            { to: "#try", label: "Try it", hash: true },
+            { to: "#how", label: "How it works", hash: true },
+            { to: "/pricing", label: "Pricing" },
+            { to: "/creators", label: "Creator program" },
+            { to: "/support", label: "Support" },
+          ]} footer={<>
+            <Link className="btn primary mmenu-cta" to="/signup">Start free</Link>
+            <Link className="btn mmenu-cta" to="/login">Sign in</Link>
+          </>} />
+        </span>
       </header>
   );
 }
@@ -188,6 +202,10 @@ export function LandingFooter() {
         <nav className="lp-foot-for" aria-label="SEKT for">
           <span>SEKT for</span>
           {USE_CASES.map((u) => <Link key={u.slug} to={`/for/${u.slug}`}>{u.short}</Link>)}
+        </nav>
+        <nav className="lp-foot-for" aria-label="Free tools">
+          <span>Free tools</span>
+          {FREE_TOOLS.map((t) => <Link key={t.slug} to={`/tools/${t.slug}`}>{t.short}</Link>)}
         </nav>
         <p className="lp-foot-credit">Footage in the demos: clips from Pexels, edited by SEKT. {CLIPS.length} stills, 2 finished edits.</p>
         <Footer />

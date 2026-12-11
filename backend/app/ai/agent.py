@@ -27,6 +27,7 @@ from ..plan import auto
 from ..plan.ops import AnyOp, OpError
 from . import guard
 from .anthropic_planner import AnthropicPlanner, PlannerUnavailable, estimate_cost
+from .outline import clean_beats
 from .planner import SYSTEM, compact_context
 from .types import PlannerRequest, PlannerResult
 
@@ -69,6 +70,28 @@ You have tools. Work like an editor at a desk, not a form filler:
 - turns_left counts down. At 1, call finish next with what you have and say what's left.
 - If the request is ambiguous in a way that changes the result, finish with a question. Otherwise decide and act.
 - Never promise something you didn't do. If something can't be done, say so and do the closest thing.
+- find_visual searches what the footage LOOKS like ("a dog", "close-up of hands", "sunset"), or finds a calmer, busier,
+  brighter or darker take of a shot, or near-duplicate shots. Use it when descriptions don't settle which shot.
+- `saved_preferences`, when present, are this user's standing taste. Follow them unless the request says otherwise.
+- If this request corrects something YOU chose in an earlier turn (recent_chat), add finish.preference: one short,
+  general rule for their future videos in their terms ("Keep captions small and low on screen"). Otherwise omit it.
+"""
+
+OUTLINE_NOTE = """
+OUTLINE MODE (this turn only)
+Plan the story before cutting anything. Don't edit: read the footage (find_moments, read_transcript, list_shots,
+find_visual, look_at_footage), then call finish with `outline`: 3-6 beats in story order. The first is beat "hook" (what
+grabs attention in the first 2 seconds), the last is "cta" (the ending or call to action), the rest "middle". Each beat:
+text (one short line the user can read, what happens), quote (the exact spoken words to use, copied from the transcript,
+if any), shots ([{asset_id, start, end}] in SOURCE seconds). reply: one sentence asking them to tweak the outline or
+press Build it. Ask a question instead only if you truly can't tell what the video is for.
+"""
+
+BUILD_NOTE = """
+BUILD MODE (this turn only)
+`outline` in the current edit is the beat sheet the user approved (they may have edited or removed beats). Cut the video
+to it: the beats in order, hook first, using their quotes (find the exact words with find_moments or read_transcript)
+and their shots. Keep beats the user rewrote in their words. Then review_draft once, fix, and finish.
 """
 
 TOOLS: list[dict] = [
@@ -98,6 +121,15 @@ TOOLS: list[dict] = [
     {"name": "review_draft", "description": "See real frames of the draft as they will render, with text, graphics and colour, "
      "plus the quality checklist and the timeline. times are output seconds; omit them to see the key moments.",
      "input_schema": {"type": "object", "properties": {"times": {"type": "array", "items": {"type": "number"}}}}},
+    {"name": "find_visual", "description": "Search the footage by what it looks like (on-device image search over every "
+     "shot). query: words for what's on screen. like: a shot to compare with ({asset_id, time} in SOURCE seconds), with "
+     "prefer: similar, calmer, busier, brighter, darker or duplicates. prefer:duplicates with no query or like lists "
+     "near-identical shot pairs. Returns shots with SOURCE times, best first.",
+     "input_schema": {"type": "object", "properties": {
+         "query": {"type": "string"},
+         "like": {"type": "object", "properties": {"asset_id": {"type": "string"}, "time": {"type": "number"}}},
+         "prefer": {"type": "string", "enum": ["similar", "calmer", "busier", "brighter", "darker", "duplicates"]},
+         "limit": {"type": "integer", "minimum": 1, "maximum": 20}}}},
     {"name": "look_up", "description": "Reference: 'element:<kind>' for a graphic's exact fields, 'op:<name>' for an "
      "operation's fields, 'trend:<id>' for how to edit in a trend, 'trends' for the list, 'custom' for building graphics "
      "from layers, 'reference' for the project's reference video style.",
@@ -111,13 +143,23 @@ TOOLS: list[dict] = [
                     "properties": {"type": {"type": "string", "enum": ["undo", "redo", "revert", "export"]},
                                    "version": {"type": "integer"}, "preset": {"type": "string"}}},
          "question": {"type": "object", "properties": {"text": {"type": "string"},
-                                                       "options": {"type": "array", "items": {"type": "string"}}}}},
+                                                       "options": {"type": "array", "items": {"type": "string"}}}},
+         "outline": {"type": "array", "description": "OUTLINE MODE only: 3-6 beats", "items": {
+             "type": "object", "properties": {
+                 "beat": {"type": "string", "enum": ["hook", "middle", "cta"]}, "text": {"type": "string"},
+                 "quote": {"type": "string"},
+                 "shots": {"type": "array", "items": {"type": "object", "properties": {
+                     "asset_id": {"type": "string"}, "start": {"type": "number"}, "end": {"type": "number"}}}}},
+             "required": ["beat", "text"]}},
+         "preference": {"type": "string", "description": "only when this request corrects your earlier choice"}},
          "required": ["reply"]}},
 ]
 OPEN_TOOL = {"name": "read_project", "description": "Load the project's footage index and current edit (the app does this first).",
              "input_schema": {"type": "object", "properties": {}}}
 STEP_LABELS = {"edit": "Building the edit", "read_transcript": "Reading the transcript", "find_moments": "Searching your footage", "list_shots": "Going through your shots",
-               "look_at_footage": "Watching your clips", "review_draft": "Checking the result", "look_up": "Planning the style"}
+               "look_at_footage": "Watching your clips", "review_draft": "Checking the result", "look_up": "Planning the style",
+               "find_visual": "Searching your shots"}
+OUTLINE_TOOLS = {"read_transcript", "find_moments", "list_shots", "look_at_footage", "find_visual", "look_up", "finish"}
 
 
 @dataclass
@@ -130,6 +172,7 @@ class AgentEnv:
     frames: Callable[[str, list[float]], list[tuple[float, bytes]]]
     reference: dict | None = None
     progress: Callable[[str], None] = lambda _m: None
+    visual: Callable[[], Any] | None = None  # -> the footage index with visual vectors (built on first use)
 
 
 def _image(data: bytes) -> dict:
@@ -148,8 +191,11 @@ class AgentPlanner(AnthropicPlanner):
 
     # ---- the model call
     def _create(self, messages: list[dict]) -> Any:
-        kwargs: dict = dict(model=self.model, max_tokens=self.max_tokens, system=[_text(SYSTEM + AGENT_NOTE)],
-                            tools=[*TOOLS, OPEN_TOOL], messages=messages, output_config={"effort": self.effort})
+        mode = getattr(getattr(self, "req", None), "mode", "edit")
+        note = AGENT_NOTE + {"outline": OUTLINE_NOTE, "build": BUILD_NOTE}.get(mode, "")
+        tools = [t for t in TOOLS if mode != "outline" or t["name"] in OUTLINE_TOOLS]
+        kwargs: dict = dict(model=self.model, max_tokens=self.max_tokens, system=[_text(SYSTEM + note)],
+                            tools=[*tools, OPEN_TOOL], messages=messages, output_config={"effort": self.effort})
         if self.transport is not None:
             return self.transport.create(**kwargs)
         try:
@@ -189,6 +235,8 @@ class AgentPlanner(AnthropicPlanner):
         state = json.dumps(ctx, separators=(",", ":"))
         tag = req.fence or guard.nonce()
         words = guard.clean(message, 2000)
+        if req.mode == "build":
+            words = "Build the video from my outline." + (f" {words}" if words else "")
         if req.error:
             words += f"\n\n(The app rejected your last result: {guard.clean(req.error, 300)}. Fix it.)"
         return [
@@ -199,7 +247,9 @@ class AgentPlanner(AnthropicPlanner):
             {"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": "toolu_open_project", "content": [_text(guard.fence(stable, tag))],
                  "cache_control": {"type": "ephemeral"}},
-                {"type": "tool_result", "tool_use_id": "toolu_open_edit", "content": [_text("Current edit:\n" + guard.fence(state, tag))]},
+                {"type": "tool_result", "tool_use_id": "toolu_open_edit", "content": [
+                    _text("Current edit:\n" + guard.fence(state, tag)),
+                    *([_text(guard.fence_prefs(req.taste, tag))] if req.taste else [])]},
                 _text(words)]},
         ]
 
@@ -269,8 +319,10 @@ class AgentPlanner(AnthropicPlanner):
 
     def _result(self, reply: str, data: dict | None = None) -> PlannerResult:
         d = data or {}
+        pref = guard.clean(d.get("preference"), 140) if isinstance(d.get("preference"), str) else ""
         return PlannerResult(reply=str(reply)[:600], ops=list(self.ops), action=d.get("action") or None,
-                             question=d.get("question") or None, source="claude",
+                             question=d.get("question") or None, source="claude", outline=d.get("outline") or None,
+                             preference=pref or None,
                              suggestions=[str(s)[:60] for s in (d.get("suggestions") or [])][:3])
 
     def _error(self, tool_id: str, msg: str) -> dict:
@@ -278,6 +330,19 @@ class AgentPlanner(AnthropicPlanner):
 
     def _finish(self, c: Any, results: list[dict], env: AgentEnv | None) -> PlannerResult | None:
         data = c.input if isinstance(c.input, dict) else {}
+        if self.req.mode == "outline":
+            if data.get("question"):
+                self.ops = []
+                return self._result(data.get("reply") or "", {"question": data["question"]})
+            try:
+                beats = clean_beats(data.get("outline"), self.req.index)
+            except ValueError as e:
+                results.append(self._error(c.id, f"outline mode: finish needs a valid outline ({e}). Nothing is edited "
+                                           "in this mode."))
+                return None
+            self.ops = []
+            return self._result(data.get("reply") or "Here's the plan. Edit any beat, then press Build it.",
+                                {"outline": beats, "suggestions": data.get("suggestions")})
         extra = data.get("ops") or []
         if extra and env is not None:
             try:
@@ -372,9 +437,36 @@ class AgentPlanner(AnthropicPlanner):
                                                     **({"last_step": "call finish now"} if turns_left <= 1 else {})},
                                                    separators=(",", ":"))))
             return res
+        if c.name == "find_visual":
+            return self._data(c.id, self._visual(i, env))
         if c.name == "look_up":
             return {"type": "tool_result", "tool_use_id": c.id, "content": self._doc(str(i.get("topic", "")), env)}
         raise ValueError(f"no tool {str(c.name)[:30]}")
+
+    def _visual(self, i: dict, env: AgentEnv) -> dict:
+        from ..media import embed  # noqa: PLC0415 - loads the image model only when searched
+
+        if not embed.available():
+            raise ValueError("visual search isn't available here; use find_moments and the shot descriptions")
+        if env.visual is not None:
+            fresh = env.visual()  # clips analysed before visual search existed get their vectors now
+            if fresh is not None:
+                self.req.index = fresh
+        like = i.get("like") if isinstance(i.get("like"), dict) else None
+        ref = None
+        if like and like.get("asset_id"):
+            ref = (self.req.index.get(str(like["asset_id"])).asset_id, float(like.get("time") or 0))
+        out = embed.search(self.req.index, query=guard.clean(i.get("query"), 120), like=ref,
+                           prefer=str(i.get("prefer") or "similar"), limit=int(i.get("limit") or 8))
+        plan = self._plan()
+        spans = [(seg, t0) for seg, t0 in plan.timeline()]
+        for r in out.get("results", []):
+            r["desc"] = guard.clean(r.get("desc"), 160)
+            at = next((t0 + (max(r["start"], seg.start) - seg.start) / (seg.speed or 1) for seg, t0 in spans
+                       if seg.asset_id == r["asset_id"] and seg.start < r["end"] and seg.end > r["start"]), None)
+            if at is not None:
+                r["in_edit_at"] = round(at, 2)
+        return out
 
     def _ok(self, tool_id: str, data: dict) -> dict:
         return {"type": "tool_result", "tool_use_id": tool_id, "content": json.dumps(data, separators=(",", ":"))}
@@ -525,6 +617,8 @@ def _timeline(plan: Any) -> dict:
         out["broll"] = [[o.id, o.asset_id, round(o.start, 2), round(o.duration, 2), o.layout] for o in plan.overlays]
     if plan.sfx:
         out["sounds"] = [[c.id, c.sound, round(c.start, 2)] for c in plan.sfx]
+    if plan.voiceover:
+        out["voiceover"] = [[v.id, v.voice, round(v.start, 2), v.text[:200]] for v in plan.voiceover]
     if plan.texts or plan.elements or plan.overlays:
         out["layers_format"] = "[id, kind or clip, output start, seconds]"
     return out

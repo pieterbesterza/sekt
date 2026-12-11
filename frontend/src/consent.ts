@@ -3,7 +3,7 @@
  * Google's tag (gtag.js) is only loaded after the visitor chooses "Accept" in the cookie notice ("basic" consent
  * mode): with "Essential only", or before any choice, nothing is sent to Google. The choice lives in local storage
  * and can be changed in Settings. We send two events: a sign-up, when a brand-new account accepts the terms, and a
- * purchase, when a payment PayFast confirmed shows up for the first time (each payment once, with its rand value).
+ * purchase, when a confirmed payment shows up for the first time (each payment once, with its dollar value).
  */
 import { GADS_ID, GADS_PURCHASE_LABEL, GADS_SIGNUP_LABEL } from "./config";
 
@@ -79,15 +79,15 @@ export function trackSignup(uid: string) {
   if (cookieChoice() !== "ads" || !window.gtag) return;
   window.gtag("event", "sign_up", { method: "sekt" });
   if (GADS_SIGNUP_LABEL) {
-    window.gtag("event", "conversion", { send_to: `${GADS_ID}/${GADS_SIGNUP_LABEL}`, value: 1.0, currency: "ZAR",
+    window.gtag("event", "conversion", { send_to: `${GADS_ID}/${GADS_SIGNUP_LABEL}`, value: 1.0, currency: "USD",
       transaction_id: `signup-${uid}` });
   }
 }
 
 const REPORTED = "sekt-reported-payments";
 
-/** Report payments PayFast confirmed in the last day that this browser hasn't reported yet (each one once). */
-export function trackNewPayments(payments: { id: string; amount_gross: number; mode?: string; created_at: string }[]) {
+/** Report payments confirmed in the last day that this browser hasn't reported yet (each one once). */
+export function trackNewPayments(payments: { id: string; amount_gross: number; currency?: string; mode?: string; created_at: string }[]) {
   if (cookieChoice() !== "ads" || !window.gtag || !GADS_PURCHASE_LABEL) return;
   let done: string[] = [];
   try {
@@ -97,7 +97,7 @@ export function trackNewPayments(payments: { id: string; amount_gross: number; m
   const fresh = payments.filter((p) => p.mode !== "sandbox" && !done.includes(p.id) && Date.parse(p.created_at) > dayAgo);
   for (const p of fresh) {
     window.gtag("event", "conversion", { send_to: `${GADS_ID}/${GADS_PURCHASE_LABEL}`, value: p.amount_gross,
-      currency: "ZAR", transaction_id: p.id });
+      currency: p.currency || "USD", transaction_id: p.id });
   }
   if (fresh.length) {
     try {

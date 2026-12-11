@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { api, fmtTime, uploadFile } from "../api";
+import { api, fmtBytes, fmtTime, uploadFile } from "../api";
+import { keepOriginals, shrink, wantsFast } from "../fastUpload";
 import { useApp } from "../App";
 import { saveTutorial } from "../tutorial";
 import Tutorial from "../editor/Tutorial";
@@ -10,10 +11,12 @@ import Modal from "../components/Modal";
 import { WalletChip } from "../wallet/Wallet";
 import ActivityBar from "../editor/ActivityBar";
 import Bin, { type MediaTab } from "../editor/Bin";
-import Chat from "../editor/Chat";
+import Chat, { type SmartChip } from "../editor/Chat";
+import { CompareModal, VersionTree } from "../editor/VersionTree";
 import ExportModal from "../editor/ExportModal";
 import Player, { type PlayerApi } from "../editor/Player";
 import RightsModal from "../editor/RightsModal";
+import FirstEdit from "../editor/FirstEdit";
 import StylePicker from "../editor/StylePicker";
 import Timeline from "../editor/Timeline";
 import type { Job, Msg, ProjectState } from "../editor/types";
@@ -21,8 +24,9 @@ import { HANDOFF_EVENT, takeHandoff } from "../handoff";
 import { takeDraft } from "../start";
 import { RESUME_EVENT, askNotifications, isApp, tap, type Uploadable } from "../native";
 
-export type Uploading = { key: string; name: string; progress: number; intent: "footage" | "music" | "reference"; error?: string };
-type Pending = { file: Uploadable; intent: "footage" | "music" | "reference" };
+export type Uploading = { key: string; name: string; progress: number; intent: "footage" | "music" | "reference"; error?: string;
+  stage?: "shrinking" | "uploading"; note?: string };
+type Pending = { file: Uploadable; intent: "footage" | "music" | "reference"; fast?: boolean };
 type MobileTab = "chat" | "tl" | "media";
 
 const LAYOUT = "sekt-editor-layout";
@@ -60,6 +64,8 @@ export default function Editor() {
   const dragDepth = useRef(0);
   const [showKeys, setShowKeys] = useState(false);
   const [showVersions, setShowVersions] = useState(false);
+  const [comparing, setComparing] = useState<[number, number] | null>(null);
+  const [chips, setChips] = useState<SmartChip[]>([]);
   const [brand, setBrand] = useState<{ color: string | null; logo: string | null } | null>(null);
   const [dialog, confirm] = useConfirm();
   const files = useRef<Map<string, Pending>>(new Map()); // kept so a failed upload can be retried
@@ -121,7 +127,7 @@ export default function Editor() {
     };
   }, [id, load]);
 
-  const send = async (message: string) => {
+  const send = async (message: string, opts?: { outline?: boolean }) => {
     tap();
     if (!message.trim() || thinking) return;
     const temp: Msg = { id: "tmp" + Date.now(), role: "user", text: message, data: { scope_asset_id: scope }, created_at: new Date().toISOString() };
@@ -129,13 +135,30 @@ export default function Editor() {
     setThinking(true);
     try {
       // where the user is looking, so "here" and "this clip" mean something to the AI
-      await api(`/api/projects/${id}/chat`, { body: { message, scope_asset_id: scope, playhead: scope ? null : Math.max(0, playhead), selected } });
+      await api(`/api/projects/${id}/chat`, { body: { message, scope_asset_id: scope, playhead: scope ? null : Math.max(0, playhead), selected, ...opts } });
       await load();
       if (me?.credits) reloadMe(); // the balance may have changed
     } catch (e: any) {
       toast(e.message, "error");
     } finally {
       setPending([]);
+      setThinking(false);
+    }
+  };
+
+  /** "Build it" on a story outline: cuts the video to the (possibly edited) beats. Included in the outline's credit. */
+  const build = async (mid: string, beats: object[]) => {
+    if (thinking) return;
+    tap();
+    setThinking(true);
+    try {
+      await api(`/api/projects/${id}/outline/${mid}/build`, { body: { beats } });
+      await load();
+      if (me?.credits) reloadMe();
+    } catch (e: any) {
+      toast(e.message, "error");
+      load();
+    } finally {
       setThinking(false);
     }
   };
@@ -198,16 +221,24 @@ export default function Editor() {
     }
   };
 
-  // A style chosen when the project was created is applied as soon as the footage is ready
-  const autoStyled = useRef(false);
+  // When the first footage is ready, ask what to make (nothing is edited until they say so). Asked once per project.
+  const [asking, setAsking] = useState(false);
+  const askedKey = `sekt-first-edit-${id}`;
+  const asked = useRef(false);
   useEffect(() => {
-    if (!st || autoStyled.current || !st.project.style || st.current_version) return;
+    // an outline is a reply without a version yet, so a started chat also counts as "already asked"
+    if (!st || asked.current || st.current_version || st.messages?.length || thinking || me?.settings?.tutorial === "active") return;
     const media = st.assets.filter((a) => a.kind !== "audio");
     if (!media.length || media.some((a) => a.status !== "ready" && a.status !== "failed")) return;
     if (!media.some((a) => a.status === "ready")) return;
-    autoStyled.current = true;
-    applyStyle(st.project.style);
+    asked.current = true;
+    try { if (localStorage.getItem(askedKey)) return; } catch { /* private window: ask */ }
+    setAsking(true);
   }); // eslint-disable-line react-hooks/exhaustive-deps
+  const doneAsking = () => {
+    setAsking(false);
+    try { localStorage.setItem(askedKey, "1"); } catch { /* ignore */ }
+  };
 
   // a track uploaded from the Music tab goes into the edit as soon as it's analysed (and there's an edit)
   useEffect(() => {
@@ -278,8 +309,17 @@ export default function Editor() {
     const worker = async () => {
       while (next < queue.length) {
         const { key, p } = queue[next++];
+        const patch = (d: Partial<Uploading>) => setUploads((u) => u.map((x) => (x.key === key ? { ...x, ...d } : x)));
         try {
-          const r = await uploadFile(id, p.file, (f) => setUploads((u) => u.map((x) => (x.key === key ? { ...x, progress: f } : x))), p.intent === "reference" ? "reference" : "footage");
+          // Fast upload: big clips become 1080p H.264 in the browser first (Pro can keep 4K originals)
+          if (p.intent === "footage" && !p.fast && wantsFast(p.file, me?.plan === "pro" && keepOriginals())) {
+            patch({ stage: "shrinking", progress: 0 });
+            const res = await shrink(p.file as File, (f) => patch({ progress: f }));
+            p.fast = true; // a retry sends the same (already shrunk) file
+            if (res.shrunk) p.file = res.file;
+            patch({ stage: "uploading", progress: 0, note: res.shrunk ? `Fast upload: ${fmtBytes((res.file as File).size)} instead of the original` : undefined });
+          }
+          const r = await uploadFile(id, p.file, (f) => patch({ progress: f, stage: "uploading" }), p.intent === "reference" ? "reference" : "footage");
           if (p.intent === "music" && r?.asset?.id) { autoUse.current.add(r.asset.id); saveAuto(); }
           files.current.delete(key);
           setUploads((u) => u.filter((x) => x.key !== key));
@@ -344,7 +384,14 @@ export default function Editor() {
   }, [st?.project.name]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const cur = st?.versions.find((v) => v.number === st.current_version);
-  const undoTo = cur?.parent || 0;
+  const undoTo = cur && st?.versions.some((v) => v.number === cur.parent) ? cur.parent : 0; // Free trims old versions
+  useEffect(() => { // chips under the chat box follow the edit and the selected clip
+    if (!st?.current_version) { setChips([]); return; }
+    let gone = false;
+    api<{ chips: SmartChip[] }>(`/api/projects/${id}/suggestions${selected ? `?selected=${encodeURIComponent(selected)}` : ""}`)
+      .then((r) => { if (!gone) setChips(r.chips); }).catch(() => {});
+    return () => { gone = true; };
+  }, [id, st?.current_version, selected]); // eslint-disable-line react-hooks/exhaustive-deps
   const redoTo = st ? st.versions.filter((v) => v.parent === st.current_version).sort((a, b) => b.number - a.number)[0]?.number ?? 0 : 0;
   const seek = useCallback((t: number) => player.current?.seek(t), []);
   const openMusic = () => { setLayout((l) => ({ ...l, mediaOpen: true })); setMediaTab("music"); setMTab("media"); };
@@ -428,7 +475,6 @@ export default function Editor() {
   const exportJobs = jobs.filter((j) => j.kind === "export");
 
   if (!st) return <div style={{ height: "100%", display: "grid", placeItems: "center" }}><span className="spinner" /></div>;
-  const versionsDesc = [...st.versions].sort((a, b) => b.number - a.number);
 
   return (
     <div className={`editor ${layout.mediaOpen ? "" : "media-closed"} ${isApp ? "app-editor" : ""}`} data-m={mTab}
@@ -454,18 +500,10 @@ export default function Editor() {
             {showVersions && (
               <>
                 <div style={{ position: "fixed", inset: 0, zIndex: 39 }} onClick={() => setShowVersions(false)} />
-                <div className="menu" role="menu" aria-label="Versions">
-                  <div className="tiny faint" style={{ padding: "4px 10px 6px" }}>Every change is a version. Pick one to go back to it.</div>
-                  {versionsDesc.map((v) => (
-                    <button key={v.number} role="menuitem" className={`menu-item ${v.number === st.current_version ? "on" : ""}`} onClick={() => activate(v.number)}>
-                      <span className="vn">v{v.number}</span>
-                      <span className="grow">
-                        <span className="vt" style={{ display: "block" }}>{v.prompt || v.summary[0] || "Edit"}</span>
-                        <span className="vs tc">{fmtTime(v.duration)} · {v.aspect} · {new Date(v.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
-                      </span>
-                      {v.number === st.current_version && <Icon name="check" size={14} />}
-                    </button>
-                  ))}
+                <div className="menu vtree-menu" aria-label="Versions">
+                  <VersionTree st={st} pid={id!} onActivate={activate} onChanged={load}
+                    onCompare={(x, y) => { setShowVersions(false); setComparing([x, y]); }}
+                    freeLimit={st.limits?.versions_kept ?? null} />
                 </div>
               </>
             )}
@@ -484,7 +522,9 @@ export default function Editor() {
       </header>
 
       <Chat messages={messages} thinking={thinking} onSend={send} onStyle={applyStyle} onTrend={applyTrend} st={st} scope={scope} setScope={setScope}
-        onActivate={activate} jobs={jobs} playhead={playhead} onSeek={seek} onEdit={edit} brand={brand} inputRef={chatInput} onChooseStyle={() => setChoosing(true)} initialDraft={draft0} />
+        onActivate={activate} jobs={jobs} playhead={playhead} onSeek={seek} onEdit={edit} brand={brand} inputRef={chatInput} onChooseStyle={() => setChoosing(true)} initialDraft={asking ? "" : draft0}
+        onBuild={build} onReload={load} smart={chips} />
+      {comparing && <CompareModal st={st} pid={id!} a={comparing[0]} b={comparing[1]} onClose={() => setComparing(null)} onReload={load} />}
 
       <Player st={st} previewJob={previewJob} apiRef={player} onTime={setPlayhead} busy={editing || thinking}
         scopeAsset={scope ? st.assets.find((a) => a.id === scope) ?? null : null} onFiles={(f) => addFiles(f, "footage")} onEdit={edit}
@@ -497,6 +537,7 @@ export default function Editor() {
       </nav>
 
       <Bin onLink={studyLink} onChooseStyle={() => setChoosing(true)} st={st} jobs={jobs} uploads={uploads} scope={scope} setScope={setScope} tab={mediaTab} setTab={setMediaTab} busy={editing || thinking}
+        onAsk={(m) => { setMTab("chat"); send(m); }}
         onFiles={addFiles} onRetry={retryUpload} onDismiss={dismissUpload} onEdit={edit}
         onDelete={async (aid) => {
           const a = st.assets.find((x) => x.id === aid);
@@ -523,6 +564,10 @@ export default function Editor() {
         onCancel={() => setPendingFiles(null)} onConfirm={() => startUploads(pendingFiles)} />}
       {dragging && <div className="drop-overlay"><div><Icon name="upload" size={30} /><b>Drop to upload</b><span className="small muted">Videos and photos go to Footage, songs to Music</span></div></div>}
       {choosing && styleView && <StylePicker view={styleView} st={st} busy={thinking || editing} onSave={saveStyle} onClose={() => setChoosing(false)} />}
+      {asking && <FirstEdit styleId={st.project.style} draft={draft0} sample={st.project.sample}
+        onStyle={(s) => { doneAsking(); setDraft0(""); setMTab("chat"); applyStyle(s); }}
+        onSend={(m) => { doneAsking(); setDraft0(""); setMTab("chat"); send(m); }}
+        onSkip={doneAsking} />}
       {showKeys && <KeysModal onClose={() => setShowKeys(false)} />}
       {dialog}
       {showExport && <ExportModal st={st} jobs={exportJobs} onClose={() => setShowExport(false)} onChange={load} />}

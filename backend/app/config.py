@@ -18,8 +18,8 @@ if os.environ.get("SEKT_AUTH") == "test" and os.environ.get("SEKT_BACKEND") == "
     raise RuntimeError("SEKT_AUTH=test is not allowed with SEKT_BACKEND=gcp")
 
 # Bump these when the legal text changes; users are asked to accept again.
-TERMS_VERSION = "2026-10-27"
-PRIVACY_VERSION = "2026-10-27b"
+TERMS_VERSION = "2026-11-23"
+PRIVACY_VERSION = "2026-11-23"
 
 
 def _env(name: str, default: str = "") -> str:
@@ -56,6 +56,11 @@ class Settings:
         "SEKT_ORIGINS", "http://127.0.0.1:5077,http://localhost:5077,http://localhost:5078").split(",") if o])
     ffmpeg: str = field(default_factory=lambda: _find_tool("ffmpeg"))
     ffprobe: str = field(default_factory=lambda: _find_tool("ffprobe"))
+    # AI voiceover: "google" (Cloud Text-to-Speech) or "fake" (a tone of the right length, for local work and tests)
+    # Staging copy (deploy/deploy.sh with STAGING=1): its own Firestore collections (stg_...), its own bucket,
+    # Dodo's test mode only. Never set on the live site.
+    staging: bool = _env("SEKT_STAGING", "0") == "1"
+    tts: str = _env("SEKT_TTS", "google" if _env("SEKT_BACKEND", "local") == "gcp" else "fake")
 
     # Secrets: env on Cloud Run (from Secret Manager), generated files under .private/ locally
     app_secret: str = field(default_factory=lambda: _env("SEKT_APP_SECRET") or _local_secret(
@@ -67,12 +72,14 @@ class Settings:
     bucket: str = _env("SEKT_BUCKET", "sekt-ai.firebasestorage.app")
     media_mount: str = _env("SEKT_MEDIA_MOUNT", "/mnt/media")
     tasks_queue: str = _env("SEKT_TASKS_QUEUE", "sekt-jobs")
+    # the free lane (free-plan exports): a second queue limited to one dispatch at a time; empty = one queue for all
+    tasks_queue_free: str = _env("SEKT_TASKS_QUEUE_FREE", "")
     worker_url: str = _env("SEKT_WORKER_URL", "")
     service_account: str = _env("SEKT_SERVICE_ACCOUNT", "")
     admin_emails: list[str] = field(default_factory=lambda: [e.strip().lower() for e in _env(
         "SEKT_ADMIN_EMAILS", "admin@example.com").split(",") if e.strip()])
 
-    # Beta limits (keep the free tier free and stop one user hogging the machine)
+    # Free-plan limits (keep the free tier free and stop one user hogging the machine)
     max_upload_bytes: int = int(_env("SEKT_MAX_UPLOAD_MB", "1024")) * 1024 * 1024
     max_asset_seconds: float = float(_env("SEKT_MAX_ASSET_MIN", "20")) * 60
     max_user_storage_bytes: int = int(float(_env("SEKT_MAX_USER_GB", "1")) * 1024**3)
@@ -93,8 +100,13 @@ class Settings:
     signup_credits: int = int(_env("SEKT_SIGNUP_CREDITS", "5"))
     signup_grants_per_day: int = int(_env("SEKT_SIGNUP_GRANTS_PER_DAY", "100"))
     signup_grants_per_ip_per_day: int = int(_env("SEKT_SIGNUP_GRANTS_PER_IP", "2"))
+    # SEKT Advent (advent.py): the theme and calendar start on 1 December. Set a day of November (e.g. 20) to show a
+    # countdown before that; 0 means no countdown. Credit gifts per door per day.
+    holiday_from_day: int = int(_env("SEKT_HOLIDAY_FROM_DAY", "0"))
+    advent_grants_per_day: int = int(_env("SEKT_ADVENT_GRANTS_PER_DAY", "1000"))
     free_ai_daily_budget_usd: float = float(_env("SEKT_FREE_AI_DAILY_BUDGET", "0.5"))
     ai_daily_budget_usd: float = float(_env("SEKT_AI_DAILY_BUDGET", "3"))  # paid pool
+    zar_per_usd: float = float(_env("SEKT_ZAR_PER_USD", "18.5"))  # admin metrics: old PayFast payments were in rand
     planner: str = _env("SEKT_PLANNER", "claude_cli" if _env("SEKT_BACKEND", "local") == "local" else "credits")
     planner_model: str = _env("SEKT_PLANNER_MODEL", "sonnet")  # for the local claude CLI only
     default_model: str = _env("SEKT_DEFAULT_MODEL", "claude-sonnet-5-5")
@@ -110,9 +122,24 @@ class Settings:
     smtp_user: str = _env("SEKT_SMTP_USER", "resend")
     smtp_password: str = _env("SEKT_SMTP_PASSWORD")
     mail_from: str = _env("SEKT_MAIL_FROM", "SEKT <no-reply@sektvideo.com>")
+    # Lifecycle emails (lifecycle.py). Resend's free tier is 3,000 emails a month (100 a day): this cap leaves room
+    # for verification codes. The site URL is where email links go (the staging copy sets its own).
+    lifecycle_daily_cap: int = int(_env("SEKT_LIFECYCLE_DAILY_CAP", "70"))
+    site_url: str = _env("SEKT_SITE_URL", "https://sektvideo.com")
+    # Free tools (api/tools.py): runs a day across everyone. About 1.5 worker-minutes each (60 s at 720p), so 12 a
+    # day stays inside the Cloud Run free tier alongside normal use. Raise it once paid infrastructure is approved.
+    tool_runs_per_day: int = int(_env("SEKT_TOOL_RUNS_PER_DAY", "12"))
+    # Publishing (publishing.py): each platform switches on when its developer app's credentials are set.
+    youtube_client_id: str = _env("SEKT_YOUTUBE_CLIENT_ID")
+    youtube_client_secret: str = _env("SEKT_YOUTUBE_CLIENT_SECRET")
+    instagram_app_id: str = _env("SEKT_INSTAGRAM_APP_ID")
+    instagram_app_secret: str = _env("SEKT_INSTAGRAM_APP_SECRET")
+    tiktok_client_key: str = _env("SEKT_TIKTOK_CLIENT_KEY")
+    tiktok_client_secret: str = _env("SEKT_TIKTOK_CLIENT_SECRET")
+    tiktok_audited: bool = _env("SEKT_TIKTOK_AUDITED", "0") == "1"  # until TikTok's audit, posts are private only
 
-    # Paid plans are listed on /pricing but can't be bought until this is switched on (admins can always test in
-    # the PayFast sandbox)
+    # Paid plans are listed on /pricing but can't be bought until this is switched on (admins and testers can
+    # always check out, which on staging means Dodo's test mode)
     billing_enabled: bool = _env("SEKT_BILLING", "0") == "1"
     # Google Play Billing in the Android app (api/play.py): on once the products exist in Play Console. The RTDN key
     # is the secret in the Pub/Sub push URL that tells us about renewals, cancellations and refunds.
@@ -121,12 +148,12 @@ class Settings:
     play_rtdn_key: str = _env("SEKT_PLAY_RTDN_KEY", "")
     billing_testers: list[str] = field(default_factory=lambda: [e.strip().lower() for e in _env(
         "SEKT_BILLING_TESTERS", "tester@example.com").split(",") if e.strip()])  # may check out before launch
-    public_api: str = _env("SEKT_PUBLIC_API", "http://127.0.0.1:5077")  # where PayFast posts payment notifications
-    payfast_mode: str = _env("SEKT_PAYFAST", "sandbox")  # sandbox | live
-    # Live values come from Secret Manager; the defaults are PayFast's public sandbox merchant
-    payfast_merchant_id: str = _env("SEKT_PAYFAST_MERCHANT_ID", "10000100")
-    payfast_merchant_key: str = _env("SEKT_PAYFAST_MERCHANT_KEY", "46f0cd694581a")
-    payfast_passphrase: str = _env("SEKT_PAYFAST_PASSPHRASE", "jt7NOE43FZPn")
+    public_api: str = _env("SEKT_PUBLIC_API", "http://127.0.0.1:5077")  # this API's public URL
+    # Dodo Payments (dodo.py), the merchant of record. pay_mode "sandbox" is Dodo's test mode. Keys come from Secret
+    # Manager (dodo-api-key / dodo-webhook-secret for live, dodo-test-* for staging).
+    pay_mode: str = _env("SEKT_PAY_MODE", "sandbox")  # sandbox | live
+    dodo_api_key: str = _env("SEKT_DODO_API_KEY")
+    dodo_webhook_secret: str = _env("SEKT_DODO_WEBHOOK_SECRET")
 
     ffmpeg_timeout: int = int(_env("SEKT_FFMPEG_TIMEOUT", "3000"))
     auth_mode: str = _env("SEKT_AUTH", "firebase")  # firebase | test
@@ -134,6 +161,8 @@ class Settings:
     def __post_init__(self) -> None:
         self.data_dir = Path(self.data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        if self.staging and self.pay_mode != "sandbox":
+            raise RuntimeError("SEKT_STAGING only runs with Dodo's test mode")
 
     @property
     def verify_mode(self) -> str:

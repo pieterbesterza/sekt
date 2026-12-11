@@ -27,6 +27,7 @@ class Storage(Protocol):
     def local_path(self, key: str) -> Path: ...
     def write_stream(self, key: str, stream: BinaryIO, max_bytes: int) -> int: ...
     def exists(self, key: str) -> bool: ...
+    def copy(self, src: str, dst: str) -> bool: ...
     def size(self, key: str) -> int: ...
     def delete_prefix(self, prefix: str) -> None: ...
     def usage(self, prefix: str) -> int: ...
@@ -72,6 +73,14 @@ class LocalStorage:
 
     def exists(self, key: str) -> bool:
         return bool(key) and self._resolve(key).exists()
+
+    def copy(self, src: str, dst: str) -> bool:
+        """Copy one file. False when the source doesn't exist."""
+        s = self._resolve(src)
+        if not s.is_file():
+            return False
+        shutil.copyfile(s, self.local_path(dst))
+        return True
 
     def size(self, key: str) -> int:
         p = self._resolve(key)
@@ -132,12 +141,21 @@ class GCSStorage(LocalStorage):
             raise ValueError("refusing to delete bucket root")
         blobs = list(self.client.list_blobs(self.bucket, prefix=prefix.rstrip("/") + "/"))
         single = self.bucket.blob(prefix)
-        if single.exists():
+        if not prefix.endswith("/") and single.exists():
             blobs.append(single)
+        blobs = list({b.name: b for b in blobs}.values())  # the same object twice in one batch is a 404
         for i in range(0, len(blobs), 100):
-            with self.client.batch():
+            with self.client.batch(raise_exception=False):  # already gone (another worker, a lifecycle rule) is fine
                 for b in blobs[i:i + 100]:
                     b.delete()
+
+    def copy(self, src: str, dst: str) -> bool:
+        """Server-side copy (no download through the mount)."""
+        blob = self.bucket.blob(src)
+        if not blob.exists():
+            return False
+        self.bucket.copy_blob(blob, self.bucket, dst)
+        return True
 
     def usage(self, prefix: str) -> int:
         return sum(b.size or 0 for b in self.client.list_blobs(self.bucket, prefix=prefix.rstrip("/") + "/"))
@@ -195,6 +213,13 @@ def asset_prefix(uid: str, asset_id: str) -> str:
 
 
 ORIGINAL_PREFIXES = ("originals", "originals-30d")  # bucket lifecycle rules delete these after 7 and 30 days
+# chunks of long exports, kept so a re-export only renders what changed (render/chunks.py). Not counted as the user's
+# storage; a bucket lifecycle rule deletes them after 7 days, and deleting a project or account deletes them at once
+CACHE_PREFIX = "render-cache"
+
+
+def chunk_prefix(uid: str, project_id: str) -> str:
+    return f"{CACHE_PREFIX}/{uid}/{project_id}"
 
 
 # Extensions an upload may keep on disk. Anything else is stored as .bin: ffmpeg picks some demuxers by extension

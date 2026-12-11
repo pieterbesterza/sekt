@@ -134,6 +134,8 @@ def apply_subscription(token: str, uid: str | None = None) -> dict:
                                              f"({'yearly' if period == 'year' else 'monthly'}, Google Play)",
                                              "created_at": now_iso()})
         audit(owner["id"], "billing.play_payment", {"plan": product, "order": order})
+        from .referrals import on_paid
+        on_paid(owner["id"], f"play_{order}", sid, "play", product)
     if status == "active" and expires:
         db().update(USERS, owner["id"], {"plan": product, "plan_until": (expires + GRACE).isoformat(),
                                          "subscription_id": sid})
@@ -254,4 +256,6 @@ def _voided(v: dict) -> None:
         if u and u.get("subscription_id") == pid:
             db().update(USERS, sub["uid"], {"plan_until": now_iso()})
         audit(sub["uid"], "billing.play_refund", {"plan": sub.get("plan")})
+        from .referrals import void_for_subscription
+        void_for_subscription(pid)
 

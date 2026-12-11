@@ -80,7 +80,9 @@ class Segment(Strict):
 
 class Reframe(Strict):
     aspect: Aspect = "source"
-    mode: Literal["subject", "center", "fit"] = "subject"
+    mode: Literal["subject", "center", "fit", "manual"] = "subject"
+    x: float | None = Field(None, ge=0, le=1)  # manual: where the crop is centred in the source (0..1)
+    y: float | None = Field(None, ge=0, le=1)
 
 
 class Captions(Strict):
@@ -213,6 +215,24 @@ class SfxCue(Strict):
     volume: float = Field(0.8, ge=0, le=2)
 
 
+VOICES = ("aria", "nova", "leo", "max")  # SEKT's narrators; app/tts.py maps them to real voices
+
+
+class VoiceLine(Strict):
+    """A line of AI voiceover (paid plans). The audio is made when the edit is saved (app/tts.py)."""
+    id: str
+    text: str = Field(min_length=1, max_length=600)
+    voice: Literal["aria", "nova", "leo", "max"] = "aria"
+    start: float = Field(0.0, ge=0)
+    anchor: Literal["time", "segment"] = "time"
+    ref: str | None = None  # the clip it's tied to
+    offset: float = Field(0.0, ge=-5, le=600)
+    volume: float = Field(1.0, ge=0, le=2)
+    audio: str = ""  # storage key of the spoken line, set by app/tts.py
+    duration: float = Field(0.0, ge=0)
+    duck: bool = True  # lower the clips' own sound while the narrator talks
+
+
 class Finish(Strict):
     """Touches over the whole picture."""
     grain: float = Field(0.0, ge=0, le=1)
@@ -269,6 +289,7 @@ class EditPlan(Strict):
     elements: list[Element] = Field(default_factory=list)
     overlays: list[Overlay] = Field(default_factory=list)
     sfx: list[SfxCue] = Field(default_factory=list)
+    voiceover: list[VoiceLine] = Field(default_factory=list)
     finish: Finish = Field(default_factory=Finish)
     music: Music = Field(default_factory=Music)
     color: Color = Field(default_factory=Color)
@@ -286,7 +307,7 @@ class EditPlan(Strict):
         if len(ids) != len(set(ids)):
             raise ValueError("segment ids must be unique")
         tids = [t.id for t in self.texts] + [e.id for e in self.elements] + [o.id for o in self.overlays] \
-            + [c.id for c in self.sfx]
+            + [c.id for c in self.sfx] + [v.id for v in self.voiceover]
         if len(tids) != len(set(tids)):
             raise ValueError("text ids must be unique")
         return self

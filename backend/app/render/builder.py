@@ -47,6 +47,16 @@ class RenderSpec:
     elements: list[tuple[float, int, int, Path]] = field(default_factory=list)
     overlay_masks: dict[str, Path] = field(default_factory=dict)  # overlay id -> rounded-corner mask
     sfx: list[tuple[float, Path, float]] = field(default_factory=list)  # (start, sound file, volume)
+    voice: list[tuple[float, Path, float, bool]] = field(default_factory=list)  # (start, spoken line, volume, duck)
+    # encoder options (exports, plan-gated in api/editor.py): H.264 or HEVC, "High quality" = CRF 16 + slower preset
+    codec: str = "h264"
+    hq: bool = False
+    # chunked exports (render/chunks.py): render only segments [lo, hi) as picture-only, starting at output frame
+    # `frame0` of the whole video, `frames` long; the clips' joined sound goes to `audio_out` for the final mix
+    seg_range: tuple[int, int] | None = None
+    frame0: int = 0
+    frames: int = 0
+    audio_out: Path | None = None
 
 
 @dataclass
@@ -65,6 +75,15 @@ def output_dims(plan: EditPlan, index: FootageIndex, short_side: int, aspect_ove
         p = plan.model_copy(deep=True)
         p.reframe.aspect = aspect_override  # type: ignore[assignment]
     return output_size(p.output_aspect(src_aspect), short_side)
+
+
+def crop_center(plan: EditPlan, index: FootageIndex, seg: Segment) -> tuple[float, float]:
+    """Where the crop is centred: the hand-placed spot (reframe mode "manual"), else the subject."""
+    fx, fy = subject_center(index, seg)
+    if plan.reframe.mode == "manual":
+        fx = plan.reframe.x if plan.reframe.x is not None else fx
+        fy = plan.reframe.y if plan.reframe.y is not None else fy
+    return fx, fy
 
 
 def subject_center(index: FootageIndex, seg: Segment) -> tuple[float, float]:
@@ -288,6 +307,24 @@ def overlay_geometry(ov: Overlay, W: int, H: int) -> tuple[int, int, int, int]:
     return x, y, w, h
 
 
+def video_encoder(spec: RenderSpec, W: int, H: int) -> list[str]:
+    """Encoder arguments. Exports: CRF with a bitrate cap (YouTube recommends ~8-12 Mbps for 1080p30 and re-encodes
+    anyway); the cap scales with 4K, 60 fps and High quality. HEVC gets the hvc1 tag so Apple devices play it."""
+    fps = spec.fps
+    if spec.quality != "export":
+        return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "27", "-g", str(fps)]
+    big = W * H > 1920 * 1088 * 1.5
+    rate = (40 if big else 12) * (1.5 if fps > 30 else 1) * (1.6 if spec.hq else 1)
+    cap = ["-maxrate", f"{rate:.0f}M", "-bufsize", f"{rate * 2:.0f}M"]
+    preset = "slow" if spec.hq else "medium"
+    if spec.codec == "hevc":  # x265 is a step slower than x264 at the same name: slow would double the render
+        preset = "medium" if spec.hq else "fast"
+        return ["-c:v", "libx265", "-preset", preset, "-crf", "18" if spec.hq else "22", *cap, "-tag:v", "hvc1",
+                "-x265-params", f"keyint={fps * 2}:min-keyint={fps}:bframes=3:log-level=error"]
+    return ["-c:v", "libx264", "-preset", preset, "-crf", "16" if spec.hq else "19", *cap, "-profile:v", "high",
+            "-g", str(fps * 2), "-bf", "2"]
+
+
 def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec: RenderSpec,
           out_path: Path) -> BuiltCommand:
     if not plan.segments:
@@ -297,9 +334,14 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
     fps = spec.fps
     args: list[str] = []
     graph: list[str] = []
-    n = len(plan.segments)
+    chunk = spec.seg_range is not None
+    lo, hi = spec.seg_range or (0, len(plan.segments))
+    segs = plan.segments[lo:hi]
+    n = len(segs)
+    if chunk and (spec.music_path is not None or spec.voice or spec.sfx):
+        raise ValueError("a chunk is picture only: music, voice and sound effects are mixed in the final pass")
 
-    for i, seg in enumerate(plan.segments):
+    for i, seg in enumerate(segs):
         src = spec.prerendered.get(seg.id) or sources[seg.asset_id]
         if seg.id in spec.prerendered:
             args += ["-threads", "2", "-i", str(src.path)]
@@ -311,7 +353,7 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
             # capped decoder threads: one decoder per segment, so the default (one per core each) oversubscribes
             args += ["-threads", "2", "-ss", f"{seg.start:.3f}", "-t", f"{seg.src_duration:.3f}", "-i", str(src.path)]
 
-    for i, seg in enumerate(plan.segments):
+    for i, seg in enumerate(segs):
         dur = seg.duration
         if seg.id in spec.prerendered:
             # already WxH at the output frame rate, speed and volume applied: just line it up
@@ -334,14 +376,17 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
             graph.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={dur:.3f},{FMT_A}[a{i}]")
 
     total = plan.total_duration()
-    cuts = [plan.cut_into(i) for i in range(n)]
+    # cuts come from the whole plan (the overlap depends on every clip), a chunk always starts on a hard cut
+    cuts = [("cut", 0.0) if i == lo else plan.cut_into(i) for i in range(lo, hi)]
+    t0 = spec.frame0 / fps if chunk else 0.0  # where this picture starts on the whole video's timeline
+    span = (sum(s.duration for s in segs) - sum(ov for _k, ov in cuts)) if chunk else total
     if n == 1:
         graph.append("[v0]null[vj]")
         graph.append("[a0]anull[aj]")
     elif all(ov <= 0 for _k, ov in cuts):
         graph.append("".join(f"[v{i}][a{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=1[vj][aj]")
     else:
-        prev_v, prev_a, length = "v0", "a0", plan.segments[0].duration
+        prev_v, prev_a, length = "v0", "a0", segs[0].duration
         for i in range(1, n):
             kind, ov = cuts[i]
             out_v, out_a = ("vj", "aj") if i == n - 1 else (f"xv{i}", f"xa{i}")
@@ -352,11 +397,15 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
                 graph.append(f"[{prev_v}][v{i}]xfade=transition={XFADE[kind]}:duration={ov:.3f}:"
                              f"offset={length - ov:.3f}[{out_v}]")
                 graph.append(f"[{prev_a}][a{i}]acrossfade=d={ov:.3f}:c1=tri:c2=tri[{out_a}]")
-            length += plan.segments[i].duration - ov
+            length += segs[i].duration - ov
             prev_v, prev_a = out_v, out_a
 
     # ---- video finishing: b-roll layers, colour, graphics, captions/titles, gentle fade out
-    finish = [f"fade=t=out:st={max(0.0, total - 0.4):.3f}:d=0.4", "format=yuv420p"]
+    fade_at = max(0.0, total - 0.4) - t0
+    finish = [f"fade=t=out:st={fade_at:.3f}:d=0.4"] if fade_at < span else []
+    if chunk:  # exactly `frames` frames, so the joined chunks stay on the whole video's frame grid
+        finish += ["tpad=stop_mode=clone:stop_duration=1", f"trim=end_frame={spec.frames}"]
+    finish.append("format=yuv420p")
     wm = plan.watermark
     # overlays after the music input, in this order: the user's logo, then the SEKT badge
     next_input = n + (1 if spec.music_path is not None else 0)
@@ -368,9 +417,12 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
     tail_args: list[str] = []  # inputs after the logo and badge: b-roll, its masks, graphics, sound effects
     extra_audio: list[str] = []
     cur = "vj"
+    if chunk:  # graphics, b-roll and captions are timed on the whole video: line the picture up with them
+        graph.append(f"[vj]setpts=PTS+{t0:.6f}/TB[vjt]")
+        cur = "vjt"
     for k, ov in enumerate(plan.overlays):
         src = sources.get(ov.asset_id)
-        if src is None or ov.start >= total:
+        if src is None or ov.start >= t0 + span or ov.start + ov.duration <= t0:
             continue
         x, y, w, h = overlay_geometry(ov, W, H)
         inp, next_input = next_input, next_input + 1
@@ -405,7 +457,7 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
                      f"setpts=PTS+{ov.start:.3f}/TB[oo{k}]")
         graph.append(f"[{cur}][oo{k}]overlay={x}:{y}:eof_action=pass[ol{k}]")
         cur = f"ol{k}"
-        if ov.volume > 0 and src.has_audio:
+        if ov.volume > 0 and src.has_audio and not chunk:
             ms = int(ov.start * 1000)
             graph.append(f"[{inp}:a]asetpts=PTS-STARTPTS,{FMT_A},volume={ov.volume:.3f},"
                          f"atrim=duration={ov.duration:.3f},adelay={ms}|{ms}[oa{k}]")
@@ -428,6 +480,9 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
         fonts = f":fontsdir='{spec.fonts_dir}'" if spec.fonts_dir else ""
         graph.append(f"[{cur}]ass=filename='{spec.ass_path}'{fonts}[vtx]")
         cur = "vtx"
+    if chunk:  # back to the chunk's own clock: the logo and badge are still images looping from 0
+        graph.append(f"[{cur}]setpts=PTS-STARTPTS[vrel]")
+        cur = "vrel"
     if logo_input is None and badge_input is None:
         graph.append(f"[{cur}]" + ",".join(finish) + "[vout]")
     else:
@@ -451,27 +506,88 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
             cur = "vbadge"
         graph.append(f"[{cur}]" + ",".join(finish) + "[vout]")
 
-    # ---- audio finishing: cleanup, music with ducking, loudness
+    if chunk:
+        # the clips' own sound only, exactly as long as this stretch of the edit: the final pass mixes the rest
+        graph.append(f"[aj]{FMT_A},apad,atrim=duration={span:.6f}[aout]")
+        if logo_input is not None:
+            args += ["-loop", "1", "-i", str(spec.logo_path)]
+        if badge_input is not None:
+            args += ["-loop", "1", "-i", str(spec.badge_path)]
+        args += tail_args
+        if spec.audio_out is None:
+            raise ValueError("a chunk needs audio_out")
+        args += ["-filter_complex", ";".join(graph), "-map", "[vout]", *video_encoder(spec, W, H),
+                 "-pix_fmt", "yuv420p", "-r", str(fps), "-frames:v", str(spec.frames), "-an", str(out_path),
+                 "-map", "[aout]", "-c:a", "pcm_s16le", "-ar", "48000", str(spec.audio_out)]
+        return BuiltCommand(args=args, duration=spec.frames / fps, width=W, height=H)
+
+    has_sound = spec.music_path is not None or bool(extra_audio) or bool(spec.voice) or any(
+        (spec.prerendered.get(s.id) or sources[s.asset_id]).has_audio and not s.muted and s.volume > 0 for s in plan.segments
+        if (spec.prerendered.get(s.id) or sources[s.asset_id]).kind == "video")
+    next_input = mix_audio(plan, spec, args, graph, tail_args, n, next_input, total, extra_audio, has_sound)
+
+    venc = video_encoder(spec, W, H)
+    aenc = ["-c:a", "aac", "-b:a", "192k" if spec.quality == "export" else "128k"]
+    if logo_input is not None:  # after the music input, matching the indexes used in the graph
+        args += ["-loop", "1", "-i", str(spec.logo_path)]
+    if badge_input is not None:
+        args += ["-loop", "1", "-i", str(spec.badge_path)]
+    args += tail_args
+    args += ["-filter_complex", ";".join(graph), "-map", "[vout]", "-map", "[aout]", *venc,
+             "-pix_fmt", "yuv420p", "-r", str(fps), *aenc, "-ar", "48000", "-t", f"{total:.3f}",
+             "-movflags", "+faststart", str(out_path)]
+    return BuiltCommand(args=args, duration=total, width=W, height=H)
+
+
+
+def mix_audio(plan: EditPlan, spec: RenderSpec, args: list[str], graph: list[str], tail_args: list[str],
+              music_input: int, next_input: int, total: float, extra_audio: list[str], has_sound: bool) -> int:
+    """[aj] (the clips' joined sound) -> [aout]: cleanup, voiceover, music with ducking, sound effects, loudness.
+    The music goes into `args` (it must be input `music_input`), voice and effects into `tail_args`. Returns the
+    next free input index."""
     speech = ["highpass=f=70"]
     if plan.audio.denoise:
         speech.append("afftdn=nr=14:nf=-32:tn=1")
     if plan.audio.voice_boost:
         speech += ["equalizer=f=3200:t=q:w=1.2:g=3", "acompressor=threshold=0.12:ratio=3:attack=8:release=180"]
     graph.append("[aj]" + ",".join(speech) + "[sp]")
-    final_a = "sp"
+    voice = [v for v in spec.voice if v[0] < total]
+    if voice:
+        # AI voiceover: the clips' own sound dips while the narrator talks, then the narration counts as speech, so
+        # the music ducks under it too
+        labels = []
+        for k, (start, path, volume, _duck) in enumerate(voice):
+            inp, next_input = next_input, next_input + 1
+            tail_args += ["-i", str(path)]
+            ms = int(start * 1000)
+            graph.append(f"[{inp}:a]{FMT_A},volume={volume:.3f},adelay={ms}|{ms},apad=whole_dur={total:.3f}[vo{k}]")
+            labels.append(f"[vo{k}]")
+        if len(labels) > 1:
+            graph.append("".join(labels) + f"amix=inputs={len(labels)}:duration=longest:normalize=0[vo]")
+        else:
+            graph.append(f"{labels[0]}anull[vo]")
+        if any(v[3] for v in voice):
+            graph.append("[vo]asplit=2[vo1][vok]")
+            graph.append("[sp][vok]sidechaincompress=threshold=0.02:ratio=6:attack=15:release=600:makeup=1[spd]")
+            graph.append("[spd][vo1]amix=inputs=2:duration=first:normalize=0[spv]")
+        else:
+            graph.append("[sp][vo]amix=inputs=2:duration=first:normalize=0[spv]")
+        final_a = "spv"
+    else:
+        final_a = "sp"
     if spec.music_path is not None:
-        mi = n
+        mi = music_input
         args += ["-stream_loop", "-1", "-i", str(spec.music_path)]
         fo = min(plan.music.fade_out, total / 3)
         graph.append(f"[{mi}:a]atrim=duration={total:.3f},asetpts=PTS-STARTPTS,{FMT_A},"
                      f"volume={plan.music.volume:.3f},afade=t=in:d=0.3,"
                      f"afade=t=out:st={max(0.0, total - fo):.3f}:d={fo:.3f}[mus]")
         if plan.music.duck:
-            graph.append("[sp]asplit=2[sp1][sc]")
+            graph.append(f"[{final_a}]asplit=2[sp1][sc]")
             graph.append("[mus][sc]sidechaincompress=threshold=0.025:ratio=8:attack=20:release=1000:makeup=1[mduck]")
             graph.append("[sp1][mduck]amix=inputs=2:duration=first:normalize=0[mix]")
         else:
-            graph.append("[sp][mus]amix=inputs=2:duration=first:normalize=0[mix]")
+            graph.append(f"[{final_a}][mus]amix=inputs=2:duration=first:normalize=0[mix]")
         final_a = "mix"
     for k, (start, path, volume) in enumerate(spec.sfx):
         if start >= total:
@@ -488,38 +604,54 @@ def build(plan: EditPlan, index: FootageIndex, sources: dict[str, Source], spec:
     tail = []
     # loudnorm on pure digital silence divides by zero loudness and hands the encoder NaNs (the render then fails):
     # only normalise when there is sound to normalise
-    has_sound = spec.music_path is not None or bool(extra_audio) or any(
-        (spec.prerendered.get(s.id) or sources[s.asset_id]).has_audio and not s.muted and s.volume > 0 for s in plan.segments
-        if (spec.prerendered.get(s.id) or sources[s.asset_id]).kind == "video")
     if plan.audio.normalize and has_sound:
         tail.append(f"loudnorm=I={plan.audio.target_lufs:.1f}:TP=-1.5:LRA=11")
     tail += [FMT_A, f"afade=t=out:st={max(0.0, total - 0.4):.3f}:d=0.4", f"atrim=duration={total:.3f}"]
     graph.append(f"[{final_a}]" + ",".join(tail) + "[aout]")
 
-    if spec.quality == "export":
-        # CRF 19 with a cap: YouTube recommends ~8-12 Mbps for 1080p30 uploads and re-encodes anyway
-        venc = ["-c:v", "libx264", "-preset", "medium", "-crf", "19", "-maxrate", "12M", "-bufsize", "24M",
-                "-profile:v", "high", "-g", str(fps * 2), "-bf", "2"]
-        aenc = ["-c:a", "aac", "-b:a", "192k"]
-    else:
-        venc = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "27", "-g", str(fps)]
-        aenc = ["-c:a", "aac", "-b:a", "128k"]
-    if logo_input is not None:  # after the music input, matching the indexes used in the graph
-        args += ["-loop", "1", "-i", str(spec.logo_path)]
-    if badge_input is not None:
-        args += ["-loop", "1", "-i", str(spec.badge_path)]
-    args += tail_args
-    args += ["-filter_complex", ";".join(graph), "-map", "[vout]", "-map", "[aout]", *venc,
-             "-pix_fmt", "yuv420p", "-r", str(fps), *aenc, "-ar", "48000", "-t", f"{total:.3f}",
-             "-movflags", "+faststart", str(out_path)]
-    return BuiltCommand(args=args, duration=total, width=W, height=H)
+    return next_input
+
+
+def join_args(plan: EditPlan, sources: dict[str, Source], spec: RenderSpec, video_list: Path, audio_list: Path,
+              out_path: Path) -> list[str]:
+    """The last pass of a chunked export: the chunks' picture joined without re-encoding (concat demuxer), their
+    sound joined and mixed once with b-roll sound, voiceover, music and effects, so ducking and loudness run
+    over the whole video exactly as in a single render."""
+    total = plan.total_duration()
+    args = ["-f", "concat", "-safe", "0", "-i", str(video_list), "-f", "concat", "-safe", "0", "-i", str(audio_list)]
+    graph = ["[1:a]anull[aj]"]
+    music_input = 2
+    next_input = music_input + (1 if spec.music_path is not None else 0)
+    tail_args: list[str] = []
+    extra_audio: list[str] = []
+    for k, ov in enumerate(plan.overlays):
+        src = sources.get(ov.asset_id)
+        if src is None or ov.start >= total or ov.volume <= 0 or not src.has_audio or src.kind != "video":
+            continue
+        inp, next_input = next_input, next_input + 1
+        tail_args += ["-vn", "-ss", f"{ov.src_start:.3f}", "-t", f"{ov.src_end - ov.src_start:.3f}", "-i",
+                      str(src.path)]
+        ms = int(ov.start * 1000)
+        speed = _atempo(ov.speed) if abs(ov.speed - 1) > 1e-3 else []
+        graph.append(f"[{inp}:a]" + ",".join(["asetpts=PTS-STARTPTS", *speed, FMT_A, f"volume={ov.volume:.3f}",
+                                              f"atrim=duration={ov.duration:.3f}", f"adelay={ms}|{ms}"])
+                     + f"[oa{k}]")
+        extra_audio.append(f"[oa{k}]")
+    has_sound = spec.music_path is not None or bool(extra_audio) or bool(spec.voice) or any(
+        sources[s.asset_id].has_audio and not s.muted and s.volume > 0 for s in plan.segments
+        if s.asset_id in sources and sources[s.asset_id].kind == "video")
+    mix_audio(plan, spec, args, graph, tail_args, music_input, next_input, total, extra_audio, has_sound)
+    tag = ["-tag:v", "hvc1"] if spec.codec == "hevc" else []
+    return [*args, *tail_args, "-filter_complex", ";".join(graph), "-map", "0:v", "-c:v", "copy", *tag,
+            "-map", "[aout]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-t", f"{total:.3f}",
+            "-movflags", "+faststart", str(out_path)]
 
 
 def segment_video_chain(plan: EditPlan, index: FootageIndex, seg: Segment, src: Source, spec: RenderSpec,
                         W: int, H: int, tag: str) -> list[str]:
     """One segment's source frames -> exactly WxH at the output frame rate (stabilised, sped up, reframed)."""
     fps, dur = spec.fps, seg.duration
-    fx, fy = subject_center(index, seg)
+    fx, fy = crop_center(plan, index, seg)
     chain: list[str] = []
     if src.kind == "card":
         return ["setpts=PTS-STARTPTS", *clip_filters(seg, W, H, fps, spec.quality), f"fps={fps}", "setsar=1",

@@ -129,7 +129,7 @@ export default function Support() {
               {mine.map((t) => (
                 <div key={t.id} className="row small" style={{ gap: 8 }}>
                   <span className="grow ellipsis">{t.subject}</span>
-                  <span className={`chip tiny ${t.status === "closed" || t.status === "actioned" ? "green" : ""}`}>{t.status === "received" ? "sent" : t.status}</span>
+                  <span className={`chip tiny ${t.status === "closed" || t.status === "actioned" ? "green" : ""}`}>{t.status === "received" ? "sent" : t.status === "in_progress" || t.status === "reviewing" ? "in progress" : t.status === "waiting" ? "waiting on you" : t.status}</span>
                   <span className="tiny faint nowrap">{timeAgo(t.created_at)}</span>
                 </div>
               ))}

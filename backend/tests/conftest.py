@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from datetime import datetime, timedelta, timezone
 import sys
 import tempfile
 from pathlib import Path
@@ -14,6 +15,8 @@ os.environ["SEKT_AUTH"] = "test"
 os.environ["SEKT_BACKEND"] = "local"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app import dodo  # noqa: E402
+from app.config import settings  # noqa: E402
 from app.plan.footage import AssetIndex, FootageIndex, Sentence, Shot, Word  # noqa: E402
 
 
@@ -56,3 +59,108 @@ def index() -> FootageIndex:
                                    speech_ratio=0.7, shots=[Shot(start=0, end=14.0, score=0.7, faces=0.9,
                                                                  face_x=0.45, face_y=0.35)])
     return fi
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "outline_default: keep the app's own outline-first default (ai/outline.py)")
+
+
+@pytest.fixture(autouse=True)
+def _outline_only_when_asked(request, monkeypatch):
+    """Tests written before story-first planning expect the first AI edit to edit; they get an outline only when the
+    request asks for one. Tests of the default itself are marked outline_default."""
+    if request.node.get_closest_marker("outline_default"):
+        return
+    import app.api.editor as editor
+    monkeypatch.setattr(editor, "outline_wanted", lambda explicit, **_kw: bool(explicit))
+
+
+# ---- Dodo Payments, faked (tests/test_billing.py)
+
+PRICES = {"creator:month": 1500, "creator:year": 14400, "pro:month": 2900, "pro:year": 28800,
+          "pack:s": 500, "pack:m": 1200, "pack:l": 2900}
+WEBHOOK_SECRET = "whsec_" + "dGVzdC1zZWNyZXQtZm9yLXNla3QtZG9kby10ZXN0cw=="
+
+
+def pid(key: str) -> str:
+    return "pdt_" + key.replace(":", "_")
+
+
+def product(key: str) -> dict:
+    return {"product_id": pid(key), "name": f"SEKT {key}", "metadata": {"sekt": key}, "price": PRICES[key],
+            "is_recurring": not key.startswith("pack:")}
+
+
+def zulu(days: float = 0) -> str:
+    return (datetime.now(timezone.utc) + timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+class FakeDodo:
+    """Dodo's API as SEKT uses it: records every call, keeps subscriptions, can be told to fail."""
+
+    def __init__(self):
+        self.checkouts: list[dict] = []
+        self.subs: dict[str, dict] = {}
+        self.cancelled: list[str] = []
+        self.changed: list[tuple[str, str]] = []
+        self.refunds: list[str] = []
+        self.down = False
+        self.card_declined = False
+
+    def _check(self):
+        if self.down:
+            raise dodo.DodoError("Couldn't reach the payment provider.")
+
+    def list_products(self):
+        return [product(k) for k in PRICES]
+
+    def create_checkout(self, product_id, customer, metadata, return_url):
+        self._check()
+        c = {"session_id": f"cks_{len(self.checkouts) + 1}", "product_id": product_id, "customer": customer,
+             "metadata": {k: str(v) for k, v in metadata.items()}, "return_url": return_url}
+        c["checkout_url"] = f"https://test.checkout.dodopayments.com/session/{c['session_id']}"
+        self.checkouts.append(c)
+        return {"session_id": c["session_id"], "checkout_url": c["checkout_url"]}
+
+    def subscription(self, sub_id):
+        self._check()
+        return dict(self.subs[sub_id])
+
+    def cancel_subscription(self, sub_id):
+        self._check()
+        self.cancelled.append(sub_id)
+        if sub_id in self.subs:
+            self.subs[sub_id]["cancel_at_next_billing_date"] = True
+        return {}
+
+    def change_subscription(self, sub_id, product_id):
+        self._check()
+        if self.card_declined:
+            e = dodo.DodoError("declined")
+            e.status = 422  # type: ignore[attr-defined]
+            raise e
+        self.changed.append((sub_id, product_id))
+        self.subs[sub_id].update(product_id=product_id, next_billing_date=zulu(30))
+        return dict(self.subs[sub_id])
+
+    def refund(self, payment_id, reason):
+        self._check()
+        self.refunds.append(payment_id)
+        return {"refund_id": "ref_1"}
+
+    def portal_url(self, customer_id, return_url=""):
+        self._check()
+        return f"https://test.customer.dodopayments.com/session/{customer_id}"
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    f = FakeDodo()
+    monkeypatch.setattr(settings, "pay_mode", "sandbox")
+    monkeypatch.setattr(settings, "dodo_api_key", "dodo_test_key")
+    monkeypatch.setattr(settings, "dodo_webhook_secret", WEBHOOK_SECRET)
+    monkeypatch.setattr(dodo, "_products", {"at": 0.0, "by_key": {}, "by_id": {}})
+    for name in ("list_products", "create_checkout", "subscription", "cancel_subscription", "change_subscription",
+                 "refund", "portal_url"):
+        monkeypatch.setattr(dodo, name, getattr(f, name))
+    return f

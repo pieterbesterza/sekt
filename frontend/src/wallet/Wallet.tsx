@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import { useApp } from "../App";
-import { startTopup, usePlay, type Pack } from "../billing";
+import { checkoutFailed, startTopup, takePendingCheckout, usePlay, type Pack } from "../billing";
+import { celebrate } from "../celebrate";
 import { isApp } from "../native";
 import { Icon } from "../components/Icon";
 import BillingSection from "../pages/BillingSection";
@@ -66,22 +67,21 @@ export function PackButtons({ packs, canBuy, label = "credits", prices = {}, onB
   const buy = async (id: string) => {
     setBusy(id);
     try {
-      await startTopup(id); // website: leaves for PayFast; app: Google Play, returns when the credits are in
-      if (isApp) {
-        toast(`${packs.find((p) => p.id === id)?.credits ?? ""} credits added. Thank you!`, "ok");
-        onBought?.();
-      }
+      const r = await startTopup(id); // website: Dodo's checkout page, then back to the wallet; app: Google Play
+      if (r === "paid") return;
+      toast(`${packs.find((p) => p.id === id)?.credits ?? ""} credits added. Thank you!`, "ok");
+      onBought?.();
     } catch (e: any) {
       if (!/cancel/i.test(e?.message || "")) toast(e.message, "error");
     } finally {
-      if (isApp) setBusy("");
+      setBusy("");
     }
   };
   const best = packs.length > 1 ? packs.reduce((a, b) => (b.usd / b.credits < a.usd / a.credits ? b : a)) : null;
   return (
     <div className="pack-row">
       {packs.map((p) => (
-        <button key={p.id} className={`pack ${best?.id === p.id ? "best" : ""}`} disabled={!canBuy || !!busy} onClick={() => buy(p.id)} title={canBuy ? (isApp ? "Through Google Play" : `Charged as R${p.zar}`) : "Coming soon"}>
+        <button key={p.id} className={`pack ${best?.id === p.id ? "best" : ""}`} disabled={!canBuy || !!busy} onClick={() => buy(p.id)} title={canBuy ? (isApp ? "Through Google Play" : "Checkout by Dodo Payments") : "Coming soon"}>
           {best?.id === p.id && <span className="pack-tag">Best value</span>}
           <b>{p.credits}</b><span>{label}</span>
           <em>{busy === p.id ? <span className="spinner" /> : canBuy ? (prices[`credits_${p.id}`] ?? `$${p.usd}`) : "Soon"}</em>
@@ -92,22 +92,86 @@ export function PackButtons({ packs, canBuy, label = "credits", prices = {}, onB
   );
 }
 
+type Arrival = { state: "waiting" | "slow" | "arrived"; kind: "plan" | "topup"; plan?: string; item?: string };
+const cap1 = (x?: string) => (x ? x[0].toUpperCase() + x.slice(1) : "");
+
+/** Shown after checkout until the purchase is in the account. */
+function ArrivalBanner({ a, onClose }: { a: Arrival; onClose: () => void }) {
+  const what = a.kind === "plan" ? "plan" : "credits";
+  if (a.state === "arrived") {
+    return (
+      <div className="arrival arrived" role="status">
+        <span className="arrival-icon" aria-hidden="true"><Icon name="sparkles" size={18} /></span>
+        <div className="grow">
+          <b>{a.kind === "plan" ? `You're on ${cap1(a.plan)}. Thank you!` : "Your credits are in. Thank you!"}</b>
+          <div className="small muted">{a.kind === "plan"
+            ? "Your monthly AI edits are in your wallet, and AI voiceover, no watermark and the bigger limits are switched on."
+            : `${a.item?.replace(/^SEKT /, "") || "Your credits"} added. Bought credits never expire.`}</div>
+        </div>
+        <Link to="/" className="btn sm primary">Start editing</Link>
+        <button className="btn sm ghost icon" onClick={onClose} aria-label="Dismiss"><Icon name="x" size={14} /></button>
+      </div>
+    );
+  }
+  return (
+    <div className="arrival" role="status" aria-live="polite">
+      <span className="spinner" aria-hidden="true" />
+      <div className="grow">
+        <b>{a.state === "waiting" ? "Confirming your payment..." : "Your payment isn't confirmed yet"}</b>
+        <div className="small muted">{a.state === "waiting"
+          ? `This usually takes a few seconds. Your ${what} will appear here as soon as it does.`
+          : <>This can take a few minutes. Keep this page open and it updates by itself. If you were charged and nothing shows within an hour, <Link to="/support">contact support</Link>.</>}</div>
+      </div>
+    </div>
+  );
+}
+
 export default function WalletPage() {
   useTitle("Wallet");
   const { me, reloadMe, toast } = useApp();
   const [w, setW] = useState<WalletData | null>(null);
   const play = usePlay(() => { reloadMe(); api<WalletData>("/api/wallet").then(setW).catch(() => {}); });
 
+  const [arrival, setArrival] = useState<Arrival | null>(null);
+  const [billingKey, setBillingKey] = useState(0);
+
   useEffect(() => {
     const load = () => api<WalletData>("/api/wallet").then(setW).catch((e) => toast(e.message, "error"));
     load();
     const back = new URLSearchParams(window.location.search).get("billing");
-    if (back === "topup") {
-      toast("Payment received. Your credits appear as soon as PayFast confirms it.", "ok");
-      let n = 0;
-      const t = window.setInterval(() => { load(); reloadMe(); if (++n > 8) window.clearInterval(t); }, 3000);
-      return () => window.clearInterval(t);
+    if (back !== "done" && back !== "topup") return;
+    const pending = takePendingCheckout();
+    if (checkoutFailed()) {
+      window.history.replaceState(null, "", window.location.pathname);
+      toast("The payment didn't go through, so you haven't been charged. You can try again with another card.", "error");
+      return;
     }
+    // Paid at checkout. The plan or credits arrive when Dodo's webhook reaches us, usually within seconds:
+    // check until it does, then celebrate.
+    const kind = pending?.kind ?? (back === "topup" ? "topup" : "plan");
+    const since = (pending?.at ?? Date.now() - 30 * 60 * 1000) - 2 * 60 * 1000;
+    setArrival({ state: "waiting", kind });
+    let stopped = false, tries = 0, timer = 0;
+    const check = async () => {
+      if (stopped) return;
+      tries++;
+      try {
+        const b = await api<{ payments: { id: string; plan?: string | null; item_name?: string; created_at: string }[] }>("/api/billing");
+        const hit = b.payments.find((p) => Date.parse(p.created_at) >= since && (kind === "plan" ? !!p.plan : !p.plan));
+        if (hit) {
+          window.history.replaceState(null, "", window.location.pathname);
+          await Promise.all([load(), reloadMe()]);
+          setBillingKey((k) => k + 1);
+          setArrival({ state: "arrived", kind, plan: hit.plan ?? undefined, item: hit.item_name });
+          celebrate();
+          return;
+        }
+      } catch { /* keep trying */ }
+      if (tries === 40) setArrival({ state: "slow", kind });
+      if (tries < 80) timer = window.setTimeout(check, tries < 40 ? 2500 : 15000);
+    };
+    timer = window.setTimeout(check, 800);
+    return () => { stopped = true; window.clearTimeout(timer); };
   }, [toast, reloadMe]);
 
   const c: Credits | null = w?.credits ?? (me?.credits as Credits | null) ?? null;
@@ -124,6 +188,8 @@ export default function WalletPage() {
   return (
     <>
       {!isApp && <div className="topbar"><div className="grow"><h1>Wallet</h1><div className="muted">Your AI credits, credit packs and plan.</div></div></div>}
+
+      {arrival && <ArrivalBanner a={arrival} onClose={() => setArrival(null)} />}
 
       <section className={`glass wallet-hero ${tone}`}>
         <div className="wallet-gauge">
@@ -160,16 +226,16 @@ export default function WalletPage() {
       <div className="wallet-grid">
         <section className="glass pad col" style={{ gap: 12 }}>
           <div className="row"><Icon name="plus" /><h2 className="grow">Top up</h2></div>
-          <p className="muted small">One-off credit packs on any plan. They're added as soon as PayFast confirms the payment, and they never expire.</p>
+          <p className="muted small">One-off credit packs on any plan. They're added as soon as the payment goes through, and they never expire.</p>
           {w ? <PackButtons packs={w.packs} canBuy={isApp ? play.enabled : w.can_checkout} prices={play.prices}
             onBought={() => { reloadMe(); api<WalletData>("/api/wallet").then(setW).catch(() => {}); }} /> : <span className="spinner" />}
-          <span className="tiny faint">Prices in US dollars, charged in rand through PayFast. We never see your card number.</span>
-          {me?.plan === "free" && <Link className="btn wallet-upgrade" to="/pricing"><Icon name="sparkles" size={15} /> Get 150 credits every month with Creator</Link>}
+          <span className="tiny faint">Prices in US dollars, plus sales tax or VAT where it applies. Checkout by Dodo Payments, our merchant of record. We never see your card number.</span>
+          {me?.plan === "free" && <Link className="btn wallet-upgrade" to="/pricing"><Icon name="sparkles" size={15} /> Creator: 150 AI edits a month and AI voiceover</Link>}
         </section>
 
         <InviteCard />
 
-        <BillingSection />
+        <BillingSection key={billingKey} />
 
         <section className="glass pad col wallet-history" style={{ gap: 10 }}>
           <div className="row"><Icon name="clock" /><h2 className="grow">Activity</h2><span className="tiny faint">1 credit per AI edit, 2 with Opus</span></div>
@@ -199,34 +265,31 @@ function nextRefill(iso: string) {
   return d.toISOString();
 }
 
-type Referrals = { code: string; reward: number; joined: number; rewarded: number; earned: number; monthly_cap: number };
+type Referrals = { code: string; reward: number; cash_reward_usd: number; joined: number; paying: number; pending_usd: number; available_usd: number; paid_usd: number };
 
-/** Invite friends: both sides get free AI edits (api/referrals.py has the rules). */
+/** Invite friends: they get free AI edits, you earn cash when they subscribe (api/referrals.py has the rules). */
 function InviteCard() {
   const { toast } = useApp();
   const [r, setR] = useState<Referrals | null>(null);
   useEffect(() => { api<Referrals>("/api/referrals").then(setR).catch(() => {}); }, []);
   const link = r ? inviteLink(r.code) : "";
+  const cash = r?.cash_reward_usd ?? 5;
   const copy = async () => {
     try { await navigator.clipboard.writeText(link); toast("Invite link copied", "ok"); }
     catch { toast("Couldn't copy. Select the link and copy it.", "error"); }
   };
-  const share = async () => {
-    try { await navigator.share({ title: "SEKT", text: `Try SEKT, the AI video editor. We both get ${r?.reward ?? 5} free AI edits.`, url: link }); }
-    catch { /* closed the share sheet */ }
-  };
+  const earned = r ? r.pending_usd + r.available_usd + r.paid_usd : 0;
   return (
     <section className="glass pad col invite-card" style={{ gap: 12 }}>
-      <div className="row"><Icon name="share" /><h2 className="grow">Invite friends</h2></div>
-      <p className="muted small">When a friend signs up with your link, you each get <b>{r?.reward ?? 5} free AI edits</b>.</p>
+      <div className="row"><Icon name="share" /><h2 className="grow">Refer and earn</h2><Link className="btn sm" to="/referrals">Your referrals</Link></div>
+      <p className="muted small">Get <b>${cash} for every friend who subscribes</b> to a paid plan. They get {r?.reward ?? 5} free AI edits when they sign up.</p>
       {r ? (
         <>
           <div className="invite-link">
             <input className="input" readOnly value={link} onFocus={(e) => e.currentTarget.select()} aria-label="Your invite link" />
             <button className="btn primary" onClick={copy}><Icon name="copy" size={15} /> Copy</button>
-            {"share" in navigator && <button className="btn" onClick={share}>Share</button>}
           </div>
-          <div className="small muted">{r.joined ? `${r.joined} friend${r.joined === 1 ? "" : "s"} joined · ${r.earned} credits earned` : "No friends have joined yet."}</div>
+          <div className="small muted">{r.joined ? `${r.joined} friend${r.joined === 1 ? "" : "s"} joined · ${r.paying} subscribed · $${earned} earned` : "No friends have joined yet."}</div>
         </>
       ) : <span className="spinner" />}
     </section>

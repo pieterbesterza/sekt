@@ -87,7 +87,8 @@ ON-SCREEN TEXT (titles, popups/cards, lower thirds, end cards; plan.texts lists 
 - transition {type*:"cut"|"crossfade"|"dip_black"|"dip_white"|"slide"|"wipe"|"zoom"|"whip"|"flash"|"slide_up"|"blur"|
     "pixelize"|"circle"|"squeeze", duration, segment}  with segment: only the cut into that clip.
 - music {track: track id | "asset:<audio asset id>" | "none", mood, volume (0-1.5, default .35), duck, beat_sync,
-    fade_out (seconds the music fades over at the end, 0-10, default 2; 0 = hard stop)}
+    fade_out (seconds the music fades over at the end, 0-10, default 2; 0 = hard stop)}  music_library is a sample of
+    a bigger public-domain library: for a style it doesn't show, pass mood (a mood or a genre such as "jazz") and no track.
 - said:"words from the transcript" (+ occurrence:N when said more than once, + offset seconds after) on add_text,
     update_text, add_element, update_element, sfx and add_overlay puts it on the moment those words are spoken in the
     edit, and it stays on them when the cut changes. Use it for "when I say X, show Y" instead of counting seconds.
@@ -142,6 +143,12 @@ SOUND DESIGN:
 - sfx {sound*, at | segment | element | text, offset, volume}  tied to a clip, graphic or text it moves with it.
 - auto_sfx {on:"cuts"|"popups"|"both"|"off", volume}  whooshes on cuts between shots, the right sound on each popup.
 - remove_sfx {id}  (no id: all)  Sounds are in `sounds`. Keep them under the voice (volume .4-.8) and only on moments that land.
+- voiceover {text*, at | segment | said, offset, voice:"aria"|"nova"|"leo"|"max", volume, duck}  an AI narrator speaks the
+  text (paid plans: only when `voiceover_available` is true; otherwise say it comes with Creator and Pro and make no op).
+  One op per line or short paragraph, in order; without at/segment/said each line follows the last. Write for the ear:
+  short sentences, about 15 characters a second, so the script fits the video. With id: rewrite that line. Lines tied to
+  a clip move with it. duck (default true) lowers the clips' own sound under the narrator.
+- remove_voiceover {id}  (no id: all)  Lines are in `plan.voiceover`.
 STYLE:
 - apply_trend {id*}  dress the current cut in a measured trend: explainer, challenge, story_doc, ranked, editorial, podcast,
     bold_hook, cinematic. look_up "trend:<id>" first: the recipe sets the look, the playbook says what else to add.
@@ -337,12 +344,15 @@ def compact_context(req: PlannerRequest) -> dict[str, Any]:
                  **({"transition_in": s.transition_in.type} if s.transition_in else {}),
                  **({"speed": s.speed} if s.speed != 1 else {}), **({"muted": True} if s.muted else {})}
                 for i, (s, t0) in enumerate(p.timeline())]
-    settings_view = p.model_dump(exclude={"segments", "next_id", "schema_version", "texts", "elements", "overlays", "sfx"})
+    settings_view = p.model_dump(exclude={"segments", "next_id", "schema_version", "texts", "elements", "overlays", "sfx",
+                                                    "voiceover"})
     layers = {"elements": [{"id": e.id, "kind": e.kind, "on_screen": [round(e.start, 2), round(e.start + e.duration, 2)],
                             "x": e.x, "y": e.y, "props": e.props, **({"follow": e.follow} if e.follow else {})} for e in p.elements],
               "overlays": [{"id": o.id, "asset_id": o.asset_id, "at": round(o.start, 2), "seconds": round(o.duration, 2),
                             "layout": o.layout} for o in p.overlays],
-              "sfx": [{"id": c.id, "sound": c.sound, "at": round(c.start, 2)} for c in p.sfx]}
+              "sfx": [{"id": c.id, "sound": c.sound, "at": round(c.start, 2)} for c in p.sfx],
+              "voiceover": [{"id": v.id, "text": v.text, "voice": v.voice, "at": round(v.start, 2),
+                             "seconds": round(v.duration or len(v.text) / 15, 1)} for v in p.voiceover]}
     spans = [(s.id, t0, t0 + s.duration) for s, t0 in p.timeline()]
     texts = [{**t.model_dump(exclude_defaults=True, exclude={"anchor"}), "id": t.id, "kind": t.kind, "text": t.text,
               "on_screen": [round(t.start, 2), round(t.start + t.duration, 2)],
@@ -357,8 +367,8 @@ def compact_context(req: PlannerRequest) -> dict[str, Any]:
         "plan": {"total_duration": round(p.total_duration(), 2), "has_speech": any(a.words for a in idx.assets.values()),
                  "segments": timeline, "texts": texts, **layers, **settings_view},
         "footage": assets,
-        "music_library": [{"id": t["id"], "title": t["title"], "moods": t.get("moods", []), "bpm": t.get("bpm")}
-                          for t in req.tracks],
+        "music_library": [{"id": t["id"], "title": t["title"], "genre": t.get("genre"), "energy": t.get("energy"),
+                           "moods": t.get("moods", []), "bpm": t.get("bpm")} for t in req.tracks],
         "recent_chat": [{"role": h["role"], "text": _said(h["text"], 500),
                          **({"did": [guard.clean(str(x), 120) for x in h["did"][:6]]} if h.get("did") else {})}
                         for h in req.history[-12:]],
@@ -366,6 +376,8 @@ def compact_context(req: PlannerRequest) -> dict[str, Any]:
         "shot_format": "[start, end, quality 0-1, flags, hook 0-1 or null, description]",
         "sounds": [{"id": k, "use": v.get("description", "")} for k, v in sfx_lib.load().items()],
         "trends": trends.public_trends(),
+        "voiceover_available": req.voice_allowed,
+        **({"outline": req.outline} if req.outline else {}),
     }
 
 
@@ -436,7 +448,7 @@ def plan_request(req: PlannerRequest, validate, planner=None) -> PlannerResult:
     `planner` is the user's provider (AnthropicPlanner with their key, or the local CLI in development). Token usage
     from every attempt is summed into result.usage."""
     t0 = time.monotonic()
-    fast = try_rules(req.message, len(req.plan.segments))
+    fast = try_rules(req.message, len(req.plan.segments)) if req.mode == "edit" else None
     if fast is not None:
         try:
             validate(fast)

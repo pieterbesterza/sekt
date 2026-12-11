@@ -172,7 +172,7 @@ export function Welcome() {
       <div className="glass strong gate">
         <Logo size={32} />
         <h1 style={{ marginTop: 18 }}>Welcome to SEKT</h1>
-        <p className="muted">SEKT is in beta. Please confirm the following. We record your answers with the date and the version of each document.</p>
+        <p className="muted">Please confirm the following. We record your answers with the date and the version of each document.</p>
         <div className="col" style={{ gap: 12, marginTop: 14 }}>
           <label className="check"><input type="checkbox" checked={terms} onChange={(e) => setTerms(e.target.checked)} /> <span>I accept the <Link to="/legal/terms" target="_blank">Terms of Use</Link> and <Link to="/legal/acceptable-use" target="_blank">Acceptable Use Policy</Link> (version {me.terms_version}). I will only upload footage I have the rights to, with the consent of the people in it.</span></label>
           <label className="check"><input type="checkbox" checked={privacy} onChange={(e) => setPrivacy(e.target.checked)} /> <span>I have read the <Link to="/legal/privacy" target="_blank">Privacy Policy</Link> (version {me.privacy_version}).</span></label>

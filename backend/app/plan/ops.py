@@ -11,7 +11,7 @@ from .footage import FootageIndex
 from .. import sfx as sfx_lib
 from ..render import icons
 from .schema import (CARD, CaptionFix, CaptionStyle, ClipFx, ColorPreset, EditPlan, Element, Font, Motion, Overlay, Segment,
-                     SfxCue, TextItem, Transition, TransitionType, hex_color)
+                     SfxCue, TextItem, Transition, TransitionType, VoiceLine, hex_color)
 
 SegRef = Union[str, int]
 
@@ -140,7 +140,9 @@ class Delete(Op):
 class Reframe(Op):
     op: Literal["reframe"]
     aspect: Literal["source", "16:9", "9:16", "1:1", "4:5"]
-    mode: Literal["subject", "center", "fit"] = "subject"
+    mode: Literal["subject", "center", "fit", "manual"] = "subject"
+    x: float | None = Field(None, ge=0, le=1)  # manual: the crop's centre in the source frame, dragged in the viewer
+    y: float | None = Field(None, ge=0, le=1)
 
 
 class CaptionsOp(Op):
@@ -375,6 +377,26 @@ class RemoveSfx(Op):
     id: str | None = None  # None removes all
 
 
+class VoiceoverOp(Op):
+    """A line of AI voiceover (paid plans): SEKT speaks the text at a moment. With id, rewrites that line instead."""
+    op: Literal["voiceover"]
+    text: str = Field(min_length=1, max_length=600)
+    id: str | None = None
+    voice: Literal["aria", "nova", "leo", "max"] | None = None
+    at: float | None = Field(None, ge=0)
+    segment: SegRef | None = None
+    said: str | None = Field(None, max_length=120)  # or: start when these words are spoken
+    occurrence: int = Field(1, ge=1, le=50)
+    offset: float = Field(0.0, ge=-5, le=600)
+    volume: float | None = Field(None, ge=0, le=2)
+    duck: bool | None = None
+
+
+class RemoveVoiceover(Op):
+    op: Literal["remove_voiceover"]
+    id: str | None = None  # None removes all
+
+
 class AutoSfx(Op):
     """Sound design in one go: whooshes on the cuts, pops on the popups."""
     op: Literal["auto_sfx"]
@@ -514,7 +536,7 @@ AnyOp = Annotated[Union[
     RemoveSilences, Reorder, Move, Swap, Replace, Insert, Duplicate, Delete, Reframe, CaptionsOp, AddText,
     UpdateText, TextStyleOp, RemoveText, TransitionOp, MusicOp, Speed, AudioOp, ColorOp, Stabilize, Length, Hook, Split,
     FixCaption, WatermarkOp, PunchIn, Freeze, Spotlight, AddElement, UpdateElement, RemoveElement, ClipFxOp, AutoMotion,
-    AddOverlay, RemoveOverlay, SfxOp, RemoveSfx, AutoSfx, AddScene, FinishLook, SpeedRamp, ApplyTrend, MatchReference,
+    AddOverlay, RemoveOverlay, SfxOp, RemoveSfx, AutoSfx, VoiceoverOp, RemoveVoiceover, AddScene, FinishLook, SpeedRamp, ApplyTrend, MatchReference,
 ], Field(discriminator="op")]
 
 OpsAdapter = TypeAdapter(list[AnyOp])
@@ -523,6 +545,9 @@ STRUCTURAL = {"assemble", "set_segments", "select_best", "trim", "cut_range", "k
               "cut_text", "reorder", "move", "swap", "replace", "insert", "duplicate", "delete", "speed", "hook",
               "split", "add_scene", "speed_ramp"}
 MAX_TEXTS, MAX_OVERLAYS, MAX_SFX = 120, 30, 80
+MAX_VOICE_LINES, MAX_VOICE_CHARS = 40, 5000  # per video
+VOICE_UPSELL = ("AI voiceover comes with the Creator and Pro plans. Upgrade on the Pricing page and SEKT can narrate "
+                "your videos in a natural voice.")
 
 
 class OpError(ValueError):
@@ -539,8 +564,9 @@ class Context:
     def __init__(self, index: FootageIndex, beats_for: Callable[[str], list[float]] | None = None,
                  pick_track: Callable[[str | None], str | None] | None = None,
                  scope_asset: str | None = None, known_track: Callable[[str], bool] | None = None,
-                 reference: dict | None = None) -> None:
+                 reference: dict | None = None, voice_allowed: bool = False) -> None:
         self.index = index
+        self.voice_allowed = voice_allowed  # AI voiceover is for paid plans
         self.known_track = known_track or (lambda _t: True)
         self.reference = reference  # the measured style of the project's reference video
         self.beats_for = beats_for or (lambda _t: [])
@@ -770,6 +796,13 @@ def _delete(p: EditPlan, op: Delete, ctx: Context) -> None:
 def _reframe(p: EditPlan, op: Reframe, ctx: Context) -> None:
     p.reframe.aspect = op.aspect
     p.reframe.mode = op.mode
+    if op.mode == "manual":
+        if op.x is None and op.y is None:
+            raise OpError("a hand-placed crop needs x or y")
+        p.reframe.x = op.x if op.x is not None else (p.reframe.x if p.reframe.x is not None else 0.5)
+        p.reframe.y = op.y if op.y is not None else (p.reframe.y if p.reframe.y is not None else 0.5)
+    else:
+        p.reframe.x = p.reframe.y = None
 
 
 def _captions(p: EditPlan, op: CaptionsOp, ctx: Context) -> None:
@@ -1239,6 +1272,44 @@ def _sfx(p: EditPlan, op: SfxOp, ctx: Context) -> None:
     p.sfx.append(c)
 
 
+def _voiceover(p: EditPlan, op: VoiceoverOp, ctx: Context) -> None:
+    if not ctx.voice_allowed:
+        raise OpError(VOICE_UPSELL)
+    text = " ".join(op.text.split())
+    if op.id is not None:
+        v = next((v for v in p.voiceover if v.id == op.id), None)
+        if v is None:
+            raise OpError(f"there's no voiceover line {op.id}")
+        if text != v.text:
+            v.text, v.audio, v.duration = text, "", 0.0
+    else:
+        if len(p.voiceover) >= MAX_VOICE_LINES:
+            raise OpError(f"a video can hold {MAX_VOICE_LINES} voiceover lines; remove some first")
+        prev = p.voiceover[-1].voice if p.voiceover else "aria"  # one narrator unless asked otherwise
+        v = VoiceLine(id=p.new_id("v"), text=text, voice=prev, start=op.at or 0.0, offset=op.offset)
+        if op.segment is not None:
+            v.anchor, v.ref = "segment", _seg_id(p, op.segment)
+        elif op.said:
+            _said(p, ctx, v, op.said, op.occurrence, op.offset)
+        elif op.at is None:
+            v.start = round(max((x.start + (x.duration or len(x.text) / 15) for x in p.voiceover), default=0.0), 3)
+        p.voiceover.append(v)
+    if op.voice and op.voice != v.voice:
+        v.voice, v.audio, v.duration = op.voice, "", 0.0
+    if op.volume is not None:
+        v.volume = op.volume
+    if op.duck is not None:
+        v.duck = op.duck
+    if sum(len(x.text) for x in p.voiceover) > MAX_VOICE_CHARS:
+        raise OpError(f"that's more than {MAX_VOICE_CHARS:,} characters of voiceover for one video; shorten the script")
+
+
+def _remove_voiceover(p: EditPlan, op: RemoveVoiceover, ctx: Context) -> None:
+    if op.id is not None and not any(v.id == op.id for v in p.voiceover):
+        raise OpError(f"there's no voiceover line {op.id}")
+    p.voiceover = [v for v in p.voiceover if op.id is not None and v.id != op.id]
+
+
 def _remove_sfx(p: EditPlan, op: RemoveSfx, ctx: Context) -> None:
     p.sfx = [c for c in p.sfx if op.id is not None and c.id != op.id]
 
@@ -1346,7 +1417,7 @@ _APPLY: dict[str, Callable] = {
     "fix_caption": _fix_caption, "watermark": _watermark, "punch_in": _punch_in, "freeze": _freeze,
     "spotlight": _spotlight, "add_element": _add_element, "update_element": _update_element,
     "remove_element": _remove_element, "clip_fx": _clip_fx, "auto_motion": _auto_motion, "add_overlay": _add_overlay,
-    "remove_overlay": _remove_overlay, "sfx": _sfx, "remove_sfx": _remove_sfx, "auto_sfx": _auto_sfx,
+    "remove_overlay": _remove_overlay, "sfx": _sfx, "remove_sfx": _remove_sfx, "voiceover": _voiceover, "remove_voiceover": _remove_voiceover, "auto_sfx": _auto_sfx,
     "add_scene": _add_scene, "finish_look": _finish_look, "speed_ramp": _speed_ramp, "apply_trend": _apply_trend,
     "match_reference": _match_reference,
 }
@@ -1391,7 +1462,7 @@ def _place_said(p: EditPlan, ctx: Context) -> None:
     for target, phrase, nth, extra in ctx.said:
         sid, into, _t = said_at(p, ctx.index, phrase, nth)
         offset = round(min(600.0, max(0.0, into + extra)), 3)
-        if isinstance(target, SfxCue):
+        if isinstance(target, (SfxCue, VoiceLine)):
             target.anchor, target.ref, target.offset = "segment", sid, offset
         else:  # it rides with that clip from here on, like anything tied to a clip
             target.anchor, target.segment, target.offset = "segment", sid, offset
@@ -1462,6 +1533,15 @@ def _place_layers(p: EditPlan) -> None:
             c.start = round(max(0.0, base[c.ref] + c.offset), 3)
             kept.append(c)
     p.sfx = kept
+    voice = []
+    for v in p.voiceover:
+        if v.anchor == "segment":
+            if v.ref not in starts:  # its clip was cut: drop the line rather than speak over the wrong shot
+                continue
+            v.start = round(max(0.0, starts[v.ref] + v.offset), 3)
+        if not total or v.start < total:
+            voice.append(v)
+    p.voiceover = voice
 
 
 # ---------------------------------------------------------------- did an edit change anything you can see?

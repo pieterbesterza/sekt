@@ -51,7 +51,8 @@ def summarize(old: EditPlan, new: EditPlan, track_title: dict[str, str] | None =
     if old.reframe != new.reframe:
         out.append(f"Reframed to {ASPECT_NAMES[new.reframe.aspect]}"
                    + (" (following the subject)" if new.reframe.mode == "subject" else
-                      " (blurred background fill)" if new.reframe.mode == "fit" else " (centred)"))
+                      " (blurred background fill)" if new.reframe.mode == "fit" else
+                      " (framed by hand)" if new.reframe.mode == "manual" else " (centred)"))
     if old.captions != new.captions:
         c = new.captions
         if c.enabled and not old.captions.enabled:

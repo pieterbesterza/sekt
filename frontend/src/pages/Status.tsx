@@ -34,7 +34,7 @@ export default function Status() {
           </div>
         ))}
       </div>
-      <p className="small faint" style={{ marginTop: 18 }}>SEKT is in beta and runs on Google Cloud (us-central1). The first request after a quiet period can take a few seconds while servers wake up.</p>
+      <p className="small faint" style={{ marginTop: 18 }}>SEKT runs on Google Cloud (us-central1). The first request after a quiet period can take a few seconds while servers wake up.</p>
     </div>
   );
 }

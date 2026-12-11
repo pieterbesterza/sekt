@@ -58,7 +58,7 @@ export default function AuthPage({ mode }: { mode: "login" | "signup" | "reset" 
     <div className="public">
       <div className="auth-wrap">
         <div className="auth-hero">
-          <Link to="/" className="brand" style={{ padding: 0, marginBottom: 26 }}><Logo size={34} /> <span className="chip violet tiny">BETA</span></Link>
+          <Link to="/" className="brand" style={{ padding: 0, marginBottom: 26 }}><Logo size={34} /></Link>
           <h1>Raw footage in.<br /><span className="gradient-text">Finished video out.</span></h1>
           <p style={{ marginTop: 16 }}>Upload your clips, say what you want in plain words, and refine it by chatting. No timeline skills needed.</p>
           <div style={{ marginTop: 26, maxWidth: 470 }}>
@@ -78,7 +78,7 @@ export default function AuthPage({ mode }: { mode: "login" | "signup" | "reset" 
           <div>
             <h2 style={{ fontSize: 22 }}>{mode === "login" ? "Welcome back" : mode === "signup" ? "Create your account" : "Reset your password"}</h2>
             <div className="muted small" style={{ marginTop: 4 }}>
-              {mode === "login" ? "Sign in to your projects." : mode === "signup" ? "Free during the beta." : "We'll email you a reset link."}
+              {mode === "login" ? "Sign in to your projects." : mode === "signup" ? "Start free. No card needed." : "We'll email you a reset link."}
             </div>
           </div>
           {mode !== "reset" && (
@@ -120,7 +120,6 @@ export default function AuthPage({ mode }: { mode: "login" | "signup" | "reset" 
             {mode === "login" ? <>New here? <Link to="/signup" className="link">Create an account</Link> · <Link to="/reset" className="link">Forgot password?</Link></>
               : <>Already have an account? <Link to="/login" className="link">Sign in</Link></>}
           </div>
-          <div className="tiny faint" style={{ textAlign: "center" }}>Phone-number sign-in is coming after the beta.</div>
         </form>
       </div>
       <Footer />

@@ -17,7 +17,7 @@ const TABS = [
   { path: "/wallet", icon: "sparkles", label: "Credits" },
   { path: "/settings", icon: "gear", label: "Settings" },
 ];
-const TITLES: Record<string, string> = { "/exports": "Exports", "/wallet": "Credits", "/settings": "Settings", "/support": "Help", "/pricing": "Plans" };
+const TITLES: Record<string, string> = { "/exports": "Exports", "/wallet": "Credits", "/settings": "Settings", "/support": "Help", "/pricing": "Plans", "/referrals": "Refer and earn" };
 
 export function AppShell({ children }: { children: ReactNode }) {
   const loc = useLocation();

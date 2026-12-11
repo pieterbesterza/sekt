@@ -29,7 +29,7 @@ def still_at(plan: EditPlan, index: FootageIndex, sources: dict[str, builder.Sou
         if src.kind == "video":
             inputs += ["-ss", f"{seg.start + into * seg.speed:.3f}"]
         inputs += ["-i", str(src.path)]
-        fx, fy = builder.subject_center(index, seg)
+        fx, fy = builder.crop_center(plan, index, seg)
         chain = [builder._frame(src, W, H, plan.reframe.mode, fx, fy, "s", None, builder.punch_zooms(plan, index).get(seg.id, 1.0))]
         if src.hdr:
             chain.append(ff.TONEMAP)

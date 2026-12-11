@@ -9,7 +9,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from .. import jobs, music, services
+from .. import jobs, music, samples, services
 from ..config import TERMS_VERSION, settings
 from ..media import fetch
 from ..media import ffmpeg as ff
@@ -40,11 +40,12 @@ def project_card(p: dict, assets: list[dict] | None = None) -> dict:
     assets = services.project_assets(p["id"]) if assets is None else assets
     thumb = next((asset_out(a)["thumb"] for a in assets
                   if a.get("status") == "ready" and a.get("kind") in ("video", "image")), None)
-    duration = 0.0
+    duration, aspect = 0.0, None
     if p.get("current_version"):
         v = services.get_version(p["id"], p["current_version"])
         if v:
-            duration = EditPlan.model_validate(v["plan"]).total_duration()
+            plan = EditPlan.model_validate(v["plan"])
+            duration, aspect = plan.total_duration(), plan.reframe.aspect
             poster = (v.get("preview_key") or "").replace(".mp4", ".jpg")
             if poster and storage.exists(poster):  # the edit itself says more than its first raw clip
                 thumb = media_url("vposter", v["id"], v["uid"])
@@ -53,6 +54,7 @@ def project_card(p: dict, assets: list[dict] | None = None) -> dict:
             "analyzing": sum(1 for a in assets if a.get("status") in ("uploading", "uploaded", "analyzing")),
             "versions": p.get("version_count", 0), "current_version": p.get("current_version", 0),
             "duration": duration, "exports": p.get("export_count", 0), "thumb": thumb, "style": p.get("style"),
+            "aspect": aspect, "sample": bool(p.get("sample")),
             "raw_seconds": round(sum(a.get("duration", 0) for a in assets if a.get("kind") == "video"), 1)}
 
 
@@ -60,10 +62,15 @@ def project_card(p: dict, assets: list[dict] | None = None) -> dict:
 def dashboard(u: dict = Depends(current_user)) -> dict:
     projects = newest(db().query(PROJECTS, uid=u["id"]), key="updated_at")
     names = {p["id"]: p["name"] for p in projects}
-    exports = newest(db().query(EXPORTS, uid=u["id"]), limit=24)
+    every_export = db().query(EXPORTS, uid=u["id"])
+    exports = newest(every_export, limit=24)
     done = [e for e in exports if e["status"] == "done"]
     cards = [project_card(p) for p in projects]
+    month = now_iso()[:7]
     return {
+        "videos_this_month": sum(1 for e in every_export if e.get("status") == "done"
+                                 and (e.get("finished_at") or e.get("created_at") or "")[:7] == month),
+        "make_another": make_another(u, projects),
         "stats": {
             "projects": len(projects), "clips": sum(c["clips"] for c in cards),
             "raw_minutes": round(sum(c["raw_seconds"] for c in cards) / 60, 1), "exports": len(done),
@@ -81,16 +88,49 @@ def dashboard(u: dict = Depends(current_user)) -> dict:
     }
 
 
+def make_another(u: dict, projects: list[dict]) -> dict | None:
+    """The "Make another" card: a new project in the style of their last real video; the brand kit is the
+    account's, so it comes along on its own."""
+    last = next((p for p in projects if p.get("current_version") and not p.get("sample")), None)
+    if not last:
+        return None
+    styled = next((p for p in projects if p.get("style") in STYLES and not p.get("sample")), None)
+    style = STYLES[styled["style"]] if styled else None
+    b = u.get("brand") or {}
+    return {"from": last["name"], "style": style.id if style else None, "style_name": style.name if style else None,
+            "brand": bool(b.get("logo_at") or b.get("color"))}
+
+
 @router.get("/projects")
 def list_projects(u: dict = Depends(current_user)) -> list[dict]:
     return [project_card(p) for p in newest(db().query(PROJECTS, uid=u["id"]), key="updated_at")]
 
 
-@router.post("/projects")
-def create_project(body: ProjectIn, u: dict = Depends(current_user)) -> dict:
+def _room_for_project(u: dict) -> None:
     limiter.hit(f"newproj:{u['id']}", 30, 3600)
     if len(db().query(PROJECTS, uid=u["id"])) >= 50:
-        raise HTTPException(400, "Beta accounts can have up to 50 projects. Delete one to make room.")
+        raise HTTPException(400, "Accounts can have up to 50 projects. Delete one to make room.")
+
+
+@router.post("/projects/sample")
+def create_sample_project(u: dict = Depends(current_user)) -> dict:
+    """One tap: a project with SEKT's sample footage, already analysed. Every plan; no upload, no wait."""
+    _room_for_project(u)
+    lim = limits_for(u)
+    need = sum(a.get("size_bytes", 0) for a in samples.template_assets())
+    if user_storage_bytes(u["id"]) + need > lim.storage_bytes:
+        raise HTTPException(400, "Your storage is full. Delete a project to make room for the sample footage.")
+    try:
+        p = samples.clone(u, lim.original_retention_days)
+    except samples.SampleUnavailable:
+        raise HTTPException(503, "The sample footage isn't available right now. Upload a few clips of your own "
+                                 "instead.") from None
+    return project_card(p)
+
+
+@router.post("/projects")
+def create_project(body: ProjectIn, u: dict = Depends(current_user)) -> dict:
+    _room_for_project(u)
     p = db().put(PROJECTS, new_id(), {"uid": u["id"], "name": body.name.strip(), "created_at": now_iso(),
                                       "updated_at": now_iso(), "current_version": 0, "version_count": 0,
                                       "export_count": 0, "style": body.style if body.style in STYLES else None})
@@ -122,13 +162,15 @@ def get_project(pid: str, u: dict = Depends(current_user)) -> dict:
         "exports": [export_out(e, p["name"]) for e in exports],
         "presets": [{"id": k, **v} for k, v in services.EXPORT_PRESETS.items()],
         "music": [{"id": t["id"], "title": t["title"], "moods": t.get("moods", []), "bpm": t.get("bpm"),
+                   "genre": t.get("genre"), "energy": t.get("energy"), "duration": t.get("duration"),
                    "url": f"/api/music/{t['id']}"} for t in music.load()],
         "reference": bool(p.get("reference")),
         "reference_style": style_view(p["reference"]) if p.get("reference") else None,
         "limits": {"max_upload_mb": lim.max_upload_bytes // 1024**2,
                    "max_asset_minutes": lim.max_asset_seconds / 60,
                    "raw_minutes_per_day": lim.raw_minutes_per_day,
-                   "original_retention_days": lim.original_retention_days},
+                   "original_retention_days": lim.original_retention_days,
+                   "versions_kept": lim.versions_kept},
     }
 
 
@@ -250,11 +292,12 @@ def upload_complete(aid: str, u: dict = Depends(current_user)) -> dict:
             raise ff.FFmpegError("shorter than 0.3 seconds")
     except ff.FFmpegError as e:
         reject(f"{a['filename']}: not a usable video, audio or image file ({e})")
-    # raw-footage allowance per day (and per month on paid plans); keeps the beta inside the free compute tier.
+    # raw-footage allowance per day (and per month on paid plans); keeps SEKT inside the free compute tier.
     # Only video counts: music and photos are cheap to analyse (beats only / one frame) and never transcribed.
     day = today()
     mine = [x for x in db().query(ASSETS, uid=u["id"])
-            if x.get("status") != "uploading" and x["id"] != aid and x.get("kind", "video") == "video"]
+            if x.get("status") != "uploading" and x["id"] != aid and x.get("kind", "video") == "video"
+            and not x.get("sample")]  # SEKT's sample footage is on us
     used = sum(x.get("duration", 0) for x in mine if (x.get("created_at") or "").startswith(day))
     if pr.kind == "video" and (used + pr.duration) / 60 > lim.raw_minutes_per_day:
         reject(f"That would go over today's allowance of {lim.raw_minutes_per_day:.0f} minutes of raw "

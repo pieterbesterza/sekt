@@ -24,7 +24,7 @@ def face_at(plan: EditPlan, index: FootageIndex, t: float, W: int, H: int) -> tu
     seen = any(p.screen_time > 1 for p in a.people or []) or any(sh.faces >= FACE_SHARE for sh in shots)
     if not seen:
         return None
-    fx, fy = builder.subject_center(index, seg)
+    fx, fy = builder.crop_center(plan, index, seg)
     src = builder.Source(path=Path("x"), kind="video", width=a.width, height=a.height, has_audio=False)
     zoom = builder.punch_zooms(plan, index).get(seg.id, 1.0)
     x, y, k = builder.frame_point(src, W, H, plan.reframe.mode, fx, fy, fx, fy, 0.0, None, zoom)

@@ -1,27 +1,23 @@
 """AI credits: sign-up grant, spending order, charging only for real edits, plan allowances, top-ups, the daily budget."""
 from __future__ import annotations
 
-import hashlib
-from urllib.parse import urlencode
-
 import pytest
 from fastapi.testclient import TestClient
 
-from app import credits, payfast, services
+from app import credits, services
 from app.ai import anthropic_planner as ap
 from app.ai.types import PlannerResult
 from app.config import PRIVACY_VERSION, TERMS_VERSION, settings
 from app.main import create_app
 from app.security import limiter
 from app.store import ASSETS, CREDITS, USAGE, USERS, SqliteStore, db, now_iso
+from tests.test_billing import hook, payment
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch, index):
+def client(tmp_path, monkeypatch, index, fake):
     monkeypatch.setattr(settings, "anthropic_key", "sk-ant-test")
     monkeypatch.setattr(settings, "signup_grants_per_ip_per_day", 1000)  # every test client shares one IP
-    monkeypatch.setattr(payfast, "source_ok", lambda ip: True)
-    monkeypatch.setattr(payfast, "server_confirms", lambda pairs: True)
     monkeypatch.setattr(services, "project_index", lambda assets: index)
     monkeypatch.setattr(services, "beats_for", lambda pid, t: [])
     app = create_app(workers=False, store=SqliteStore(tmp_path / "t.db"))
@@ -177,24 +173,15 @@ def test_free_budget_pauses_free_credits_but_never_paying_users(client, index, m
     assert r["messages"][-1]["data"]["kind"] == "edit"  # the paid pool has its own budget
 
 
-def test_topup_purchase_adds_credits_once(client):
+def test_topup_purchase_adds_credits_once(client, fake):
     h = user(client, "boss", settings.admin_emails[0])
     assert client.post("/api/billing/topup", headers=user(client, "cal"), json={"pack": "s"}).status_code == 503
     r = client.post("/api/billing/topup", headers=h, json={"pack": "m"})
-    assert r.status_code == 200
-    f = r.json()["fields"]
-    assert f["amount"] == "219.00" and "subscription_type" not in f
-    oid = f["m_payment_id"]
-    pairs = [("m_payment_id", oid), ("pf_payment_id", "777"), ("payment_status", "COMPLETE"),
-             ("item_name", "SEKT 150 AI credits"), ("amount_gross", "219.00"), ("amount_fee", "-5.04"),
-             ("amount_net", "213.96"), ("merchant_id", settings.payfast_merchant_id)]
-    s = "&".join(f"{k}={payfast.enc(v)}" for k, v in pairs)
-    sig = hashlib.md5((s + "&passphrase=" + payfast.enc(settings.payfast_passphrase)).encode()).hexdigest()
-    body = urlencode(pairs + [("signature", sig)])
-    hdr = {"Content-Type": "application/x-www-form-urlencoded"}
+    assert r.status_code == 200 and r.json()["checkout_url"].startswith("https://test.checkout.dodopayments.com/")
+    paid = payment("pay_1", fake.checkouts[0]["metadata"], "pack:m")
     before = me(client, h)["credits"]["total"]
-    assert client.post("/api/billing/payfast/itn", content=body, headers=hdr).status_code == 200
-    assert client.post("/api/billing/payfast/itn", content=body, headers=hdr).status_code == 200  # retry
+    assert hook(client, "payment.succeeded", paid) == 200
+    assert hook(client, "payment.succeeded", paid) == 200  # retry
     assert me(client, h)["credits"]["total"] == before + 150
     assert me(client, h)["credits"]["topup"] == 150
 

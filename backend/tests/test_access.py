@@ -248,7 +248,7 @@ def test_code_is_bound_to_the_email_address(client):
 def test_plans_are_listed_but_not_buyable(client):
     r = client.get("/api/plans").json()
     assert [p["id"] for p in r["plans"]] == ["free", "creator", "pro"] and r["billing_enabled"] is False
-    assert r["plans"][1]["price_zar_month"] == 279 and r["plans"][2]["price_zar_month"] == 549
+    assert r["plans"][1]["price_month"] == 15 and r["plans"][2]["price_month"] == 29 and "price_zar_month" not in r["plans"][1]
     h = as_user(client, "yuri")
     assert client.post("/api/billing/checkout", headers=h, json={"plan": "pro"}).status_code == 503
     db().update(USERS, "yuri", {"plan": "pro"})  # a paid plan without a payment behind it does nothing

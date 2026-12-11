@@ -34,6 +34,16 @@ RUN mkdir -p /opt/models && cd /opt/models \
  && echo "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4  face_detection_yunet_2023mar.onnx" | sha256sum -c - \
  && echo "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79  face_recognition_sface_2021dec.onnx" | sha256sum -c -
 
+# Visual search (backend/app/media/embed.py): CLIP ViT-B/32, int8 ONNX, pinned to one revision and checksummed
+ARG CLIP_REV=6b7c523703ae26e39be4b03774966f8571c7f523
+RUN cd /opt/models && B=https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/$CLIP_REV \
+ && curl -fsSL -o clip-vision.onnx $B/onnx/vision_model_quantized.onnx \
+ && curl -fsSL -o clip-text.onnx $B/onnx/text_model_quantized.onnx \
+ && curl -fsSL -o clip-tokenizer.json $B/tokenizer.json \
+ && echo "583fd1110a514667812fee7d684952aaf82a99b959760c8d7dca7e0ab9839299  clip-vision.onnx" | sha256sum -c - \
+ && echo "73baab855d406190da9faa498cfedf65f15cf309f4cc7385b7b032e6d08e5c3a  clip-text.onnx" | sha256sum -c - \
+ && echo "f7f3b7af117d467b58374797691a6438d3e6b9e9cef800dfd5dced7f697a90cd  clip-tokenizer.json" | sha256sum -c -
+
 COPY assets/music assets/music
 COPY assets/sfx assets/sfx
 COPY assets/fonts assets/fonts

@@ -74,7 +74,7 @@ def ensure_user(ident: Identity) -> dict:
         u = db().put(USERS, ident.uid, {
             "email": ident.email, "name": ident.name, "provider": ident.provider, "created_at": now_iso(),
             "email_verified": verified, "consent": None, "plan": "free", "settings": {"model": settings.default_model},
-            "strikes": 0, "suspended": False,
+            "strikes": 0, "suspended": False, "signup_day": now_iso()[:10],
         })
         audit(ident.uid, "account.created", {"provider": ident.provider})
     elif u.get("email_verified") != verified or u.get("email") != ident.email:
@@ -88,6 +88,9 @@ def signed_in(request: Request) -> dict:
     """Any signed-in user, even before accepting terms (used by /me and the consent page)."""
     u = ensure_user(identity(request))
     request.state.uid = u["id"]
+    from . import lifecycle  # noqa: PLC0415
+
+    lifecycle.touch(u)  # last_seen_at / active_day for lifecycle emails (at most one write a minute)
     return u
 
 
@@ -119,7 +122,7 @@ def audit(uid: str, action: str, data: dict | None = None, ip: str = "") -> None
 
 
 class RateLimiter:
-    """In-memory sliding window per key (per instance; fine for a 2-instance beta)."""
+    """In-memory sliding window per key (per instance; fine at 2 instances)."""
 
     def __init__(self) -> None:
         self._hits: dict[str, deque] = defaultdict(deque)

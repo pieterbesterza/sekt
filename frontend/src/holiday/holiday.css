@@ -1,0 +1,110 @@
+/* SEKT Advent and the holiday layer (DESIGN.md → "The holiday season"). Seasonal colours live only here and only on
+   seasonal things: the calendar, the lights, the hat. The app's chrome, data colours and the editor are untouched. */
+:root {
+  --xmas-red: #e5534b;
+  --xmas-gold: #f2c46d;
+  --xmas-gold-soft: rgba(242, 196, 109, 0.12);
+  --xmas-gold-line: rgba(242, 196, 109, 0.55);
+  --xmas-pine: #4f9d78;
+  --xmas-paper: #1a1918; /* a door: one warm tone step above the panels */
+  --xmas-inside: #121110;
+}
+
+/* ---------- the layer: snow behind the panels, lights on top ---------- */
+.snow { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 0; }
+.shell.holiday > .sidebar, .shell.holiday > .main { position: relative; z-index: 1; }
+.shell.holiday > .sidebar { background: color-mix(in srgb, var(--bg) 88%, transparent); }
+.xmas-lights { margin: -24px -32px 2px; height: 26px; overflow: hidden; pointer-events: none; }
+.xmas-lights svg { display: block; }
+.xmas-lights .bulb { animation: xmas-twinkle 2.6s ease-in-out infinite; }
+@keyframes xmas-twinkle { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+.brand { position: relative; }
+.xmas-hat { position: absolute; left: 1px; top: -5px; transform: rotate(-14deg); pointer-events: none; }
+.nav-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--xmas-gold); margin-left: auto; }
+.mobile-nav .has-dot { position: relative; }
+.mobile-nav .has-dot::after { content: ""; position: absolute; top: 3px; right: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--xmas-gold); }
+@media (max-width: 760px) { .xmas-lights { margin: -16px -16px 4px; } .xmas-hat { display: none; } }
+@media (prefers-reduced-motion: reduce) { .xmas-lights .bulb { animation: none; } }
+
+/* ---------- dashboard strip ---------- */
+.adv-banner { color: var(--text); display: flex; align-items: center; gap: 16px; padding: 14px 16px; margin-bottom: 16px; border-radius: var(--radius);
+  background: var(--xmas-paper); border: 1px solid var(--line); transition: border-color .15s; }
+.adv-banner:hover { border-color: var(--line-strong); }
+.adv-banner.ready { border-color: var(--xmas-gold-line); }
+.adv-banner > .grow { display: flex; flex-direction: column; gap: 2px; }
+.adv-banner b { font-size: 14px; color: var(--text); }
+.adv-banner-door { flex: none; width: 44px; height: 44px; display: grid; place-items: center; border-radius: var(--radius-sm);
+  background: var(--xmas-red); color: #fff; font-weight: 800; font-size: 19px; font-family: var(--font); }
+.adv-banner.ready .adv-banner-door { background: var(--xmas-gold); color: #241a05; }
+.adv-banner-cta { flex: none; }
+@media (max-width: 560px) { .adv-banner { flex-wrap: wrap; } .adv-banner-cta { width: 100%; justify-content: center; } }
+
+/* ---------- /advent ---------- */
+.advent { max-width: 1040px; }
+.adv-top { display: grid; grid-template-columns: 1fr 280px; gap: 12px; margin-bottom: 16px; }
+.adv-panel { display: flex; gap: 20px; align-items: flex-start; padding: 20px 22px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); min-height: 132px; }
+.adv-panel.gift { animation: adv-rise .5s cubic-bezier(.16, 1, .3, 1); }
+.adv-panel h2 { margin: 0 0 4px; font-size: 17px; text-wrap: balance; }
+.adv-panel p { margin: 0; font-size: 13.5px; max-width: 62ch; }
+.adv-big { flex: none; width: 64px; font-family: var(--font); font-weight: 800; font-size: 52px; line-height: 0.9; letter-spacing: -0.03em; color: var(--xmas-gold); }
+.adv-won { display: inline-flex; align-items: center; gap: 7px; align-self: flex-start; padding: 5px 10px; border-radius: var(--radius-xs); background: var(--green-soft); color: var(--green); font-size: 12.5px; font-weight: 600; }
+.adv-prompt { margin: 0; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--bg); border: 1px solid var(--line); color: var(--muted); font-size: 13px; max-width: 70ch; }
+.adv-eve { padding: 16px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); font-size: 13.5px; }
+.adv-eve .icon, .adv-eve svg { color: var(--xmas-gold); }
+.adv-eve .progress i { background: var(--xmas-gold); }
+.adv-rules { margin: 16px 0 0; max-width: 72ch; }
+@keyframes adv-rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+.adv-grid { display: grid; grid-template-columns: repeat(6, 1fr); grid-auto-rows: minmax(96px, auto); grid-auto-flow: dense; gap: 10px; }
+.door { position: relative; perspective: 900px; }
+.door.big { grid-column: span 2; grid-row: span 2; }
+.door.wide { grid-column: span 2; }
+.door-btn { all: unset; box-sizing: border-box; display: block; width: 100%; height: 100%; min-height: 96px; cursor: pointer; border-radius: var(--radius); }
+.door-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.door-btn:disabled { cursor: progress; }
+.door-face, .door-leaf { position: absolute; inset: 0; border-radius: var(--radius); background: var(--xmas-paper); border: 1px solid var(--line);
+  padding: 10px 12px; display: flex; flex-direction: column; justify-content: space-between; transition: border-color .15s, background .15s; }
+.door-num { font-weight: 800; font-size: 26px; line-height: 1; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; color: var(--text); }
+.door.big .door-num { font-size: 64px; }
+.door-tag { align-self: flex-start; display: inline-flex; align-items: center; padding: 3px 8px; border-radius: var(--radius-xs); background: var(--xmas-gold); color: #241a05; font-size: 11.5px; font-weight: 700; }
+.door-tag.quiet { background: none; color: var(--faint); border: 1px dashed var(--line-strong); font-weight: 550; }
+.door-lock { align-self: flex-end; color: var(--faint); opacity: 0; transition: opacity .15s; }
+.door-star { position: absolute; top: 10px; right: 10px; color: var(--xmas-gold); animation: xmas-twinkle 2.2s ease-in-out infinite; }
+.door.locked .door-num { color: var(--faint); }
+.door.locked .door-btn:hover .door-lock { opacity: 1; }
+.door.locked .door-btn:hover .door-face { border-color: var(--line-strong); }
+.door.today .door-face { border-color: var(--xmas-gold-line); background: color-mix(in srgb, var(--xmas-gold) 7%, var(--xmas-paper)); }
+.door.today .door-btn:hover .door-face { border-color: var(--xmas-gold); }
+.door.late .door-face { border-style: dashed; border-color: var(--line-strong); background: var(--surface); }
+.door.late .door-num { color: var(--muted); }
+.door.late .door-btn:hover .door-face { border-color: var(--faint); }
+.door-in { position: absolute; inset: 0; border-radius: var(--radius); background: var(--xmas-inside); border: 1px solid var(--line);
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; color: var(--xmas-gold); transition: border-color .15s; }
+.door-in .door-num { font-size: 13px; font-weight: 700; color: var(--faint); }
+.door-title { margin-top: auto; color: var(--text); font-size: 12.5px; font-weight: 600; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.door.big .door-title { font-size: 17px; }
+.door.opened .door-btn:hover .door-in { border-color: var(--line-strong); }
+.door.opened.on .door-in { border-color: var(--xmas-gold-line); }
+/* the one moment: today's door swings open on its left hinge, then fades */
+.door-leaf { pointer-events: none; transform-origin: left center; animation: door-swing .85s cubic-bezier(.16, 1, .3, 1) forwards; border-color: var(--xmas-gold-line); z-index: 2; }
+@keyframes door-swing { 0% { transform: rotateY(0); opacity: 1; } 70% { opacity: 1; } 100% { transform: rotateY(-108deg); opacity: 0; } }
+.skeleton-grid .door { min-height: 96px; border-radius: var(--radius); background: var(--surface); }
+
+@media (max-width: 1100px) { .adv-grid { grid-template-columns: repeat(5, 1fr); } .adv-top { grid-template-columns: 1fr; } }
+@media (max-width: 760px) {
+  .adv-top { grid-template-columns: 1fr; }
+  .adv-grid { grid-template-columns: repeat(3, 1fr); grid-auto-rows: minmax(84px, auto); gap: 8px; }
+  .door-btn { min-height: 84px; }
+  .adv-panel { padding: 16px; gap: 14px; }
+  .adv-big { width: auto; font-size: 40px; }
+  .door.big .door-num { font-size: 48px; }
+  .door-in { padding: 8px 10px; gap: 4px; }
+  .door-in > svg { display: none; }
+  .door-face { padding: 8px 10px; }
+  .door-title { font-size: 12px; -webkit-line-clamp: 3; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .door-star { animation: none; }
+  .door-leaf { animation: none; display: none; }
+  .adv-panel.gift { animation: none; }
+}

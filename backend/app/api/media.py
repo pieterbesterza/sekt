@@ -62,7 +62,8 @@ def music_file(track_id: str):
     path = music.path_for(track_id)
     if not path:
         raise HTTPException(404, "No such track")
-    return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "public, max-age=86400"})
+    ctype = "audio/mpeg" if path.suffix == ".mp3" else "audio/wav"
+    return FileResponse(path, media_type=ctype, headers={"Cache-Control": "public, max-age=86400"})
 
 
 def local_upload_url(asset_id: str, uid: str) -> str:

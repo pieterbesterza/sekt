@@ -14,7 +14,7 @@ log = logging.getLogger(__name__)
 router = APIRouter(tags=["internal"], include_in_schema=False)
 
 
-def _check_oidc(request: Request) -> None:
+def _check_oidc(request: Request, audience: str | None = None) -> None:
     from google.auth.transport import requests as g_requests
     from google.oauth2 import id_token
 
@@ -22,7 +22,7 @@ def _check_oidc(request: Request) -> None:
     if not header.lower().startswith("bearer "):
         raise HTTPException(401, "missing token")
     try:
-        claims = id_token.verify_oauth2_token(header[7:], g_requests.Request(), audience=settings.worker_url)
+        claims = id_token.verify_oauth2_token(header[7:], g_requests.Request(), audience=audience or settings.worker_url)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(401, "bad token") from e
     if claims.get("email") != settings.service_account:

@@ -8,14 +8,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from .. import credits, push
+from .. import credits, lifecycle, push, samples, taste
 from ..ai.anthropic_planner import MODELS
 from ..config import PRIVACY_VERSION, TERMS_VERSION, settings
 from ..jobs import request_cancel
 from ..security import audit, client_ip, consent_ok, current_user, limiter, signed_in
-from ..store import (ASSETS, CREDITS, EMAIL_CODES, EXPORTS, JOBS, MESSAGES, PAYMENTS, PROJECTS, SUBSCRIPTIONS, SUPPORT, USAGE, USERS,
+from ..store import (ASSETS, CREDITS, EMAIL_CODES, EMAIL_LOG, EXPORTS, JOBS, MESSAGES, PAYMENTS, PROJECTS, PUBLISH_ACCOUNTS, PUBLISH_POSTS, SHARES, SHOWCASE, SUBSCRIPTIONS, SUPPORT, USAGE, USERS,
                      VERSIONS, db, now_iso)
-from ..storage import ORIGINAL_PREFIXES, storage
+from ..storage import CACHE_PREFIX, ORIGINAL_PREFIXES, chunk_prefix, storage
 from ..plans import plan_for
 from .common import export_out, user_storage_bytes
 
@@ -32,9 +32,17 @@ def user_out(u: dict) -> dict:
         "require_verified": settings.require_verified_email, "verify_mode": settings.verify_mode,
         "plan": plan_for(u).id, "can_checkout": settings.billing_enabled or u.get("is_admin", False) or (
             bool(u.get("email_verified")) and u.get("email", "").lower() in settings.billing_testers),
-        "settings": {"model": credits.model_for(u), "tutorial": (u.get("settings") or {}).get("tutorial")},
+        "settings": {"model": credits.model_for(u), "tutorial": (u.get("settings") or {}).get("tutorial"),
+                     "taste": _taste_out(u), "taste_limit": taste.rule_cap(u), "emails": lifecycle.prefs_out(u)},
+        "sample_edit": bool(settings.anthropic_key) and samples.free_edit_open(u),  # first AI edit on the sample: free
         "ai_available": bool(settings.anthropic_key) or settings.planner == "claude_cli",
+        "voice": _voice(u),
     }
+
+
+def _voice(u: dict) -> dict:
+    from .. import tts  # noqa: PLC0415
+    return {**tts.allowance(u), "voices": [{"id": k, "name": v[1], "about": v[2]} for k, v in tts.VOICES.items()]}
 
 
 def safe_balance(u: dict, ip: str) -> dict | None:
@@ -80,10 +88,87 @@ def consent(body: ConsentIn, request: Request, u: dict = Depends(signed_in)) -> 
     return {"user": out, "new_account": first}  # the page reports a sign-up to Google Ads (with cookie consent)
 
 
+def _taste_out(u: dict) -> list[dict]:
+    """Saved preferences; on Free, ones past the limit (kept from a lapsed plan) are marked as not in use."""
+    cap = taste.rule_cap(u)
+    return [{"id": r.get("id"), "text": r.get("text", ""), "kind": r.get("kind"),
+             "active": cap is None or i < cap} for i, r in enumerate(taste.rules(u))]
+
+
+class TasteIn(BaseModel):
+    text: str = Field(min_length=1, max_length=400)
+    kind: str | None = Field(None, max_length=20)
+    message_id: str | None = Field(None, max_length=64)  # the "Remember this?" card it came from
+
+
+class TasteDismissIn(BaseModel):
+    kind: str = Field(max_length=20)
+    message_id: str | None = Field(None, max_length=64)
+
+
+def _close_offer(u: dict, mid: str | None, saved: bool) -> None:
+    """The card is answered: it doesn't come back when the chat reloads."""
+    m = db().get(MESSAGES, mid) if mid else None
+    if m and m.get("uid") == u["id"] and (m.get("data") or {}).get("remember"):
+        db().update(MESSAGES, mid, {"data": {**m["data"], "remember": {**m["data"]["remember"],
+                                                                        "done": "saved" if saved else "dismissed"}}})
+
+
+@router.get("/taste")
+def list_taste(u: dict = Depends(current_user)) -> dict:
+    return {"rules": _taste_out(u), "limit": taste.rule_cap(u)}
+
+
+@router.post("/taste")
+def add_taste(body: TasteIn, u: dict = Depends(current_user)) -> dict:
+    limiter.hit(f"taste:{u['id']}", 30, 600)
+    try:
+        rule = taste.add(u, body.text, body.kind)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except taste.TasteLimit as e:
+        raise HTTPException(403, str(e)) from e
+    _close_offer(u, body.message_id, True)
+    return {"rule": rule, "rules": _taste_out(u), "limit": taste.rule_cap(u)}
+
+
+class TasteEditIn(BaseModel):
+    text: str = Field(min_length=1, max_length=400)
+
+
+@router.patch("/taste/{rid}")
+def edit_taste(rid: str, body: TasteEditIn, u: dict = Depends(current_user)) -> dict:
+    limiter.hit(f"taste:{u['id']}", 30, 600)
+    try:
+        taste.edit(u, rid, body.text)
+    except KeyError as e:
+        raise HTTPException(404, "No such preference") from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"rules": _taste_out(u), "limit": taste.rule_cap(u)}
+
+
+@router.delete("/taste/{rid}")
+def delete_taste(rid: str, u: dict = Depends(current_user)) -> dict:
+    try:
+        taste.remove(u, rid)
+    except KeyError as e:
+        raise HTTPException(404, "No such preference") from e
+    return {"rules": _taste_out(u), "limit": taste.rule_cap(u)}
+
+
+@router.post("/taste/dismiss")
+def dismiss_taste(body: TasteDismissIn, u: dict = Depends(current_user)) -> dict:
+    taste.dismiss(u, body.kind)
+    _close_offer(u, body.message_id, False)
+    return {"ok": True}
+
+
 class SettingsIn(BaseModel):
     model: str | None = None
     name: str | None = Field(None, max_length=200)  # the display name ("Good morning, <name>")
     tutorial: Literal["active", "done", "skipped"] | None = None  # the first-video guide
+    emails: dict[str, bool] | None = None  # lifecycle email kinds on/off (lifecycle.KINDS)
 
 
 NAME_MAX = 60
@@ -111,6 +196,8 @@ def update_settings(body: SettingsIn, request: Request, u: dict = Depends(curren
         s["model"], s["model_chosen"] = body.model, True
     if body.tutorial is not None:
         s["tutorial"] = body.tutorial
+    if body.emails:
+        u["email_off"] = lifecycle.set_prefs(u["id"], body.emails)
     db().update(USERS, u["id"], {"settings": s})
     u["settings"] = s
     out = user_out(u)
@@ -155,12 +242,18 @@ def delete_project_data(uid: str, pid: str) -> None:
         request_cancel(j)
     for coll in (ASSETS, VERSIONS, MESSAGES, EXPORTS):
         for d in db().query(coll, project_id=pid):
+            if coll == EXPORTS:  # its share link and any showcase offer go with it
+                if d.get("share_token"):
+                    db().update(SHARES, d["share_token"], {"revoked": True})
+                if db().get(SHOWCASE, d["id"]):
+                    db().delete(SHOWCASE, d["id"])
             if coll == ASSETS:
                 storage.delete_prefix(f"users/{uid}/assets/{d['id']}")
                 if d.get("original_key"):
                     storage.delete_prefix(d["original_key"])
             db().delete(coll, d["id"])
     storage.delete_prefix(f"users/{uid}/projects/{pid}")
+    storage.delete_prefix(chunk_prefix(uid, pid))
     db().delete(PROJECTS, pid)
 
 
@@ -186,17 +279,17 @@ def delete_account(body: DeleteIn, request: Request, u: dict = Depends(signed_in
     if body.confirm.strip().upper() != "DELETE":
         raise HTTPException(400, 'Type DELETE to confirm.')
     uid = u["id"]
-    from .billing import cancel_at_payfast  # stop future charges first; payment records are kept for tax law
+    from .billing import LIVE_STATES, stop_renewals  # stop future charges first; payment records are kept for tax law
     for s in db().query(SUBSCRIPTIONS, uid=uid):
-        if s.get("status") == "active":
-            cancel_at_payfast(s)
+        if s.get("status") in LIVE_STATES:
+            stop_renewals(s)
     for p in db().query(PROJECTS, uid=uid):
         delete_project_data(uid, p["id"])
-    for coll in (USAGE, JOBS, CREDITS, SUPPORT):
+    for coll in (USAGE, JOBS, CREDITS, SUPPORT, EMAIL_LOG, PUBLISH_ACCOUNTS, PUBLISH_POSTS):
         for d in db().query(coll, uid=uid):
             db().delete(coll, d["id"])
     storage.delete_prefix(f"users/{uid}")
-    for prefix in ORIGINAL_PREFIXES:
+    for prefix in (*ORIGINAL_PREFIXES, CACHE_PREFIX):
         storage.delete_prefix(f"{prefix}/{uid}")
     db().delete(EMAIL_CODES, uid)
     db().delete(USERS, uid)

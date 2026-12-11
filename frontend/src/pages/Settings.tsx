@@ -9,8 +9,10 @@ import StorageModal from "../components/StorageModal";
 import BillingSection from "./BillingSection";
 import { cookieChoice, setCookieChoice } from "../consent";
 import { isApp } from "../native";
+import { fastUploadSupported, keepOriginals, setKeepOriginals } from "../fastUpload";
 import { Link } from "react-router-dom";
 import { logOut } from "../firebase";
+import { setDecorations, useHoliday } from "../holiday/advent";
 
 type Usage = { storage_bytes: number; storage_limit: number };
 
@@ -71,6 +73,7 @@ export default function Settings() {
       {!isApp && <div className="topbar"><div className="grow"><h1>Settings</h1><div className="muted">Your profile, plan, AI editing and data.</div></div></div>}
       <div className="settings-grid">
         <Profile />
+        <Publishing />
 
         <section className="glass pad col" style={{ gap: 12 }}>
           <div className="row"><Icon name="wand" /><h2 className="grow">AI editing</h2>
@@ -97,11 +100,28 @@ export default function Settings() {
           )}
         </section>
 
+        <section className="glass pad col" style={{ gap: 12 }}>
+          <div className="row"><Icon name="chart" /><h2 className="grow">Referrals</h2></div>
+          <p className="muted small">See who opened your invite link, who signed up and subscribed, and what you've earned, charted day by day. Request payouts and share your link from there too.</p>
+          <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
+            <Link className="btn primary" to="/referrals/dashboard"><Icon name="chart" size={15} /> Open referral dashboard</Link>
+            <Link className="btn" to="/referrals"><Icon name="share" size={15} /> Refer and earn</Link>
+          </div>
+        </section>
+
+        <Preferences />
+
         <BillingSection />
 
         <BrandKit />
 
         {!isApp && <CookieSettings />}
+
+        {!isApp && <UploadSettings />}
+
+        {!isApp && <HolidaySettings />}
+
+        <EmailSettings />
 
         <section className="glass pad col" style={{ gap: 12 }}>
           <div className="row"><Icon name="help" /><h2 className="grow">First-video guide</h2></div>
@@ -260,6 +280,204 @@ function BrandKit() {
         {b?.color && <span className="chip tiny" style={{ borderColor: b.color }}>{b.color}</span>}
         {b?.color && <button className="btn sm ghost" onClick={() => setColor(null)}>Clear</button>}
       </div>
+    </section>
+  );
+}
+
+type Rule = { id: string; text: string; kind: string | null; active: boolean };
+
+/** Editing preferences the AI follows on every edit ("Keep captions small and low"). Saved from "Remember this?" in
+ *  the editor, or written here. Free keeps 3; paid plans keep all of them. */
+function Preferences() {
+  const { toast } = useApp();
+  const [rules, setRules] = useState<Rule[] | null>(null);
+  const [limit, setLimit] = useState<number | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [adding, setAdding] = useState("");
+  const [busy, setBusy] = useState(false);
+  const take = (r: { rules: Rule[]; limit?: number | null }) => { setRules(r.rules); if (r.limit !== undefined) setLimit(r.limit); };
+  useEffect(() => { api<{ rules: Rule[]; limit: number | null }>("/api/taste").then(take).catch(() => setRules([])); }, []);
+  const run = async (f: () => Promise<unknown>): Promise<boolean> => {
+    setBusy(true);
+    try {
+      await f();
+      take(await api<{ rules: Rule[]; limit: number | null }>("/api/taste"));
+      return true;
+    } catch (e: any) {
+      toast(e.message, "error");
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const full = limit !== null && rules !== null && rules.length >= limit;
+  return (
+    <section className="glass pad col" style={{ gap: 12 }} id="preferences">
+      <div className="row"><Icon name="bulb" /><h2 className="grow">Editing preferences</h2>
+        {rules && limit !== null && <span className="chip tc">{Math.min(rules.length, limit)} of {limit}</span>}</div>
+      <p className="muted small">The AI follows these on every edit. When you correct the same thing twice, it offers to remember it.</p>
+      {rules === null ? <div className="spinner" /> : rules.length === 0 ? (
+        <div className="small faint">Nothing saved yet.</div>
+      ) : (
+        <ul className="pref-list">
+          {rules.map((r) => (
+            <li key={r.id} className={r.active ? "" : "off"}>
+              {editing === r.id ? (
+                <form className="row grow" style={{ gap: 6 }} onSubmit={(e) => { e.preventDefault(); run(() => api(`/api/taste/${r.id}`, { method: "PATCH", body: { text: draft } })).then((ok) => ok && setEditing(null)); }}>
+                  <input className="input sm grow" value={draft} maxLength={140} autoFocus onChange={(e) => setDraft(e.target.value)} aria-label="Preference" />
+                  <button className="btn xs primary" disabled={busy || !draft.trim()}>Save</button>
+                  <button type="button" className="btn xs ghost" onClick={() => setEditing(null)}>Cancel</button>
+                </form>
+              ) : (
+                <>
+                  <span className="grow">{r.text}{!r.active && <span className="tiny faint"> · not in use on Free</span>}</span>
+                  <button className="btn xs icon ghost" disabled={busy} onClick={() => { setEditing(r.id); setDraft(r.text); }} aria-label={`Edit “${r.text}”`} title="Edit"><Icon name="pencil" size={13} /></button>
+                  <button className="btn xs icon ghost" disabled={busy} onClick={() => run(() => api(`/api/taste/${r.id}`, { method: "DELETE" }))} aria-label={`Delete “${r.text}”`} title="Delete"><Icon name="trash" size={13} /></button>
+                </>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {full ? (
+        <div className="small muted">Free keeps 3 preferences. <Link className="link" to="/pricing">Creator keeps all of them</Link>, or delete one to add another.</div>
+      ) : (
+        <form className="row" style={{ gap: 6 }} onSubmit={(e) => { e.preventDefault(); const t = adding; run(() => api("/api/taste", { body: { text: t } })).then((ok) => ok && setAdding("")); }}>
+          <input className="input sm grow" value={adding} maxLength={140} placeholder="e.g. Keep captions small and low" onChange={(e) => setAdding(e.target.value)} aria-label="New preference" />
+          <button className="btn xs" disabled={busy || !adding.trim()}><Icon name="plus" size={12} /> Add</button>
+        </form>
+      )}
+    </section>
+  );
+}
+
+/** Fast upload (prompt 03.3): clips over 200 MB become 1080p H.264 in the browser before they upload. Pro can keep
+ *  untouched originals instead, for 4K exports. */
+function UploadSettings() {
+  const { me } = useApp();
+  const pro = me?.plan === "pro";
+  const [keep, setKeep] = useState(() => pro && keepOriginals());
+  const supported = fastUploadSupported();
+  const pick = (v: boolean) => { setKeep(v); setKeepOriginals(v); };
+  return (
+    <section className="glass pad col" style={{ gap: 12 }}>
+      <div className="row"><Icon name="upload" /><h2 className="grow">Uploads</h2>{!pro && <span className="chip accent">4K originals on Pro</span>}</div>
+      <div className="small muted">
+        {supported
+          ? "Clips over 200 MB are turned into a 1080p copy in your browser first, so they upload in a fraction of the time. HDR clips go up as they are, so their colour can be handled properly."
+          : "This browser can't make fast-upload copies, so clips upload as they are."}
+      </div>
+      {supported && (
+        <div className="seg-toggle" role="radiogroup" aria-label="Big clips" style={{ alignSelf: "flex-start" }}>
+          <button role="radio" aria-checked={!keep} className={!keep ? "on" : ""} onClick={() => pick(false)}>Fast upload (1080p)</button>
+          <button role="radio" aria-checked={keep} className={keep ? "on" : ""} disabled={!pro} onClick={() => pick(true)}>Keep 4K originals</button>
+        </div>
+      )}
+      {!pro && supported && <div className="tiny faint">Keeping untouched 4K originals for 4K exports is on Pro. <Link to="/pricing">See plans</Link></div>}
+    </section>
+  );
+}
+
+/** The season's snow, lights and logo hat, on or off on this device. Only shown while the advent season is on. */
+function HolidaySettings() {
+  const { season, decorations } = useHoliday();
+  if (!season) return null;
+  return (
+    <section className="glass pad col" style={{ gap: 12 }}>
+      <div className="row"><Icon name="snow" /><h2 className="grow">Holiday decorations</h2></div>
+      <div className="small muted">Snow, fairy lights and a hat on the logo until early January. The editor always stays plain so your footage looks true. Saved on this device.</div>
+      <div className="seg-toggle" role="group" aria-label="Holiday decorations">
+        <button className={decorations ? "on" : ""} aria-pressed={decorations} onClick={() => setDecorations(true)}>On</button>
+        <button className={!decorations ? "on" : ""} aria-pressed={!decorations} onClick={() => setDecorations(false)}>Off</button>
+      </div>
+    </section>
+  );
+}
+
+/** Lifecycle emails, one switch per kind (the server also honours one-click unsubscribe links). No push, no spam. */
+function EmailSettings() {
+  const { me, setMe, toast } = useApp();
+  const [busy, setBusy] = useState<string | null>(null);
+  const emails = me?.settings?.emails ?? [];
+  if (!me || !emails.length) return null;
+  const flip = async (id: string, on: boolean) => {
+    setBusy(id);
+    try {
+      const r = await api<{ user: Me }>("/api/settings", { method: "PATCH", body: { emails: { [id]: on } } });
+      setMe({ ...me, ...r.user });
+    } catch (e: any) {
+      toast(e.message, "error");
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <section className="glass pad col" style={{ gap: 10 }} id="emails">
+      <div className="row"><Icon name="send" /><h2 className="grow">Emails</h2></div>
+      <div className="small muted">A few useful emails to {me.email}. Switch off any you don't want. Sign-in codes always arrive.</div>
+      <div className="email-prefs">
+        {emails.map((e) => (
+          <label key={e.id} className="email-pref">
+            <input type="checkbox" checked={e.on} disabled={busy === e.id} onChange={(ev) => flip(e.id, ev.target.checked)} />
+            <span className="grow"><b>{e.label}</b><span className="tiny faint">{e.about}</span></span>
+          </label>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+type PubAccount = { id: string; platform: string; name: string; label: string };
+const PUB_RESULT: Record<string, [string, "ok" | "error"]> = {
+  connected: ["Account connected", "ok"], denied: ["You didn't allow access, so nothing was connected.", "error"],
+  expired: ["That took too long. Try connecting again.", "error"], failed: ["We couldn't connect that account. Try again.", "error"],
+  limit: ["Your plan's account limit for that platform is reached.", "error"], off: ["Posting there isn't available yet.", "error"],
+};
+
+/** Accounts SEKT can post to (publish.py). Hidden until at least one platform is switched on. */
+function Publishing() {
+  const { toast } = useApp();
+  const [d, setD] = useState<{ platforms: { id: string; label: string }[]; accounts: PubAccount[]; limits: { accounts_per_platform: number; schedule: boolean } } | null>(null);
+  const load = () => api<NonNullable<typeof d>>("/api/publish/accounts").then(setD).catch(() => setD(null));
+  useEffect(() => {
+    load();
+    const q = new URLSearchParams(window.location.search);
+    const r = q.get("publish");
+    if (r && PUB_RESULT[r]) {
+      toast(...PUB_RESULT[r]);
+      window.history.replaceState(null, "", window.location.pathname + "#publishing");
+      document.getElementById("publishing")?.scrollIntoView({ block: "start" });
+    }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!d || !d.platforms.length) return null;
+  const connect = async (platform: string) => {
+    try { window.location.href = (await api<{ url: string }>(`/api/publish/connect/${platform}`, { method: "POST" })).url; }
+    catch (e: any) { toast(e.message, "error"); }
+  };
+  const remove = async (a: PubAccount) => {
+    if (!window.confirm(`Disconnect ${a.name} (${a.label})? Posts scheduled to it are canceled.`)) return;
+    try { await api(`/api/publish/accounts/${a.id}`, { method: "DELETE" }); toast("Disconnected", "ok"); load(); }
+    catch (e: any) { toast(e.message, "error"); }
+  };
+  return (
+    <section className="glass pad col" style={{ gap: 12 }} id="publishing">
+      <div className="row"><Icon name="upload" /><h2 className="grow">Posting</h2></div>
+      <div className="small muted">Connect your accounts, then post a finished export from its <b>Post it</b> button. {d.limits.accounts_per_platform > 1 ? `Up to ${d.limits.accounts_per_platform} accounts per platform, and you can schedule.` : <>One account per platform. <Link to="/pricing">Creator and Pro</Link> connect 5 and schedule posts.</>}</div>
+      {d.platforms.map((p) => {
+        const mine = d.accounts.filter((a) => a.platform === p.id);
+        return (
+          <div key={p.id} className="col" style={{ gap: 6 }}>
+            {mine.map((a) => (
+              <div key={a.id} className="row" style={{ gap: 8 }}>
+                <span className="grow ellipsis"><b>{a.name}</b> <span className="tiny faint">{a.label}</span></span>
+                <button className="btn sm ghost" onClick={() => remove(a)}>Disconnect</button>
+              </div>
+            ))}
+            {mine.length < d.limits.accounts_per_platform && <button className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => connect(p.id)}><Icon name="plus" size={13} /> Connect {p.label}{mine.length ? " (another)" : ""}</button>}
+          </div>
+        );
+      })}
     </section>
   );
 }

@@ -1,5 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { api } from "../api";
 import { Icon } from "../components/Icon";
+import { startSample } from "../tutorial";
 import type { ProjectState } from "./types";
 
 type Stage = "add" | "wait" | "ask" | "making" | "watch" | "tweak" | "export" | "done";
@@ -47,6 +50,19 @@ export default function Tutorial({ st, uploads, thinking, onSend, onTab, onClose
   const exportsAtOpen = useRef(st.exports.length);
   const exporting = st.exports.length > exportsAtOpen.current;
   const [late, setLate] = useState<"watch" | "tweak" | "export">("watch");
+  const nav = useNavigate();
+  const [sampling, setSampling] = useState(false);
+  // no footage to hand: carry on the guide in a ready copy of SEKT's sample clips (this empty project goes)
+  const useSample = async () => {
+    setSampling(true);
+    try {
+      const to = await startSample(true);
+      if (!st.assets.length) api(`/api/projects/${st.project.id}`, { method: "DELETE" }).catch(() => {});
+      nav(to);
+    } catch {
+      setSampling(false);
+    }
+  };
   const baseline = useRef(0);
 
   let stage: Stage;
@@ -110,6 +126,7 @@ export default function Tutorial({ st, uploads, thinking, onSend, onTab, onClose
           {stage === "done"
             ? <button className="btn sm primary" onClick={() => onClose(true)}>Finish</button>
             : <button className="btn sm ghost tour-skip" onClick={() => onClose(false)}>Skip guide</button>}
+          {stage === "add" && <button className="btn sm" disabled={sampling} onClick={useSample}>{sampling ? <span className="spinner" style={{ width: 11, height: 11 }} /> : <Icon name="film" size={13} />} Use sample footage</button>}
           {example && !thinking && <button className="btn sm primary" onClick={() => onSend(example)} title={example}>{stage === "ask" ? "Use an example" : `Try “${example}”`}</button>}
           {stage === "watch" && <button className="btn sm primary" disabled={!version?.preview} onClick={() => { baseline.current = st.versions.length; setLate("tweak"); }}>Next</button>}
           {stage === "tweak" && !thinking && <button className="btn sm" onClick={() => setLate("export")}>It's fine as it is</button>}

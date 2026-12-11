@@ -45,7 +45,7 @@ function safeJson(t: string) {
   }
 }
 
-function put(url: string, file: File, headers: Record<string, string>, onProgress: (f: number) => void) {
+export function put(url: string, file: File, headers: Record<string, string>, onProgress: (f: number) => void) {
   const xhr = new XMLHttpRequest();
   const promise = new Promise<void>((resolve, reject) => {
     xhr.open("PUT", abs(url));

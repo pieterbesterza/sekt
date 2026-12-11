@@ -37,7 +37,7 @@ export default function RightsModal({ files, limits, onConfirm, onCancel, music 
       </div>
       <div className="tiny faint">{music
         ? <>Up to {limits.max_upload_mb} MB and {limits.max_asset_minutes.toFixed(0)} minutes per track. Music doesn't count towards your daily footage minutes. See the <Link to="/legal/terms" target="_blank">Terms</Link>.</>
-        : <>Beta limits: {limits.max_upload_mb} MB and {limits.max_asset_minutes.toFixed(0)} minutes per file, {limits.raw_minutes_per_day.toFixed(0)} minutes of footage per day. Originals are deleted after {limits.original_retention_days} days. See the <Link to="/legal/terms" target="_blank">Terms</Link>.</>}</div>
+        : <>Your plan: {limits.max_upload_mb} MB and {limits.max_asset_minutes.toFixed(0)} minutes per file, {limits.raw_minutes_per_day.toFixed(0)} minutes of footage per day. Originals are deleted after {limits.original_retention_days} days. See the <Link to="/legal/terms" target="_blank">Terms</Link>.</>}</div>
       {tooBig.length > 0 && <div className="err" style={{ marginTop: 10 }}>{tooBig.map((f) => f.name).join(", ")} {tooBig.length > 1 ? "are" : "is"} over {limits.max_upload_mb} MB and will be rejected.</div>}
       <div className="row" style={{ justifyContent: "flex-end", marginTop: 16 }}>
         <button className="btn ghost" onClick={onCancel}>Cancel</button>

@@ -742,13 +742,12 @@ def _layout_one(t: TextItem, width: int, height: int, total: float) -> tuple[flo
                                   sub_lines=sub_lines, shaped=shaped, shape_w=shape_w, shape_h=shape_h)
 
 
-def layout_texts(plan: EditPlan, width: int, height: int) -> list[Placed]:
-    """Place every text: its chosen position, moved to the nearest free spot when it would cover another text."""
-    short, vertical = min(width, height), height > width
-    pos_map, safe = (POS_V, SAFE_V) if vertical else (POS_H, SAFE_H)
-    side = int(width * (0.08 if vertical else 0.06))
+def place_texts(plan: EditPlan, width: int, height: int) -> list[tuple[TextItem, float, float, tuple[float, float], dict]]:
+    """Where every text goes: (text, start, end, (top, bottom) in pixels, layout). Its chosen position, moved to the
+    nearest free spot when it would cover another text. The renderer and the in-browser preview both use this."""
+    pos_map, safe = (POS_V, SAFE_V) if height > width else (POS_H, SAFE_H)
     total = plan.total_duration()
-    placed: list[Placed] = []
+    out: list[tuple[TextItem, float, float, tuple[float, float], dict]] = []
     for t in sorted(plan.texts, key=lambda x: (x.start, x.id)):
         if t.follow:  # drawn where the person is (_follow_events), or not at all when they can't be found
             continue
@@ -759,7 +758,7 @@ def layout_texts(plan: EditPlan, width: int, height: int) -> list[Placed]:
         want = t.position or ("top" if t.anchor == "whole" else DEFAULT_POS[t.kind])
         if t.y is not None:  # an exact height: that's where it goes
             top = min(max(t.y * height - h / 2, safe[0] * height), safe[1] * height - h)
-            placed.append(_events_for(t, start, end, (top, top + h), L, width, height, side, short))
+            out.append((t, start, end, (top, top + h), L))
             continue
         order = [want] + sorted((p for p in pos_map if p != want), key=lambda p: abs(pos_map[p] - pos_map[want]))
         band = (0.0, 0.0)
@@ -767,10 +766,17 @@ def layout_texts(plan: EditPlan, width: int, height: int) -> list[Placed]:
             cy = pos_map[name] * height
             top = min(max(cy - h / 2, safe[0] * height), safe[1] * height - h)  # whole block inside the safe area
             band = (top, top + h)
-            if not any(start < x.end and end > x.start and _overlaps(band, x.band) for x in placed):
+            if not any(start < x[2] and end > x[1] and _overlaps(band, x[3]) for x in out):
                 break
-        placed.append(_events_for(t, start, end, band, L, width, height, side, short))
-    return placed
+        out.append((t, start, end, band, L))
+    return out
+
+
+def layout_texts(plan: EditPlan, width: int, height: int) -> list[Placed]:
+    short, vertical = min(width, height), height > width
+    side = int(width * (0.08 if vertical else 0.06))
+    return [_events_for(t, start, end, band, L, width, height, side, short)
+            for t, start, end, band, L in place_texts(plan, width, height)]
 
 
 def rounded_rect(w: float, h: float, r: float) -> str:
