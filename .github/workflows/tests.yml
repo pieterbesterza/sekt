@@ -18,8 +18,8 @@ jobs:
           cache-dependency-path: |
             backend/requirements.txt
             requirements-dev.txt
-      - name: Install ffmpeg
-        run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+      - name: Install ffmpeg and graphics libraries (skia-python)
+        run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg libegl1 libgl1
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
       - name: Generate demo music library
