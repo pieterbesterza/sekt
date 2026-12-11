@@ -1,5 +1,11 @@
 # SEKT
 
+[![Tests](https://github.com/pieterbesterza/sekt/actions/workflows/tests.yml/badge.svg)](https://github.com/pieterbesterza/sekt/actions/workflows/tests.yml)
+![Python](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
+![React](https://img.shields.io/badge/React-20232A?logo=react&logoColor=61DAFB)
+![Google Cloud](https://img.shields.io/badge/Google%20Cloud-4285F4?logo=googlecloud&logoColor=white)
+
 Video editor you control by describing the edit. Upload clips, say what you want in plain words, and keep refining it by chatting.
 
 > SEKT ran as a public beta in late 2026 and has since been shut down. The code is here as a project archive.
@@ -56,7 +62,9 @@ Locally, data lives in `data/` (SQLite and files) and jobs run in-process. Set `
 cd backend && ../.venv/bin/python -m pytest -q
 ```
 
-About 400 tests covering plan operations and validation, the ffmpeg command builder, captions, the planner (with a fake client), access control, credits and plan limits, uploads, encryption and account deletion.
+About 640 tests covering plan operations and validation, the ffmpeg command builder, captions, the planner (with a fake client), access control, credits and plan limits, uploads, encryption and account deletion.
+
+CI runs the full backend suite and a frontend typecheck and build on every push and pull request. The demo music library is generated with `scripts/make_demo_music.py`, so no audio files are committed.
 
 End-to-end runs use public-domain footage (sources in [samples/SOURCES.md](samples/SOURCES.md)):
 
